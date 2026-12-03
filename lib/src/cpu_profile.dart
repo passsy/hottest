@@ -14,9 +14,9 @@ class CpuProfiler {
 
   final VmService _service;
   final String _isolateId;
-  final Map<String, int> self = {};
-  final Map<String, int> inclusive = {};
-  final Map<String, Map<String, int>> callers = {};
+
+  /// The samples of each function, by its name.
+  final Map<String, _FunctionCost> _costs = {};
   int total = 0;
 
   static Future<CpuProfiler> start(VmService service, String isolateId) async {
@@ -39,13 +39,13 @@ class CpuProfiler {
         if (stack.isEmpty) {
           continue;
         }
-        self.update(names[stack.first], (v) => v + 1, ifAbsent: () => 1);
-        for (var k = 0; k + 1 < stack.length; k++) {
-          final m = callers.putIfAbsent(names[stack[k]], () => {});
-          m.update(names[stack[k + 1]], (v) => v + 1, ifAbsent: () => 1);
-        }
         for (final name in {for (final i in stack) names[i]}) {
-          inclusive.update(name, (v) => v + 1, ifAbsent: () => 1);
+          _costs.putIfAbsent(name, _FunctionCost.new).inclusive++;
+        }
+        _costs[names[stack.first]]!.self++;
+        for (var k = 0; k + 1 < stack.length; k++) {
+          final callers = _costs[names[stack[k]]]!.callers;
+          callers.update(names[stack[k + 1]], (v) => v + 1, ifAbsent: () => 1);
         }
       }
     } catch (e, stackTrace) {
@@ -57,8 +57,33 @@ class CpuProfiler {
     await _drain();
     File(path)
       ..parent.createSync(recursive: true)
-      ..writeAsStringSync(jsonEncode({'total': total, 'self': self, 'inclusive': inclusive, 'callers': callers}));
+      ..writeAsStringSync(
+        jsonEncode({
+          'total': total,
+          'self': {
+            for (final MapEntry(key: name, value: cost) in _costs.entries)
+              if (cost.self > 0) name: cost.self,
+          },
+          'inclusive': {for (final MapEntry(key: name, value: cost) in _costs.entries) name: cost.inclusive},
+          'callers': {
+            for (final MapEntry(key: name, value: cost) in _costs.entries)
+              if (cost.callers.isNotEmpty) name: cost.callers,
+          },
+        }),
+      );
   }
+}
+
+/// How many samples a function appeared in, counted by [CpuProfiler].
+class _FunctionCost {
+  /// Samples with the function on top of the stack.
+  int self = 0;
+
+  /// Samples with the function anywhere on the stack, once per sample.
+  int inclusive = 0;
+
+  /// The functions that called it, with how many samples saw each call.
+  final Map<String, int> callers = {};
 }
 
 String _name(ProfileFunction function) {
