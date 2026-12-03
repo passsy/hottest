@@ -7,32 +7,34 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:hottest/src/analysis.dart';
+import 'package:hottest/src/run/worker_pool.dart';
+import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 abstract interface class Progress {
   /// [count] more tests are queued in [pool], expected to take [expected]
   /// summed up on its [workers].
-  void queued(int pool, int count, Duration expected, int workers);
+  void queued(PoolId pool, int count, Duration expected, int workers);
 
   /// [worker] started the test [name] of [file].
-  void started(int worker, String file, String name);
+  void started(WorkerId worker, String file, String name);
 
   /// [worker] does [what] with [file], which is no test.
-  void busy(int worker, String file, String what);
+  void busy(WorkerId worker, String file, String what);
 
   /// [expected] is what earlier runs took, zero when unknown.
   void finished(
-    int worker,
+    WorkerId worker,
     String file,
     String name,
     TestOutcome outcome,
     Duration took, {
-    required int pool,
+    required PoolId pool,
     required Duration expected,
   });
 
   /// [worker] stopped without a result that counts, like a replay.
-  void stopped(int worker);
+  void stopped(WorkerId worker);
 
   /// A line that stays, like a failure.
   void message(String line);
@@ -115,17 +117,17 @@ class DotProgress implements Progress {
   bool _wroteDots = false;
 
   /// The test each worker runs, since when, and how many lines said so.
-  final Map<int, ({String file, String name, DateTime since, int lines})> _running = {};
+  final Map<WorkerId, ({String file, String name, DateTime since, int lines})> _running = {};
   Timer? _timer;
 
   @override
-  void queued(int pool, int count, Duration expected, int workers) {}
+  void queued(PoolId pool, int count, Duration expected, int workers) {}
 
   @override
-  void started(int worker, String file, String name) => busy(worker, file, quoteTestName(name));
+  void started(WorkerId worker, String file, String name) => busy(worker, file, quoteTestName(name));
 
   @override
-  void busy(int worker, String file, String what) {
+  void busy(WorkerId worker, String file, String what) {
     _running[worker] = (file: file, name: what, since: now(), lines: 0);
     _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => reportSlow());
   }
@@ -146,12 +148,12 @@ class DotProgress implements Progress {
 
   @override
   void finished(
-    int worker,
+    WorkerId worker,
     String file,
     String name,
     TestOutcome outcome,
     Duration took, {
-    required int pool,
+    required PoolId pool,
     required Duration expected,
   }) {
     _running.remove(worker);
@@ -164,7 +166,7 @@ class DotProgress implements Progress {
   }
 
   @override
-  void stopped(int worker) => _running.remove(worker);
+  void stopped(WorkerId worker) => _running.remove(worker);
 
   @override
   void message(String line) {
@@ -204,31 +206,31 @@ class LiveProgress implements Progress {
   bool _isDone = false;
 
   @override
-  void queued(int pool, int count, Duration expected, int workers) {
+  void queued(PoolId pool, int count, Duration expected, int workers) {
     state.total += count;
     state.pools[pool] = PoolLoad(count: count, expected: expected, workers: workers);
   }
 
   /// Short labels for worker ids, 1, 2, 3 in the order they show up.
-  final Map<int, int> _labels = {};
+  final Map<WorkerId, int> _labels = {};
 
   @override
-  void started(int worker, String file, String name) => busy(worker, file, quoteTestName(name));
+  void started(WorkerId worker, String file, String name) => busy(worker, file, quoteTestName(name));
 
   @override
-  void busy(int worker, String file, String what) {
+  void busy(WorkerId worker, String file, String what) {
     final label = _labels.putIfAbsent(worker, () => _labels.length + 1);
     state.running[label] = RunningTest(file: file, name: what, since: DateTime.now());
   }
 
   @override
   void finished(
-    int worker,
+    WorkerId worker,
     String file,
     String name,
     TestOutcome outcome,
     Duration took, {
-    required int pool,
+    required PoolId pool,
     required Duration expected,
   }) {
     state.running.remove(_labels[worker]);
@@ -240,7 +242,7 @@ class LiveProgress implements Progress {
   }
 
   @override
-  void stopped(int worker) => state.running.remove(_labels[worker]);
+  void stopped(WorkerId worker) => state.running.remove(_labels[worker]);
 
   @override
   void message(String line) {
@@ -296,7 +298,7 @@ class LiveState {
   int skipped = 0;
 
   /// The load of each pool of workers, by pool.
-  final Map<int, PoolLoad> pools = {};
+  final Map<PoolId, PoolLoad> pools = {};
 
   /// What each worker runs, by its label.
   final Map<int, RunningTest> running = {};

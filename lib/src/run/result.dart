@@ -1,3 +1,4 @@
+import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 /// A test and where its file declares it, when known.
@@ -57,7 +58,7 @@ class TestResult {
 
   /// For `HOTTEST_PROFILE`: CPU of the worker process so far, and which one.
   final int? processCpuMs;
-  final int? worker;
+  final WorkerId? worker;
 
   /// CPU time of the thread that ran the test, null where it can't be read.
   final int? cpuMs;

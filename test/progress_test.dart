@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/run/worker_pool.dart';
+import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:test/test.dart';
 
@@ -16,7 +18,7 @@ void main() {
     final pool = PoolLoad(count: 1066, expected: const Duration(seconds: 240), workers: 4);
     final state = LiveState()
       ..total = 1066
-      ..pools[0] = pool;
+      ..pools[const PoolId(0)] = pool;
     for (var i = 0; i < 600; i++) {
       state.finish(TestOutcome.passed);
       pool.finish(took: const Duration(milliseconds: 200), expected: const Duration(milliseconds: 200));
@@ -147,7 +149,7 @@ void main() {
     }();
     var now = DateTime(2026);
     final sink = IOSink(controller.sink);
-    final progress = DotProgress(sink, now: () => now)..started(3, 'a_test.dart', 'hangs');
+    final progress = DotProgress(sink, now: () => now)..started(const WorkerId(3), 'a_test.dart', 'hangs');
 
     now = now.add(const Duration(seconds: 29));
     progress.reportSlow();
@@ -156,7 +158,15 @@ void main() {
     progress.reportSlow();
     now = now.add(const Duration(seconds: 30));
     progress.reportSlow();
-    progress.finished(3, 'a_test.dart', 'hangs', TestOutcome.passed, Duration.zero, pool: 0, expected: Duration.zero);
+    progress.finished(
+      const WorkerId(3),
+      'a_test.dart',
+      'hangs',
+      TestOutcome.passed,
+      Duration.zero,
+      pool: const PoolId(0),
+      expected: Duration.zero,
+    );
     now = now.add(const Duration(minutes: 5));
     progress
       ..reportSlow()

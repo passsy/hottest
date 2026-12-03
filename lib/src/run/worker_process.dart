@@ -39,7 +39,7 @@ class Worker {
   }
 
   static Future<Worker> start(
-    int id,
+    WorkerId id,
     Sdk sdk,
     File dill,
     Options options,
@@ -108,7 +108,7 @@ class Worker {
     return Worker._(id, process);
   }
 
-  final int id;
+  final WorkerId id;
   final Process _process;
   final _ready = Completer<Declared>();
   Completer<Declared>? _redeclared;
@@ -346,3 +346,9 @@ class Worker {
     await _service?.dispose();
   }
 }
+
+/// Identifies a [Worker] over the whole run, never reused.
+///
+/// Not the slot a worker runs in: a slot gets a new worker, with a new id,
+/// when its worker stops.
+extension type const WorkerId(int value) {}

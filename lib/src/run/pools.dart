@@ -253,7 +253,7 @@ class Pools {
           var probed = 0;
           var withBinding = 0;
           for (final file in configFiles.take(2)) {
-            final worker = await Worker.start(_nextGroupId++, _sdk, _dill, _options, {file});
+            final worker = await Worker.start(WorkerId(_nextGroupId++), _sdk, _dill, _options, {file});
             try {
               final declared = await worker.ready;
               probed++;
@@ -292,7 +292,7 @@ class Pools {
     await runLimited(_options.workers, [
       for (final file in files)
         () async {
-          final worker = await Worker.start(_nextGroupId++, _sdk, _dill, _options, {file});
+          final worker = await Worker.start(WorkerId(_nextGroupId++), _sdk, _dill, _options, {file});
           try {
             alone[file] = await worker.ready;
           } finally {

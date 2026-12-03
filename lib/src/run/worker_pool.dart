@@ -33,7 +33,7 @@ class WorkerPool {
     this.bindingFree = false,
     this.allFiles = const [],
   }) : _nextId = firstId,
-       _firstId = firstId;
+       _id = PoolId(firstId);
 
   /// Every test file of the program, relative to `test/`, in the order the
   /// entry declares them.
@@ -81,8 +81,7 @@ class WorkerPool {
   /// tests left.
   final FreeSlots _freeSlots;
 
-  /// Identifies the pool, its workers count up from it.
-  final int _firstId;
+  final PoolId _id;
 
   final Sdk _sdk;
   final File _dill;
@@ -125,7 +124,7 @@ class WorkerPool {
     if (files == null && allFiles.length > 1) {
       return _startSharded();
     }
-    var worker = await Worker.start(_nextId++, _sdk, _dill, _options, files, defaultBinding: findsBindings);
+    var worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, files, defaultBinding: findsBindings);
     final declared = await worker.ready;
     declarations = declared.tests;
     _recordBindings([declared]);
@@ -154,7 +153,8 @@ class WorkerPool {
   Future<List<String>> _startSharded() async {
     final shards = _shard(allFiles, min(_options.workers, allFiles.length));
     var workers = await Future.wait([
-      for (final shard in shards) Worker.start(_nextId++, _sdk, _dill, _options, shard, defaultBinding: findsBindings),
+      for (final shard in shards)
+        Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard, defaultBinding: findsBindings),
     ]);
     final declared = await Future.wait(workers.map((it) => it.ready));
     final otherBinding = {for (final it in declared) ...it.otherBinding};
@@ -316,7 +316,7 @@ class WorkerPool {
     }
     final located = await Future.wait([
       for (final chunk in chunks)
-        Worker.start(_nextId++, _sdk, _dill, _options, chunk, locate: true).then((locating) async {
+        Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, chunk, locate: true).then((locating) async {
           try {
             return (await locating.ready).tests;
           } finally {
@@ -368,7 +368,15 @@ class WorkerPool {
   /// like the ones that found out which files need another one. Otherwise
   /// the first file a worker declares could leave another binding behind.
   Future<Worker> _spawn({bool locate = false, Set<String> shard = const {}}) {
-    return Worker.start(_nextId++, _sdk, _dill, _options, shard, locate: locate, defaultBinding: findsBindings);
+    return Worker.start(
+      WorkerId(_nextId++),
+      _sdk,
+      _dill,
+      _options,
+      shard,
+      locate: locate,
+      defaultBinding: findsBindings,
+    );
   }
 
   /// A fresh worker that declares only [file], like the isolate `dart test`
@@ -378,7 +386,7 @@ class WorkerPool {
     String file,
     List<String> names,
   ) async {
-    final worker = await Worker.start(_nextId++, _sdk, _dill, _options, {file});
+    final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
     await worker.ready;
     // By position in the file, as a file can declare two tests of one name.
     Future<TestResult> run(int index) {
@@ -439,7 +447,7 @@ class WorkerPool {
       ..clear()
       ..addAll(files.expand((file) => byFile[file]!));
     Duration expected(int index) => Duration(milliseconds: _history.timings[names[index]] ?? 0);
-    progress.queued(_firstId, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
+    progress.queued(_id, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
     if (_options.isolateFiles) {
       final results = await _runIsolatedFiles(names, queue, progress, expected);
       _remember(names, results);
@@ -448,8 +456,8 @@ class WorkerPool {
     final results = <int, TestResult>{};
     // Per worker the test that ran last and how many ran, to name what a
     // test failed after.
-    final lastIn = <int, int>{};
-    final countIn = <int, int>{};
+    final lastIn = <WorkerId, int>{};
+    final countIn = <WorkerId, int>{};
     final ranAfter = <int, ({int? test, int count})>{};
     // Files a worker reported to take down after their last test, in this
     // run or the one before.
@@ -479,7 +487,7 @@ class WorkerPool {
       }
       await closeOwnWorker(slot);
       // Without the default binding, like flutter test runs the file.
-      final worker = await Worker.start(_nextId++, _sdk, _dill, _options, {file});
+      final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
       ownWorkers[slot] = (file: file, worker: worker);
       await worker.ready;
       return worker;
@@ -703,7 +711,7 @@ class WorkerPool {
             name,
             result.outcome,
             Duration(milliseconds: result.ms),
-            pool: _firstId,
+            pool: _id,
             expected: expected(index),
           );
           if (hung || worker.hasExited) {
@@ -936,7 +944,7 @@ class WorkerPool {
     final results = <int, TestResult>{};
     final exits = <Future<void>>[];
     var next = 0;
-    Future<Worker> startFor(String file) => Worker.start(_nextId++, _sdk, _dill, _options, {file});
+    Future<Worker> startFor(String file) => Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
 
     Future<void> drive() async {
       String? upcomingFile;
@@ -988,7 +996,7 @@ class WorkerPool {
             name,
             result.outcome,
             Duration(milliseconds: result.ms),
-            pool: _firstId,
+            pool: _id,
             expected: expected(index),
           );
         }
@@ -1103,3 +1111,7 @@ class WorkerPool {
   /// Kills the workers that never got ready, they ran nothing.
   Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : Future.sync(w.kill)));
 }
+
+/// Identifies a [WorkerPool] in [Progress]: the id of its first worker, from
+/// which the ids of its workers count up.
+extension type const PoolId(int value) {}

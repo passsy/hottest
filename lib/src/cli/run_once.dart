@@ -177,7 +177,7 @@ Future<int> runOnce(Options options) async {
               'ms': result.ms,
               'cpuMs': result.cpuMs,
               'processCpuMs': result.processCpuMs,
-              'worker': result.worker,
+              'worker': result.worker?.value,
               'at': result.at,
               'output': result.output,
             },
