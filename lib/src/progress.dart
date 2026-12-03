@@ -116,8 +116,8 @@ class DotProgress implements Progress {
   final Duration slowAfter;
   bool _wroteDots = false;
 
-  /// The test each worker runs, since when, and how many lines said so.
-  final Map<WorkerId, ({String file, String name, DateTime since, int lines})> _running = {};
+  /// The test each worker runs.
+  final Map<WorkerId, _SlowTest> _running = {};
   Timer? _timer;
 
   @override
@@ -128,7 +128,7 @@ class DotProgress implements Progress {
 
   @override
   void busy(WorkerId worker, String file, String what) {
-    _running[worker] = (file: file, name: what, since: now(), lines: 0);
+    _running[worker] = _SlowTest(RunningTest(file: file, name: what, since: now()));
     _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => reportSlow());
   }
 
@@ -136,12 +136,13 @@ class DotProgress implements Progress {
   /// [slowAfter].
   void reportSlow() {
     final at = now();
-    for (final MapEntry(key: worker, value: test) in _running.entries.toList()) {
+    for (final MapEntry(key: worker, value: slow) in _running.entries.toList()) {
+      final test = slow.test;
       final took = at.difference(test.since);
-      if (took < slowAfter * (test.lines + 1)) {
+      if (took < slowAfter * (slow.lines + 1)) {
         continue;
       }
-      _running[worker] = (file: test.file, name: test.name, since: test.since, lines: test.lines + 1);
+      _running[worker] = _SlowTest(test, lines: slow.lines + 1);
       message('⏳ still running after ${formatDuration(took)}: ${test.file} ${test.name} (worker $worker)');
     }
   }
@@ -366,6 +367,16 @@ class RunningTest {
   final String file;
   final String name;
   final DateTime since;
+}
+
+/// A test [DotProgress] names while it runs too long.
+class _SlowTest {
+  const _SlowTest(this.test, {this.lines = 0});
+
+  final RunningTest test;
+
+  /// How many lines said that it still runs.
+  final int lines;
 }
 
 const _spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
