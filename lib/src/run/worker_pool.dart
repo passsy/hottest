@@ -454,11 +454,10 @@ class WorkerPool {
       return results;
     }
     final results = <int, TestResult>{};
-    // Per worker the test that ran last and how many ran, to name what a
-    // test failed after.
-    final lastIn = <WorkerId, int>{};
-    final countIn = <WorkerId, int>{};
-    final ranAfter = <int, ({int? test, int count})>{};
+    // What ran in each worker so far, and in the worker of each test before
+    // it, to name what a test failed after.
+    final ranIn = <WorkerId, _RanBefore>{};
+    final ranAfter = <int, _RanBefore>{};
     // Files a worker reported to take down after their last test, in this
     // run or the one before.
     final tearingDown = {
@@ -691,10 +690,10 @@ class WorkerPool {
             return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log);
           }, maxLimit: isOwn ? null : sharedLimit(_history.timings[names[index]]));
           results[index] = result;
-          ranAfter[index] = (test: lastIn[worker.id], count: countIn[worker.id] ?? 0);
+          final before = ranIn[worker.id] ?? const _RanBefore();
+          ranAfter[index] = before;
           if (!result.skipped) {
-            lastIn[worker.id] = index;
-            countIn[worker.id] = (countIn[worker.id] ?? 0) + 1;
+            ranIn[worker.id] = _RanBefore(last: index, count: before.count + 1);
           }
           // The round trip, as thousands of tiny tests take mostly that.
           // Known with the first test of the file, before it is shared.
@@ -860,7 +859,7 @@ class WorkerPool {
               shared.errors,
               shared.output,
               isolationDependent: true,
-              after: ranAfter[i]?.test,
+              after: ranAfter[i]?.last,
               ranAfter: ranAfter[i]?.count ?? 0,
               worker: shared.worker,
               at: shared.at,
@@ -1110,6 +1109,15 @@ class WorkerPool {
 
   /// Kills the workers that never got ready, they ran nothing.
   Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : Future.sync(w.kill)));
+}
+
+/// The tests that ran in a worker before one, see [TestResult.after].
+class _RanBefore {
+  const _RanBefore({this.last, this.count = 0});
+
+  /// The index of the test that ran last, null when none ran.
+  final int? last;
+  final int count;
 }
 
 /// Identifies a [WorkerPool] in [Progress]: the id of its first worker, from
