@@ -32,7 +32,7 @@ class History {
       // again and shows whether it does.
       ordered = {
         for (final MapEntry(key: file, value: entry) in all.entries)
-          if (entry['hash'] == hashOfTestFile(file)) file: entry,
+          if (entry['hash'] == hashOfTestFile(file)) file: OrderedFile.fromJson(entry),
       };
     }
   }
@@ -68,8 +68,8 @@ class History {
   static File get _tearingDownFile => File('$outDir/tearing_down.json');
 
   /// Files whose tests rely on the tests before them, so they run in one
-  /// worker in order, with the test that showed it and the one it relies on.
-  Map<String, Map<String, dynamic>> ordered = {};
+  /// worker in order.
+  Map<String, OrderedFile> ordered = {};
   static File get _orderedFile => File('$outDir/ordered.json');
 
   /// Files that only pass in a fresh worker of their own, like `flutter
@@ -106,17 +106,43 @@ class History {
   static File get _declaresBindingFile => File('$outDir/declares_binding.json');
 
   void markOrdered(String file, {required String test, required String? reliesOn}) {
-    ordered[file] = {'hash': hashOfTestFile(file), 'test': test, 'reliesOn': reliesOn};
+    ordered[file] = OrderedFile(hash: hashOfTestFile(file), test: test, reliesOn: reliesOn);
   }
 
   void save() {
     _timingsFile.writeAsStringSync(jsonEncode(timings));
     _failedFile.writeAsStringSync(jsonEncode(failed.toList()..sort()));
-    _orderedFile.writeAsStringSync(jsonEncode(ordered));
+    _orderedFile.writeAsStringSync(
+      jsonEncode({for (final MapEntry(key: file, value: entry) in ordered.entries) file: entry.toJson()}),
+    );
     _setUpFile.writeAsStringSync(jsonEncode(setUpMs));
     _tearingDownFile.writeAsStringSync(jsonEncode(tearingDown.toList()..sort()));
     _ownWorkerFile.writeAsStringSync(jsonEncode(ownWorkerHashes));
     _otherBindingFile.writeAsStringSync(jsonEncode(otherBindingHashes));
     _declaresBindingFile.writeAsStringSync(jsonEncode(declaresBindingHashes));
   }
+}
+
+/// Why a test file runs in one worker in order, see [History.ordered].
+class OrderedFile {
+  const OrderedFile({required this.hash, required this.test, required this.reliesOn});
+
+  factory OrderedFile.fromJson(Map<String, dynamic> json) {
+    return OrderedFile(
+      hash: json['hash'] as String?,
+      test: json['test'] as String,
+      reliesOn: json['reliesOn'] as String?,
+    );
+  }
+
+  /// The content of the file when it showed it, see [hashOfTestFile].
+  final String? hash;
+
+  /// The test that failed without the tests before it.
+  final String test;
+
+  /// The test it relies on, null when not known.
+  final String? reliesOn;
+
+  Map<String, Object?> toJson() => {'hash': hash, 'test': test, 'reliesOn': reliesOn};
 }

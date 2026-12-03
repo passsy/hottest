@@ -522,7 +522,7 @@ class WorkerPool {
     });
     for (final MapEntry(key: file, value: entry) in _history.ordered.entries) {
       if (byFile.containsKey(file)) {
-        reports.add(() => reportOrdered(file, entry['test'] as String, entry['reliesOn'] as String?, isNew: false));
+        reports.add(() => reportOrdered(file, entry.test, entry.reliesOn, isNew: false));
       }
     }
     final drives = <Future<void>>[];
