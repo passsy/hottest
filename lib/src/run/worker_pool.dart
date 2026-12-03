@@ -471,7 +471,7 @@ class WorkerPool {
     };
     // The fresh worker each slot runs an own worker file in, see
     // ownWorkerFiles.
-    final ownWorkers = <int, ({String file, Worker worker})>{};
+    final ownWorkers = <int, _OwnWorker>{};
     Future<void> closeOwnWorker(int slot) async {
       final own = ownWorkers.remove(slot);
       if (own != null) {
@@ -487,7 +487,7 @@ class WorkerPool {
       await closeOwnWorker(slot);
       // Without the default binding, like flutter test runs the file.
       final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
-      ownWorkers[slot] = (file: file, worker: worker);
+      ownWorkers[slot] = _OwnWorker(file, worker);
       await worker.ready;
       return worker;
     }
@@ -1109,6 +1109,15 @@ class WorkerPool {
 
   /// Kills the workers that never got ready, they ran nothing.
   Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : Future.sync(w.kill)));
+}
+
+/// A fresh worker that runs the tests of one [file], which needs a worker
+/// of its own, see [History.ownWorker].
+class _OwnWorker {
+  const _OwnWorker(this.file, this.worker);
+
+  final String file;
+  final Worker worker;
 }
 
 /// The tests that ran in a worker before one, see [TestResult.after].

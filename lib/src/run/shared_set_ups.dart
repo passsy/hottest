@@ -33,7 +33,7 @@ class SharedSetUps {
         for (final MapEntry(key: file, value: known) in (json['files']! as Map<String, Object?>).entries) {
           final entry = known! as Map<String, Object?>;
           final line = entry['line'] as int?;
-          _known[file] = (
+          _known[file] = _KnownFile(
             hash: entry['hash']! as String,
             setUp: line == null
                 ? null
@@ -49,7 +49,7 @@ class SharedSetUps {
   static File get _file => File('$outDir/shared_set_ups.json');
 
   final Analysis _analysis;
-  final _known = <String, ({String hash, SharedSetUp? setUp})>{};
+  final _known = <String, _KnownFile>{};
   var _reading = Future<void>.value();
   var _reportedProblem = false;
 
@@ -87,7 +87,7 @@ class SharedSetUps {
       return;
     }
     for (final MapEntry(key: file, value: hash) in stale.entries) {
-      _known[file] = (hash: hash, setUp: answers['test/$file']);
+      _known[file] = _KnownFile(hash: hash, setUp: answers['test/$file']);
     }
     try {
       _file
@@ -108,6 +108,17 @@ class SharedSetUps {
       // Read again next time.
     }
   }
+}
+
+/// What [SharedSetUps] read from a test file, by the content it read.
+class _KnownFile {
+  const _KnownFile({required this.hash, required this.setUp});
+
+  /// The content of the file, see [hashOfTestFile].
+  final String hash;
+
+  /// What the file sets up once, null when nothing.
+  final SharedSetUp? setUp;
 }
 
 /// Where [file] below `test/` takes down what its tests share.
