@@ -107,12 +107,17 @@ void checkResolvedWith(Map<dynamic, dynamic> config, String flutterRoot) {
   }
 }
 
+/// [path] with the separators of the platform. flutter test hands the tests
+/// a `Platform.executable` with backslashes only on Windows, and tests take
+/// it apart to find the SDK.
+String _native(String path) => Platform.isWindows ? path.replaceAll('/', r'\') : path;
+
 /// The SDK the tests run on: Flutter's `flutter_tester` for a project that
 /// depends on `flutter_test`, the Dart VM otherwise.
 class Sdk {
-  Sdk.flutter(String root) : flutterRoot = root, dartSdk = '$root/bin/cache/dart-sdk';
+  Sdk.flutter(String root) : flutterRoot = _native(root), dartSdk = _native('$root/bin/cache/dart-sdk');
 
-  Sdk.dart(this.dartSdk) : flutterRoot = null;
+  Sdk.dart(String dartSdk) : dartSdk = _native(dartSdk), flutterRoot = null;
 
   /// For Flutter, the SDK the project's packages were resolved with, which
   /// `flutter pub get` records in the package config, whether it came from
@@ -123,7 +128,7 @@ class Sdk {
   factory Sdk.locate(SdkRequest? requested) {
     final file = File(packageConfigPath);
     if (!file.existsSync()) {
-      throw StateError('No .dart_tool/package_config.json here or above, run pub get in the project first.');
+      throw UsageException('No .dart_tool/package_config.json here or above, run pub get in the project first.');
     }
     final config = jsonDecode(file.readAsStringSync()) as Map;
     final packages = (config['packages'] as List).cast<Map>();
@@ -177,7 +182,7 @@ class Sdk {
     if (environmentRoot != null) {
       return Sdk.flutter(environmentRoot);
     }
-    throw StateError('No Flutter SDK, run flutter pub get in the project first.');
+    throw UsageException('No Flutter SDK, run flutter pub get in the project first.');
   }
 
   /// The SDK [requested] names: a Flutter or Dart SDK directory, a
@@ -243,13 +248,13 @@ class Sdk {
 
   String get _flutter => flutterRoot ?? (throw StateError('Not a Flutter project'));
 
-  String get flutter => '$_flutter/bin/flutter${Platform.isWindows ? '.bat' : ''}';
-  String get engine => '$_flutter/bin/cache/artifacts/engine/$_host';
-  String get tester => '$engine/flutter_tester$_exe';
-  String get icu => '$engine/icudtl.dat';
+  String get flutter => _native('$_flutter/bin/flutter${Platform.isWindows ? '.bat' : ''}');
+  String get engine => _native('$_flutter/bin/cache/artifacts/engine/$_host');
+  String get tester => _native('$engine/flutter_tester$_exe');
+  String get icu => _native('$engine/icudtl.dat');
   String get patchedSdk => '$_flutter/bin/cache/artifacts/engine/common/flutter_patched_sdk/';
-  String get dart => '$dartSdk/bin/dart$_exe';
-  String get aotRuntime => '$dartSdk/bin/dartaotruntime$_exe';
+  String get dart => _native('$dartSdk/bin/dart$_exe');
+  String get aotRuntime => _native('$dartSdk/bin/dartaotruntime$_exe');
   String get frontendServer => '$dartSdk/bin/snapshots/frontend_server_aot.dart.snapshot';
   String get vmPlatform => '$dartSdk/lib/_internal/vm_platform_strong.dill';
 
