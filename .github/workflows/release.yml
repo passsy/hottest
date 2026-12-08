@@ -61,6 +61,9 @@ jobs:
 
       # The executable runs apart from this checkout, as installed.
       - name: Run a Dart package's tests with it
+        # It takes seconds. Once on Windows it printed nothing until the job
+        # timed out, the steps below show what was still running.
+        timeout-minutes: 3
         run: |
           exe="$PWD/dist/hottest-${{ matrix.target }}${{ matrix.exe }}"
           "$exe" --version
@@ -68,7 +71,15 @@ jobs:
           dart create --no-pub --template=package package
           cd package
           dart pub get
-          "$exe"
+          "$exe" --verbose
+
+      - name: Processes left running
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize -Wrap | Out-String -Width 4096
+      - name: Processes left running
+        if: failure() && runner.os != 'Windows'
+        run: ps -ef
 
       - uses: actions/upload-artifact@v4
         with:
