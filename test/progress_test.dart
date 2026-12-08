@@ -180,4 +180,50 @@ void main() {
       '.',
     ]);
   });
+
+  test('while no test runs the live view says what it waits for', () {
+    final waiting = LiveState()..waiting = 'analyzing the test files';
+    final lines = renderLiveView(waiting, width: 80, maxWorkerLines: 4, elapsed: const Duration(seconds: 3), now: now);
+    expect(_plain(lines.last), contains('analyzing the test files'));
+
+    waiting.running[1] = RunningTest(file: 'a_test.dart', name: '"runs"', since: now);
+    final running = renderLiveView(
+      waiting,
+      width: 80,
+      maxWorkerLines: 4,
+      elapsed: const Duration(seconds: 3),
+      now: now,
+    );
+    expect(running.map(_plain).join('\n'), isNot(contains('analyzing')));
+  });
+
+  group('StatusLine', () {
+    Future<String> output(void Function(StatusLine status) use, {required bool live}) async {
+      final controller = StreamController<List<int>>();
+      final text = controller.stream.transform(utf8.decoder).join();
+      final sink = IOSink(controller.sink);
+      final status = StatusLine(sink, live: live, quietFor: Duration.zero);
+      use(status);
+      status.clear();
+      await sink.close();
+      return text;
+    }
+
+    test('in a log, a step gets a line once it takes a while, and only one', () async {
+      final text = await output((status) {
+        status
+          ..show('compiling 3 test files')
+          ..tick()
+          ..show('starting workers');
+      }, live: false);
+      expect(text, 'compiling 3 test files…\nstarting workers…\n');
+    });
+
+    test('in a terminal, the line redraws in place and disappears', () async {
+      final text = await output((status) => status.show('compiling 3 test files'), live: true);
+      expect(_plain(text), contains('compiling 3 test files'));
+      expect(text, endsWith('\r\x1B[2K'));
+      expect(text, isNot(contains('\n')));
+    });
+  });
 }

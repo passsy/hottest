@@ -94,8 +94,13 @@ Future<({String? filter, bool restart})> watchSession(
   final sdk = Sdk.locate(options.sdk);
   final packages = PackageConfig.load();
 
+  // Until the first test runs, which can take a while on a cold start.
+  final status = StatusLine(stdout)..show('running build hooks');
   await runBuildHooks(sdk);
-  if (await ensureTestAssets(sdk)) {
+  status.show('bundling assets');
+  final bundled = await ensureTestAssets(sdk);
+  status.clear();
+  if (bundled) {
     stdout.writeln('bundled assets');
   }
   final assetFiles = assetSources().map((it) => File(it).absolute.path).toSet();
@@ -106,7 +111,9 @@ Future<({String? filter, bool restart})> watchSession(
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
   unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
+  status.show('compiling ${testFiles.length} test files');
   final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
+  status.clear();
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
   // shortcut: a broken file stays out until the watcher restarts.
   reportBroken(broken);
@@ -120,8 +127,10 @@ Future<({String? filter, bool restart})> watchSession(
   };
 
   phase = Stopwatch()..start();
+  status.show('starting ${options.workers} workers');
   final pool = Pools(sdk, dill, options, testFiles);
   var names = await pool.start();
+  status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   stdout.writeln('${options.workers} workers ready in ${phase.elapsedMilliseconds}ms');
 

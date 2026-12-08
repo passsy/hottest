@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Says what it does until the first test runs: building, compiling, bundling assets, starting workers, analyzing the test files.
+  A terminal shows it on one line that updates in place. A log gets a line for each step that takes longer than 2 seconds.
+
 ## 0.1.0
 
 - First release.

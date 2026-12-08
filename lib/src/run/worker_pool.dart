@@ -492,10 +492,12 @@ class WorkerPool {
       return worker;
     }
 
+    progress.waiting('analyzing the test files');
     final sharedSetUps = await sharedSetUpsFor(_sdk).of([
       for (final file in files)
         if (byFile[file]!.length > 1) file,
     ]);
+    progress.waiting(null);
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
