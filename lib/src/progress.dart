@@ -227,6 +227,7 @@ class StatusLine {
 
   /// Shows [what] until the next step or [clear].
   void show(String what) {
+    _active = this;
     _what = what;
     _took
       ..reset()
@@ -238,9 +239,20 @@ class StatusLine {
 
   /// Removes the line, before other output or the first test.
   void clear() {
+    if (identical(_active, this)) {
+      _active = null;
+    }
     _timer?.cancel();
     _timer = null;
     _what = null;
+    if (_drawn) {
+      _out.write('\r\x1B[2K');
+      _drawn = false;
+    }
+  }
+
+  /// Erases the line for output in between, the next tick draws it again.
+  void _interrupt() {
     if (_drawn) {
       _out.write('\r\x1B[2K');
       _drawn = false;
@@ -265,6 +277,16 @@ class StatusLine {
       _out.writeln('$what…');
     }
   }
+}
+
+/// The status line on screen, which [warn] steps around.
+StatusLine? _active;
+
+/// Writes [line] to stderr on a line of its own, also while a [StatusLine]
+/// is drawn.
+void warn(String line) {
+  _active?._interrupt();
+  stderr.writeln(line);
 }
 
 /// A progress bar and one line per worker with the test it runs, redrawn in

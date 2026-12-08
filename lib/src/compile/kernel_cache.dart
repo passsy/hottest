@@ -6,6 +6,7 @@ import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
 import 'package:hottest/src/package_kernels.dart';
+import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 
@@ -100,7 +101,7 @@ class KernelCache {
       keepNewestKernels(_file.parent, 4);
       _stored = true;
     } on FileSystemException catch (error) {
-      stderr.writeln('Could not cache the compiled tests in ${_file.parent.path}: ${error.message}');
+      warn('Could not cache the compiled tests in ${_file.parent.path}: ${error.message}');
     }
   }
 }

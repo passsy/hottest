@@ -5,6 +5,7 @@ import 'package:hottest/src/cli/cache.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/package_kernels.dart';
+import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -66,7 +67,7 @@ class PackageKernels {
         config,
       );
     } on Object catch (error, stackTrace) {
-      stderr.writeln('Package kernels are off, the package graph could not be read: $error\n$stackTrace');
+      warn('Package kernels are off, the package graph could not be read: $error\n$stackTrace');
       return null;
     }
   }
@@ -220,7 +221,7 @@ class PackageKernels {
         // The compile of the tests reports its own errors, these kernels are
         // only for the next checkout.
         final output = '${result.stdout}${result.stderr}'.trim().split('\n').take(5).join('\n');
-        stderr.writeln('Could not cache the kernels of ${missing.length} packages:\n$output');
+        warn('Could not cache the kernels of ${missing.length} packages:\n$output');
         return;
       }
       // What this compile reached, which its kernels hold. The sources of the
@@ -259,7 +260,7 @@ class PackageKernels {
       }
       keepRecentPackageKernels(_directory, maxBytes: packageKernelBudget());
     } on Object catch (error, stackTrace) {
-      stderr.writeln('Could not cache the kernels of ${missing.length} packages: $error\n$stackTrace');
+      warn('Could not cache the kernels of ${missing.length} packages: $error\n$stackTrace');
     } finally {
       if (temporary.existsSync()) {
         temporary.deleteSync(recursive: true);
