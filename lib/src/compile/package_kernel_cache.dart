@@ -83,9 +83,12 @@ class PackageKernels {
     if (!_isCacheable(name) || !_directory.existsSync()) {
       return const [];
     }
-    final prefix = '${_directory.path}/$name-$key-';
+    // By file name: on Windows a listed file joins the directory with a
+    // backslash, not the slash this class builds its paths with.
+    final prefix = '$name-$key-';
     return _directory.listSync().whereType<File>().where((it) {
-      return it.path.startsWith(prefix) && it.path.endsWith('.dilp');
+      final fileName = it.uri.pathSegments.last;
+      return fileName.startsWith(prefix) && fileName.endsWith('.dilp');
     }).toList()..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
   }
 
