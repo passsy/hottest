@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/progress.dart';
 import 'package:vm_service/vm_service.dart';
 
 /// Samples the CPU of a worker through its VM service, for `HOTTEST_PROFILE`.
@@ -49,7 +50,7 @@ class CpuProfiler {
         }
       }
     } catch (e, stackTrace) {
-      stderr.writeln('CPU samples of the worker failed: $e\n$stackTrace');
+      warn('CPU samples of the worker failed: $e\n$stackTrace');
     }
   }
 

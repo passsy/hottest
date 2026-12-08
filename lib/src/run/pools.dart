@@ -124,6 +124,9 @@ class Pools {
     // files when it gets their tests.
     final bindingFree = _runsWithoutBinding ? _bindingFreePool() : null;
     final startingBindingFree = bindingFree?.startEmpty();
+    // Awaited below, after the first pool. Failing before that is no
+    // unhandled error, which would end the run without cleaning up.
+    startingBindingFree?.ignore();
     final otherBinding = {
       ...await first.start(),
       for (final file in _testFiles)
