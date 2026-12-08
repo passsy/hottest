@@ -496,7 +496,7 @@ class WorkerPool {
     final sharedSetUps = await sharedSetUpsFor(_sdk).of([
       for (final file in files)
         if (byFile[file]!.length > 1) file,
-    ]);
+    ], report: progress.message);
     progress.waiting(null);
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},

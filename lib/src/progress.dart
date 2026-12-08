@@ -40,6 +40,7 @@ abstract interface class Progress {
   void message(String line);
 
   /// What the run waits for while no test runs, null once it is done.
+  /// Each pool of workers calls it, the last one done ends the wait.
   void waiting(String? what);
 
   /// The run ended. The live view disappears, the summary follows.
@@ -174,8 +175,17 @@ class DotProgress implements Progress {
   @override
   void stopped(WorkerId worker) => _running.remove(worker);
 
+  int _waiters = 0;
+
   @override
-  void waiting(String? what) => what == null ? _waiting.clear() : _waiting.show(what);
+  void waiting(String? what) {
+    _waiters += what == null ? -1 : 1;
+    if (what != null) {
+      _waiting.show(what);
+    } else if (_waiters == 0) {
+      _waiting.clear();
+    }
+  }
 
   @override
   void message(String line) {
@@ -315,8 +325,17 @@ class LiveProgress implements Progress {
   @override
   void stopped(WorkerId worker) => state.running.remove(_labels[worker]);
 
+  int _waiters = 0;
+
   @override
-  void waiting(String? what) => state.waiting = what;
+  void waiting(String? what) {
+    _waiters += what == null ? -1 : 1;
+    if (what != null) {
+      state.waiting = what;
+    } else if (_waiters == 0) {
+      state.waiting = null;
+    }
+  }
 
   @override
   void message(String line) {

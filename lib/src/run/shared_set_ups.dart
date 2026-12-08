@@ -54,14 +54,14 @@ class SharedSetUps {
   var _reportedProblem = false;
 
   /// What [files] below `test/` share, for those that share something.
-  Future<List<SharedSetUp>> of(List<String> files) async {
+  ///
+  /// [report] gets the warning when no analyzer reads the tests, once.
+  Future<List<SharedSetUp>> of(List<String> files, {required void Function(String line) report}) async {
     await read(files);
     final problem = _analysis.problem;
     if (problem != null && !_reportedProblem) {
       _reportedProblem = true;
-      stderr.writeln(
-        'hottest found no analyzer to read the tests with, so it splits every file across the workers:\n$problem',
-      );
+      report('hottest found no analyzer to read the tests with, so it splits every file across the workers:\n$problem');
     }
     return [
       for (final file in files)

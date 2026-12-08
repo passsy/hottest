@@ -161,14 +161,20 @@ class Pools {
 
     final counts = shareWorkers(_options.workers, [for (final pool in _pools) weight(pool)]);
     await Future.wait([for (final (i, pool) in _pools.indexed) pool.grow(counts[i])]);
-    if (_pools.length > 1) {
-      String describe(WorkerPool pool) {
-        return '${pool.declarations.length} tests in ${pool.workerCount} workers${pool.bindingFree ? ' without one' : ''}';
-      }
-
-      stdout.writeln('${_pools.length} test bindings: ${_pools.map(describe).join(', ')}');
-    }
     return _names;
+  }
+
+  /// Says how the tests split across the pools of workers, when there are
+  /// several. After [start], once nothing else is drawn on the line.
+  void reportBindings() {
+    if (_pools.length <= 1) {
+      return;
+    }
+    String describe(WorkerPool pool) {
+      return '${pool.declarations.length} tests in ${pool.workerCount} workers${pool.bindingFree ? ' without one' : ''}';
+    }
+
+    stdout.writeln('${_pools.length} test bindings: ${_pools.map(describe).join(', ')}');
   }
 
   /// Whether files that declare no `testWidgets` run in workers without a

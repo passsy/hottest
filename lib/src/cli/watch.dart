@@ -80,6 +80,24 @@ Future<({String? filter, bool restart})> watchSession(
   String? initialFilter,
   File dill,
 ) async {
+  // Until the first test runs, which can take a while on a cold start.
+  final status = StatusLine(stdout);
+  try {
+    return await _watchSession(options, input, initialFilter, dill, status);
+  } finally {
+    // An error that ends the session gets a line of its own, and the line's
+    // timer no longer keeps the process alive.
+    status.clear();
+  }
+}
+
+Future<({String? filter, bool restart})> _watchSession(
+  Options options,
+  Stream<String> input,
+  String? initialFilter,
+  File dill,
+  StatusLine status,
+) async {
   // The session compiles its kernel anew, with every change so far.
   hotReloads.clear();
   for (final file in dill.parent.existsSync() ? dill.parent.listSync().whereType<File>() : const <File>[]) {
@@ -94,8 +112,7 @@ Future<({String? filter, bool restart})> watchSession(
   final sdk = Sdk.locate(options.sdk);
   final packages = PackageConfig.load();
 
-  // Until the first test runs, which can take a while on a cold start.
-  final status = StatusLine(stdout)..show('running build hooks');
+  status.show('running build hooks');
   await runBuildHooks(sdk);
   status.show('bundling assets');
   final bundled = await ensureTestAssets(sdk);
@@ -131,6 +148,7 @@ Future<({String? filter, bool restart})> watchSession(
   final pool = Pools(sdk, dill, options, testFiles);
   var names = await pool.start();
   status.clear();
+  pool.reportBindings();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   stdout.writeln('${options.workers} workers ready in ${phase.elapsedMilliseconds}ms');
 

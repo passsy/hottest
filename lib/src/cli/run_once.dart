@@ -24,14 +24,24 @@ import 'package:hottest/src/run/shared_set_ups.dart';
 import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
+  // Until the first test runs, which can take a while on a cold start.
+  final status = StatusLine(stdout);
+  try {
+    return await _runOnce(options, status);
+  } finally {
+    // An error that ends the run gets a line of its own, and the line's
+    // timer no longer keeps the process alive.
+    status.clear();
+  }
+}
+
+Future<int> _runOnce(Options options, StatusLine status) async {
   final total = Stopwatch()..start();
   // Hottest itself lives in the cache too, the kernels only after a run.
   // Before this run stores its own, see where it fills the package kernels.
   final isCachePersisted = ['kernel', 'packages'].any((it) => Directory('$cacheRoot/$it').existsSync());
   final sdk = Sdk.locate(options.sdk);
   final phases = <String, int>{};
-  // Until the first test runs, which can take a while on a cold start.
-  final status = StatusLine(stdout);
   // The bundle is only read by the workers, so it builds while the build
   // hooks run and the tests compile. flutter test runs the hooks for it in
   // a configuration of its own, a single core each for a C library.
@@ -45,7 +55,6 @@ Future<int> runOnce(Options options) async {
   try {
     await runBuildHooks(sdk);
   } catch (_) {
-    status.clear();
     // The bundling puts back the project's analysis_options.yaml when done.
     await assetsRebuilt.then((_) {}, onError: (_) {});
     rethrow;
@@ -143,6 +152,7 @@ Future<int> runOnce(Options options) async {
   final pool = Pools(sdk, dill, options, testFiles);
   final names = await pool.start();
   status.clear();
+  pool.reportBindings();
   broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
 
