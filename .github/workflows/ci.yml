@@ -74,6 +74,25 @@ jobs:
           }
           EOF
           done
+          cat > test/route_test.dart <<'EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter_test/flutter_test.dart';
+
+          void main() {
+            testWidgets('keeps defaultRouteName at / so initialRoute works', (tester) async {
+              await tester.pumpWidget(
+                MaterialApp(
+                  initialRoute: '/b',
+                  routes: {
+                    '/': (_) => const Text('home'),
+                    '/b': (_) => const Text('route-b'),
+                  },
+                ),
+              );
+              expect(find.text('route-b'), findsOneWidget);
+            });
+          }
+          EOF
           dart ../hottest/bin/hottest.dart --workers=1 | tee hottest.log
           ! grep -q flaky hottest.log
 

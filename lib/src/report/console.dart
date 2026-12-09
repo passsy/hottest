@@ -30,8 +30,16 @@ void reportOrdered(String file, String test, String? reliesOn, {required bool is
 /// after, and that it passed alone.
 String flakyStatement(List<String> names, TestResult result, {bool flutter = true}) {
   final unit = flutter ? 'engine' : 'isolate';
+  if (result.infraFailure) {
+    return 'It failed because its worker or $unit hung or exited, and passed on a rerun in a fresh $unit.\n'
+        'It may be flaky.';
+  }
   if (result.ranAlone) {
     return 'It failed as the first test of its file, and passed on a rerun in a fresh $unit.\n'
+        'It may be flaky.';
+  }
+  if (result.ranInOrder) {
+    return 'It failed in file order, and passed on an in-order rerun in a fresh $unit.\n'
         'It may be flaky.';
   }
   final after = result.after;

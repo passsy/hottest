@@ -40,6 +40,7 @@ class TestResult {
     this.ranAlone = false,
     this.passedAlone = false,
     this.ranInOrder = false,
+    this.infraFailure = false,
     this.cpuMs,
     this.processCpuMs,
     this.worker,
@@ -96,6 +97,10 @@ class TestResult {
   /// Under file isolation: its engine or isolate ran its file's tests from
   /// the first one in order, as flutter test / dart test does.
   final bool ranInOrder;
+
+  /// Failed because the worker/engine hung, exited, or failed to start (rather
+  /// than a test assertion). Never classified as relying on earlier tests.
+  final bool infraFailure;
 
   bool get passed => errors.isEmpty;
 

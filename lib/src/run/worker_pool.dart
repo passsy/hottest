@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:hottest/src/cli/options.dart';
@@ -295,8 +296,9 @@ class WorkerPool {
   /// How a worker finds the test at [index]: by its file and its position
   /// there, so a worker that has not declared the file yet can.
   String _address(int index) {
-    final file = splitTestName(declarations[index].name).$1;
-    return '$index ${index - _firstOfFile[file]!} $file';
+    final name = declarations[index].name;
+    final file = splitTestName(name).$1;
+    return '$index ${index - _firstOfFile[file]!} $file\t${jsonEncode(name)}';
   }
 
   /// Only file reports list where tests are. That takes a stack trace per
@@ -633,33 +635,70 @@ class WorkerPool {
     // run failure checks in 2ms engines/isolates instead of booting fresh
     // processes.
     final retryWorkers = <Worker>[];
+    // Slots whose worker stayed alive in retryWorkers; released once retired
+    // so another pool cannot oversubscribe --workers.
+    var heldRetrySlots = 0;
+    // Last test index run on each slot's main worker, to attach a tearDownAll
+    // timeout failure if CLOSE_ENGINE hangs at the end of a drive.
+    final lastIndexOnSlot = <int, int>{};
     drive = (int slot) async {
+      var keptSlot = false;
       try {
         await driveSlot(slot);
+        if (!donatedSlots.contains(slot) && _workers[slot].isIdle) {
+          if (isolation == Isolation.file) {
+            // Close the file engine so its tearDownAll releases resources before
+            // any retry spawns another engine of the same file.
+            final closed = await _workers[slot].closeEngine();
+            if (!closed) {
+              final lastIdx = lastIndexOnSlot[slot];
+              if (lastIdx != null) {
+                final prev = results[lastIdx];
+                if (prev != null && prev.passed) {
+                  results[lastIdx] = TestResult(
+                    prev.ms,
+                    ['tearDownAll timed out while closing file engine'],
+                    _workers[slot].log,
+                    infraFailure: true,
+                    setUpAllMs: prev.setUpAllMs,
+                    tearsDown: prev.tearsDown,
+                    cpuMs: prev.cpuMs,
+                    processCpuMs: prev.processCpuMs,
+                    worker: prev.worker,
+                    at: prev.at,
+                    seq: prev.seq,
+                  );
+                }
+              }
+              if (keepsWorkers) {
+                final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
+                await replacement.ready;
+              }
+            } else {
+              final hasFailure = results.values.any((r) => !r.passed && !r.skipped);
+              if (!keepsWorkers && !hasFailure) {
+                await _retire(_workers[slot]);
+              } else if (_workers[slot].isIdle) {
+                // Snapshot Run-1 coverage before any retry runs on this worker, so
+                // diagnostic alone-rechecks of failing tests never pollute lcov.
+                await _collectCoverage(_workers[slot]);
+                retryWorkers.add(_workers[slot]);
+                if (!keepsWorkers) {
+                  keptSlot = true;
+                  heldRetrySlots++;
+                }
+              }
+            }
+          } else if (!keepsWorkers) {
+            // Out of work: another pool may start a worker in its slot, this
+            // one would only hold memory.
+            await _retire(_workers[slot]);
+          }
+        }
       } finally {
         endedDrives++;
-        if (!donatedSlots.contains(slot)) {
+        if (!donatedSlots.contains(slot) && !keptSlot) {
           _freeSlots.release();
-        }
-      }
-      if (!donatedSlots.contains(slot) && _workers[slot].isIdle) {
-        if (isolation == Isolation.file) {
-          // Close the file engine so its tearDownAll releases resources before
-          // any retry spawns another engine of the same file.
-          await _workers[slot].closeEngine();
-          final hasFailure = results.values.any((r) => !r.passed && !r.skipped);
-          if (!keepsWorkers && !hasFailure) {
-            await _retire(_workers[slot]);
-          } else if (_workers[slot].isIdle) {
-            // Snapshot Run-1 coverage before any retry runs on this worker, so
-            // diagnostic alone-rechecks of failing tests never pollute lcov.
-            await _collectCoverage(_workers[slot]);
-            retryWorkers.add(_workers[slot]);
-          }
-        } else if (!keepsWorkers) {
-          // Out of work: another pool may start a worker in its slot, this
-          // one would only hold memory.
-          await _retire(_workers[slot]);
         }
       }
     };
@@ -688,7 +727,12 @@ class WorkerPool {
             worker = await ownWorkerFor(slot, splitTestName(names[batch.first]).$1);
           } on Object catch (error, stack) {
             for (final index in batch) {
-              results[index] = TestResult(0, ['its own worker did not start: $error\n$stack'], null);
+              results[index] = TestResult(
+                0,
+                ['its own worker did not start: $error\n$stack'],
+                null,
+                infraFailure: true,
+              );
               scheduler.finished(index, ms: 0);
             }
             await closeOwnWorker(slot);
@@ -711,9 +755,12 @@ class WorkerPool {
           final roundTrip = Stopwatch()..start();
           final result = await untilHung(pending[i], declarations[index].timeoutMs, (limit) {
             hung = true;
-            return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log);
+            return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
           }, maxLimit: isOwn ? null : sharedLimit(_history.timings[names[index]]));
           results[index] = result;
+          if (!isOwn) {
+            lastIndexOnSlot[slot] = index;
+          }
           final before = ranIn[worker.id] ?? const _RanBefore();
           ranAfter[index] = before;
           if (!result.skipped) {
@@ -794,10 +841,12 @@ class WorkerPool {
       );
     }
 
-    final clashing = {
-      for (final MapEntry(key: index, value: result) in results.entries)
-        if (!result.passed && isBindingClash(result)) splitTestName(names[index]).$1,
-    }.difference(ownWorkerFiles);
+    final clashing = isolation == Isolation.shared
+        ? {
+            for (final MapEntry(key: index, value: result) in results.entries)
+              if (!result.passed && isBindingClash(result)) splitTestName(names[index]).$1,
+          }.difference(ownWorkerFiles)
+        : const <String>{};
     await runLimited(_options.workers, [
       for (final file in clashing)
         () async {
@@ -843,7 +892,7 @@ class WorkerPool {
       final unit = _sdk.isFlutter ? 'engine' : 'isolate';
       final failed = [
         for (final e in results.entries)
-          if (!e.value.passed && !e.value.skipped) e.key,
+          if (!e.value.passed && !e.value.skipped && !clashing.contains(splitTestName(names[e.key]).$1)) e.key,
       ];
       final failedByFile = <String, List<int>>{};
       for (final index in failed) {
@@ -852,30 +901,49 @@ class WorkerPool {
       for (final indices in failedByFile.values) {
         indices.sort();
       }
+      // Extra workers spawned on demand during retries (not in _workers),
+      // which must always be retired even in --watch mode.
+      final extraRetryWorkers = <Worker>{};
+      // Workers dirtied by a failed Phase-1 retry when coverage is enabled;
+      // reused only by Phase 2 (which never collects coverage) so a failed
+      // retry's hits cannot hide hits from a later passing Phase-1 retry.
+      final phase2Workers = <Worker>[];
       if (failedByFile.isNotEmpty) {
-        Future<T> withRetryWorker<T>(String file, Future<T> Function(Worker worker) action) async {
+        Future<void> withRetryWorker(
+          String file,
+          Future<bool> Function(Worker worker) action, {
+          required bool allowPhase2Pool,
+          required bool taintOnFalse,
+        }) async {
           final needsOwn = ownWorkerFiles.contains(file) || clashing.contains(file);
           if (needsOwn) {
             final (worker: fresh, run: _) = await _spawnFor(file, names);
             try {
-              return await action(fresh);
+              await action(fresh);
             } finally {
               await (fresh.isIdle ? fresh.exit() : Future.sync(fresh.kill));
             }
+            return;
           }
-          final borrowed = retryWorkers.isNotEmpty ? retryWorkers.removeLast() : null;
+          final pool = allowPhase2Pool && phase2Workers.isNotEmpty ? phase2Workers : retryWorkers;
+          final borrowed = pool.isNotEmpty ? pool.removeLast() : null;
           final worker = borrowed ?? await _spawn();
           if (borrowed == null) {
             await worker.ready;
+            extraRetryWorkers.add(worker);
             // Coverage for retries is collected explicitly via diffs for
             // passing retries only, never wholesale when retiring later.
             _coverageCollected.add(worker);
           }
+          var cleanForCoverage = true;
           try {
-            return await action(worker);
+            final passed = await action(worker);
+            if (taintOnFalse && !passed) {
+              cleanForCoverage = false;
+            }
           } finally {
-            if (worker.isIdle) {
-              retryWorkers.add(worker);
+            if (worker.isIdle && !worker.hasExited) {
+              (cleanForCoverage && !allowPhase2Pool ? retryWorkers : phase2Workers).add(worker);
             } else {
               worker.kill();
               final slotIndex = _workers.indexOf(worker);
@@ -888,7 +956,6 @@ class WorkerPool {
         }
 
         final canCheckOrder = filter == null && _options.totalShards == 1 && _options.seed == null;
-        final concurrency = retryWorkers.isEmpty ? _options.workers : min(_options.workers, retryWorkers.length);
         final collectCov = _options.coveragePath != null;
 
         Future<TestResult> runOneOn(Worker worker, int index) {
@@ -896,13 +963,13 @@ class WorkerPool {
           return untilHung(
             running,
             declarations[index].timeoutMs,
-            (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log),
+            (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true),
             maxLimit: rerunLimit(_history.timings[names[index]]),
           );
         }
 
         // Phase 1: retries that can change a test to passing/flaky (split-file
-        // in-order replays and test #0 ranAlone reruns). These run BEFORE
+        // in-order replays and test #0 / infraFailure reruns). These run BEFORE
         // Phase 2 so diagnostic alone-rechecks of failing tests cannot dirty
         // the isolate group's coverage counters before diffs are taken.
         final phase1 = <Future<void> Function()>[];
@@ -912,10 +979,11 @@ class WorkerPool {
 
         for (final MapEntry(key: file, value: failedInFile) in failedByFile.entries) {
           final failedSet = failedInFile.toSet();
-          final hasSplitFailure = canCheckOrder && failedInFile.any((i) => !results[i]!.ranInOrder);
+          final hasSplitFailure =
+              canCheckOrder && failedInFile.any((i) => !results[i]!.ranInOrder && !results[i]!.infraFailure);
           if (hasSplitFailure) {
             phase1.add(
-              () => withRetryWorker(file, (worker) async {
+              () => withRetryWorker(file, allowPhase2Pool: false, taintOnFalse: collectCov, (worker) async {
                 final last = failedInFile.last;
                 final upToLast = [
                   for (var i = 0; i <= last; i++)
@@ -925,7 +993,10 @@ class WorkerPool {
                 final before = collectCov && worker.isIdle ? await worker.coverage(packageName()) : null;
                 final reliant = <int>[];
                 var anyPassed = false;
-                await worker.closeEngine();
+                if (!await worker.closeEngine()) {
+                  progress.stopped(worker.id);
+                  return false;
+                }
                 for (final i in upToLast) {
                   if (!worker.isIdle) {
                     break;
@@ -934,12 +1005,12 @@ class WorkerPool {
                   if (!worker.isIdle) {
                     break;
                   }
-                  if (!failedSet.contains(i) || !retry.passed) {
+                  if (!failedSet.contains(i) || !retry.passed || retry.skipped) {
                     continue;
                   }
                   anyPassed = true;
                   final shared = results[i]!;
-                  if (!shared.ranInOrder) {
+                  if (!shared.ranInOrder && !shared.infraFailure) {
                     reliant.add(i);
                     results[i] = TestResult(
                       shared.ms,
@@ -961,6 +1032,8 @@ class WorkerPool {
                       shared.output,
                       isolationDependent: true,
                       ranAlone: shared.ranAlone,
+                      ranInOrder: shared.ranInOrder,
+                      infraFailure: shared.infraFailure,
                       setUpAllMs: shared.setUpAllMs,
                       tearsDown: shared.tearsDown,
                       cpuMs: shared.cpuMs,
@@ -983,38 +1056,43 @@ class WorkerPool {
                   _history.markOrdered(file, test: name, reliesOn: null);
                   reports.add(() => reportOrdered(file, name, null, isNew: true));
                 }
+                return anyPassed;
               }),
             );
             continue;
           }
 
-          final aloneFirst = [
+          final flakyEligible = [
             for (final i in failedInFile)
-              if (results[i]!.ranAlone) i,
+              if (results[i]!.ranAlone || results[i]!.infraFailure) i,
           ];
           final afterOthers = [
             for (final i in failedInFile)
-              if (!results[i]!.ranAlone) i,
+              if (!results[i]!.ranAlone && !results[i]!.infraFailure) i,
           ];
-          if (aloneFirst.isNotEmpty) {
+          if (flakyEligible.isNotEmpty) {
             phase1.add(
-              () => withRetryWorker(file, (worker) async {
+              () => withRetryWorker(file, allowPhase2Pool: false, taintOnFalse: collectCov, (worker) async {
                 progress.busy(worker.id, file, 'recheck in a fresh $unit');
-                for (final i in aloneFirst) {
+                var allPassed = true;
+                for (final i in flakyEligible) {
                   if (!worker.isIdle) {
+                    allPassed = false;
                     break;
                   }
                   final before = collectCov ? await worker.coverage(packageName()) : null;
-                  await worker.closeEngine();
-                  if (!worker.isIdle) {
+                  if (!await worker.closeEngine() || !worker.isIdle) {
+                    allPassed = false;
                     break;
                   }
                   final retry = await runOneOn(worker, i);
                   if (!worker.isIdle) {
+                    allPassed = false;
                     break;
                   }
                   await worker.closeEngine();
-                  if (!retry.passed) {
+                  if (!retry.passed || retry.skipped) {
+                    allPassed = false;
                     continue;
                   }
                   if (before != null && worker.isIdle) {
@@ -1025,11 +1103,12 @@ class WorkerPool {
                     shared.ms,
                     shared.errors,
                     shared.output,
-                    // First test of its file: no earlier test could have
-                    // affected it, so passing on rerun proves flakiness.
+                    // First test of its file or infra failure: no earlier test
+                    // could have caused it, so passing on rerun proves flakiness.
                     isolationDependent: true,
-                    ranAlone: true,
+                    ranAlone: shared.ranAlone,
                     ranInOrder: shared.ranInOrder,
+                    infraFailure: shared.infraFailure,
                     setUpAllMs: shared.setUpAllMs,
                     tearsDown: shared.tearsDown,
                     cpuMs: shared.cpuMs,
@@ -1040,19 +1119,19 @@ class WorkerPool {
                   );
                 }
                 progress.stopped(worker.id);
+                return allPassed;
               }),
             );
           }
           if (afterOthers.isNotEmpty) {
             phase2.add(
-              () => withRetryWorker(file, (worker) async {
+              () => withRetryWorker(file, allowPhase2Pool: true, taintOnFalse: false, (worker) async {
                 progress.busy(worker.id, file, 'recheck alone in a fresh $unit');
                 for (final i in afterOthers) {
                   if (!worker.isIdle) {
                     break;
                   }
-                  await worker.closeEngine();
-                  if (!worker.isIdle) {
+                  if (!await worker.closeEngine() || !worker.isIdle) {
                     break;
                   }
                   final retry = await runOneOn(worker, i);
@@ -1060,7 +1139,7 @@ class WorkerPool {
                     break;
                   }
                   await worker.closeEngine();
-                  if (!retry.passed) {
+                  if (!retry.passed || retry.skipped) {
                     continue;
                   }
                   final shared = results[i]!;
@@ -1083,20 +1162,29 @@ class WorkerPool {
                   );
                 }
                 progress.stopped(worker.id);
+                return false;
               }),
             );
           }
         }
 
         if (phase1.isNotEmpty) {
-          await runLimited(concurrency, phase1);
+          await runLimited(_options.workers, phase1);
         }
         if (phase2.isNotEmpty) {
-          await runLimited(concurrency, phase2);
+          await runLimited(_options.workers, phase2);
         }
       }
-      if (!keepsWorkers && retryWorkers.isNotEmpty) {
-        await Future.wait([for (final worker in retryWorkers) _retire(worker)]);
+      final allRetryWorkers = {...retryWorkers, ...phase2Workers};
+      final toRetire = [
+        for (final worker in allRetryWorkers)
+          if (!keepsWorkers || extraRetryWorkers.contains(worker)) worker,
+      ];
+      if (toRetire.isNotEmpty) {
+        await Future.wait([for (final worker in toRetire) _retire(worker)]);
+      }
+      for (var i = 0; i < heldRetrySlots; i++) {
+        _freeSlots.release();
       }
     } else if (isolation == Isolation.shared) {
       final failed = [
@@ -1136,7 +1224,7 @@ class WorkerPool {
             }
             // It fails here too. The tests after it would replay after a
             // failure, not in a cleaner state than before.
-            if (!retry.passed) {
+            if (!retry.passed || retry.skipped) {
               break;
             }
             stillFailing.remove(i);
@@ -1242,7 +1330,7 @@ class WorkerPool {
   final Set<Worker> _retired = {};
 
   Future<void> _collectCoverage(Worker worker) async {
-    if (_options.coveragePath == null || !_coverageCollected.add(worker) || !worker.isIdle) {
+    if (_options.coveragePath == null || !worker.isIdle || worker.hasExited || !_coverageCollected.add(worker)) {
       return;
     }
     _finishedCoverage.add(await worker.coverage(packageName()));
@@ -1257,8 +1345,15 @@ class WorkerPool {
       worker.kill();
       return;
     }
-    await _collectCoverage(worker);
-    await worker.exit();
+    if (_options.isolatePerFile) {
+      // Run any open file engine's tearDownAll before snapshotting coverage so
+      // lines executed in tearDownAll are not missed.
+      await worker.closeEngine();
+    }
+    if (worker.isIdle && !worker.hasExited) {
+      await _collectCoverage(worker);
+      await worker.exit();
+    }
   }
 
   void _remember(List<String> names, Map<int, TestResult> results) {

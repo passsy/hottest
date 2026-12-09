@@ -32,7 +32,9 @@ class Worker {
         _ready.completeError(StateError('worker $id exited with $code before ready:\n$_log'));
       }
       while (_pending.isNotEmpty) {
-        _pending.removeFirst().complete(TestResult(0, ['worker $id exited with $code'], _log.toString()));
+        _pending.removeFirst().complete(
+          TestResult(0, ['worker $id exited with $code'], _log.toString(), infraFailure: true),
+        );
       }
       if (!_bye.isCompleted) {
         _bye.complete();
@@ -124,19 +126,26 @@ class Worker {
 
   /// Closes the worker's current file engine or isolate so its tearDownAll
   /// runs and releases any resources before another engine starts.
-  Future<void> closeEngine({Duration timeout = const Duration(seconds: 30)}) async {
+  ///
+  /// Returns `true` when closed cleanly, or `false` if closing timed out (in
+  /// which case the worker process is killed and awaited).
+  Future<bool> closeEngine({Duration timeout = const Duration(seconds: 60)}) async {
     if (_exited) {
-      return;
+      return false;
     }
     final closed = _engineClosed = Completer<void>();
     _process.stdin.writeln('CLOSE_ENGINE');
+    var timedOut = false;
     await closed.future.timeout(
       timeout,
-      onTimeout: () {
+      onTimeout: () async {
+        timedOut = true;
         _engineClosed = null;
         kill();
+        await _process.exitCode;
       },
     );
+    return !timedOut;
   }
 
   final _log = StringBuffer();
@@ -250,6 +259,7 @@ class Worker {
             skipped: map['skipped'] == true,
             ranAlone: map['ranAlone'] == true,
             ranInOrder: map['ranInOrder'] == true,
+            infraFailure: map['infraFailure'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
             tearsDown: map['tearsDown'] == true,
             cpuMs: map['cpuMs'] as int?,

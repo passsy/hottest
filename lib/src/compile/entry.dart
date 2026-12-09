@@ -109,7 +109,6 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
     buffer
       ..writeln('  bindingType = () => flutter_foundation.BindingBase.debugBindingType()?.toString();')
       // For the lightweight engine of each file/test.
-      ..writeln('  engineRoute = ui.PlatformDispatcher.instance.defaultRouteName;')
       ..writeln('  registerPort = (name, port) {')
       ..writeln('    ui.IsolateNameServer.removePortNameMapping(name);')
       ..writeln('    ui.IsolateNameServer.registerPortWithName(port, name);')
@@ -122,6 +121,19 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   buffer
     ..writeln('  return runWorker(_main, (main) => main());')
     ..writeln('}');
+  if (flutter) {
+    // Dedicated entrypoint for spawned Flutter file/test engines so Spawn can
+    // keep route '/' (never leaking a custom route to MaterialApp / go_router)
+    // and start without pre-initializing the default binding, like flutter test.
+    buffer
+      ..writeln("@pragma('vm:entry-point')")
+      ..writeln('Future<void> hottestEngineMain() {')
+      ..writeln('  startNetwork();')
+      ..writeln('  bindingType = () => flutter_foundation.BindingBase.debugBindingType()?.toString();')
+      ..writeln('  lookupPort = ui.IsolateNameServer.lookupPortByName;')
+      ..writeln('  return runFileEngine(_main, (main) => main());')
+      ..writeln('}');
+  }
   final entry = File('$outDir/entry.dart');
   writeIfChanged(entry, buffer.toString());
   return entry;

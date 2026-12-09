@@ -159,11 +159,6 @@ class _NoNetwork extends HttpOverrides {
 /// Flutter project, which reports it so files of one binding share workers.
 String? Function()? bindingType;
 
-/// The route of the Flutter engine this isolate runs in, set by the entry of
-/// a Flutter project. `/` in the worker's own engine, see [_isolation]
-/// for the others.
-String engineRoute = '/';
-
 /// dart:ui's IsolateNameServer, which this file can't import, set by the
 /// entry of a Flutter project. A spawned engine finds the port of its worker
 /// through it.
@@ -201,6 +196,46 @@ void _resetDirectory() {
   Directory.current = dir;
 }
 
+/// Entrypoint helper for a spawned Flutter engine (`hottestEngineMain` in
+/// `entry.dart`). Completes the handshake over `IsolateNameServer` without
+/// touching `PlatformDispatcher.defaultRouteName` (which stays `/`).
+Future<void> runFileEngine(
+  Future<void> Function() testMain,
+  Future<void> Function(Future<void> Function() testMain) testExecutable,
+) async {
+  final replies = lookupPort?.call(_enginePortName);
+  if (replies == null) {
+    stderr.writeln('hottestEngineMain: parent worker port not registered');
+    Isolate.current.kill();
+    return;
+  }
+  final commands = ReceivePort();
+  replies.send(['PORT', commands.sendPort, Isolate.current.controlPort]);
+  final iterator = StreamIterator<Object?>(commands);
+  try {
+    if (!await iterator.moveNext()) {
+      commands.close();
+      Isolate.current.kill();
+      return;
+    }
+    final file = iterator.current! as String;
+    await _runInZone(
+      () => _runWorker(
+        testMain,
+        testExecutable,
+        engineFile: file,
+        engineReplies: replies,
+        engineCommands: commands,
+        engineCommandIterator: iterator,
+      ),
+    );
+  } on Object catch (error, stack) {
+    replies.send(['ERROR', '$error\n$stack']);
+    commands.close();
+    Isolate.current.kill();
+  }
+}
+
 typedef _DartEngineStart = ({
   String file,
   SendPort replies,
@@ -210,24 +245,28 @@ typedef _DartEngineStart = ({
 
 void _startDartEngine(_DartEngineStart start) {
   startNetwork();
+  final commands = ReceivePort();
+  start.replies.send(['PORT', commands.sendPort, Isolate.current.controlPort]);
   unawaited(
     _runInZone(
       () => _runWorker(
         start.testMain,
         start.testExecutable,
-        dartEngineFile: start.file,
-        dartEngineReplies: start.replies,
+        engineFile: start.file,
+        engineReplies: start.replies,
+        engineCommands: commands,
       ),
     ).catchError((Object error, StackTrace stack) {
       start.replies.send(['ERROR', '$error\n$stack']);
+      commands.close();
       Isolate.current.kill();
     }),
   );
 }
 
-/// The route of the engine that runs the tests of a file, followed by the
-/// file.
-const _fileEnginePrefix = 'hottest-file:';
+/// Fixed IsolateNameServer key used during a worker's engine handshake.
+/// Each worker process spawns at most one engine at a time.
+const _enginePortName = 'hottest-engine';
 
 /// flutter_tester's `Spawn(entrypoint, route)`, which starts an engine that
 /// runs [entrypoint] with [route] as its default route name.
@@ -236,7 +275,7 @@ final void Function(Pointer<Uint8> entrypoint, Pointer<Uint8> route) _spawnEngin
       'Spawn',
     );
 
-/// [text] as a C string, never freed: the engine may keep it.
+/// Allocates a null-terminated UTF-8 C string; caller must free with [_free].
 Pointer<Uint8> _cString(String text) {
   final bytes = utf8.encode(text);
   final pointer = _malloc(bytes.length + 1).cast<Uint8>();
@@ -248,6 +287,9 @@ Pointer<Uint8> _cString(String text) {
 
 final Pointer<Void> Function(int size) _malloc = DynamicLibrary.process()
     .lookupFunction<Pointer<Void> Function(IntPtr), Pointer<Void> Function(int)>('malloc');
+
+final void Function(Pointer<Void> pointer) _free = DynamicLibrary.process()
+    .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('free');
 
 /// The engine or isolate of one file in a worker with [_isolatePerFile], seen
 /// from the worker.
@@ -263,21 +305,27 @@ class _FileEngine {
   ) async {
     final replies = ReceivePort();
     Isolate? isolate;
-    ReceivePort? onExit;
+    final onExit = ReceivePort();
     final exited = Completer<void>();
-    if (registerPort != null) {
-      final route = '$_fileEnginePrefix$file';
-      registerPort!(route, replies.sendPort);
-      _spawnEngine(_cString('main'), _cString(route));
+    unawaited(
+      onExit.first.then((_) {
+        if (!exited.isCompleted) {
+          exited.complete();
+        }
+      }),
+    );
+    final isFlutter = registerPort != null;
+    if (isFlutter) {
+      registerPort!(_enginePortName, replies.sendPort);
+      final entryPtr = _cString('hottestEngineMain');
+      final routePtr = _cString('/');
+      try {
+        _spawnEngine(entryPtr, routePtr);
+      } finally {
+        _free(entryPtr.cast());
+        _free(routePtr.cast());
+      }
     } else {
-      onExit = ReceivePort();
-      unawaited(
-        onExit.first.then((_) {
-          if (!exited.isCompleted) {
-            exited.complete();
-          }
-        }),
-      );
       isolate = await Isolate.spawn<_DartEngineStart>(
         _startDartEngine,
         (file: file, replies: replies.sendPort, testMain: testMain, testExecutable: testExecutable),
@@ -287,23 +335,34 @@ class _FileEngine {
     }
     final iterator = StreamIterator(replies);
     try {
-      final hasFirst = await Future.any<bool>([iterator.moveNext(), exited.future.then((_) => false)]);
+      final hasFirst = await Future.any<bool>([iterator.moveNext(), exited.future.then((_) => false)]).timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => throw TimeoutException('spawning engine for $file timed out'),
+      );
       if (!hasFirst) {
         throw StateError('the engine of $file ended before it started');
       }
-      final [firstType as String, firstPayload] = iterator.current! as List<Object?>;
+      final first = iterator.current! as List<Object?>;
+      final firstType = first[0]! as String;
       if (firstType == 'ERROR') {
-        throw StateError('the engine of $file failed: $firstPayload');
+        throw StateError('the engine of $file failed: ${first[1]}');
       }
       if (firstType != 'PORT') {
         throw StateError('the engine of $file sent $firstType, expected PORT');
       }
-      final commands = firstPayload! as SendPort;
+      final commands = first[1]! as SendPort;
+      if (isolate == null && first.length > 2 && first[2] is SendPort) {
+        isolate = Isolate(first[2]! as SendPort)..addOnExitListener(onExit.sendPort);
+      }
+      if (isFlutter) {
+        // Tell the spawned Flutter engine which file to declare and run.
+        commands.send(file);
+      }
       final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited);
       await engine._next('READY');
       return engine;
     } catch (_) {
-      onExit?.close();
+      onExit.close();
       replies.close();
       isolate?.kill(priority: Isolate.immediate);
       rethrow;
@@ -315,7 +374,7 @@ class _FileEngine {
   final StreamIterator<Object?> _iterator;
   final SendPort _commands;
   final Isolate? _isolate;
-  final ReceivePort? _onExit;
+  final ReceivePort _onExit;
   final Completer<void> _exited;
 
   Future<Map<String, Object?>> _next(String type) async {
@@ -341,9 +400,10 @@ class _FileEngine {
   bool get ranInOrder => positions.indexed.every((it) => it.$1 == it.$2);
 
   /// Runs the test at [position] of [file] and returns its RESULT.
-  Future<Map<String, Object?>> run(int index, int position) {
+  Future<Map<String, Object?>> run(int index, int position, {String? expectedName}) {
     positions.add(position);
-    _commands.send('RUN $index $position $file');
+    final suffix = expectedName == null ? '' : '\t${jsonEncode(expectedName)}';
+    _commands.send('RUN $index $position $file$suffix');
     return _next('RESULT');
   }
 
@@ -355,7 +415,7 @@ class _FileEngine {
         await Future.any<void>([_next('BYE'), _exited.future]);
       }
     } finally {
-      _onExit?.close();
+      _onExit.close();
       _replies.close();
       _isolate?.kill(priority: Isolate.immediate);
     }
@@ -584,23 +644,18 @@ class _RecordingDeclarer implements Declarer {
 Future<void> _runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable, {
-  String? dartEngineFile,
-  SendPort? dartEngineReplies,
+  String? engineFile,
+  SendPort? engineReplies,
+  ReceivePort? engineCommands,
+  StreamIterator<Object?>? engineCommandIterator,
 }) async {
   // In the engine or isolate of one file, see _isolation, which declares
   // only that file and takes its commands from the worker's isolate instead
   // of stdin.
-  final engineFile =
-      dartEngineFile ??
-      (engineRoute.startsWith(_fileEnginePrefix) ? engineRoute.substring(_fileEnginePrefix.length) : null);
-  SendPort? worker;
-  ReceivePort? engineCommands;
+  final SendPort? worker = engineReplies;
   if (engineFile != null) {
     _declaring = {engineFile};
     _locate = false;
-    worker = dartEngineReplies ?? lookupPort!(engineRoute)!;
-    engineCommands = ReceivePort();
-    worker.send(['PORT', engineCommands.sendPort]);
   } else {
     _initialDirectory = Directory.current.path;
   }
@@ -763,11 +818,26 @@ Future<void> _runWorker(
     if (spawnFallback) 'spawnFallback': true,
   });
 
-  final commands = engineCommands?.cast<String>() ?? stdin.transform(utf8.decoder).transform(const LineSplitter());
+  Stream<String> commandStream() async* {
+    if (engineCommandIterator != null) {
+      while (await engineCommandIterator.moveNext()) {
+        yield engineCommandIterator.current! as String;
+      }
+    } else if (engineCommands != null) {
+      await for (final message in engineCommands) {
+        yield message as String;
+      }
+    } else {
+      await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+        yield line;
+      }
+    }
+  }
+
   // File of the last test that ran in this worker, to reset Directory.current
   // when switching between files in shared-worker mode.
   String? lastTestFile;
-  await for (final line in commands) {
+  await for (final line in commandStream()) {
     if (line == 'EXIT') {
       break;
     }
@@ -809,7 +879,11 @@ Future<void> _runWorker(
       continue;
     }
     if (relaying) {
-      final parts = line.substring(4).split(' ');
+      final body = line.substring(4);
+      final tab = body.indexOf('\t');
+      final header = tab < 0 ? body : body.substring(0, tab);
+      final expectedName = tab < 0 ? null : jsonDecode(body.substring(tab + 1)) as String;
+      final parts = header.split(' ');
       final index = int.parse(parts[0]);
       final String file;
       final int position;
@@ -826,9 +900,16 @@ Future<void> _runWorker(
           engine = await _FileEngine.spawn(file, testMain, testExecutable);
         }
         // The engine's binding is its own, the worker's stays as it reported.
-        final result = {...await engine!.run(index, position)}
-          ..remove('binding')
-          ..remove('bindingWhileDeclaring');
+        final result =
+            {
+                ...await engine!.run(
+                  index,
+                  position,
+                  expectedName: expectedName ?? (parts.length <= 2 ? tests[index].name : null),
+                ),
+              }
+              ..remove('binding')
+              ..remove('bindingWhileDeclaring');
         final failed = (result['errors']! as List).isNotEmpty && result['skipped'] != true;
         if (failed) {
           result['ranAlone'] = engine!.positions.length == 1;
@@ -848,6 +929,7 @@ Future<void> _runWorker(
         send('RESULT', {
           'index': index,
           'ms': 0,
+          'infraFailure': true,
           'errors': ['engine for $file failed: $error\n$stack'],
         });
       }
@@ -867,9 +949,14 @@ Future<void> _runWorker(
       return {'binding': binding, if (bindingWhileDeclaring) 'bindingWhileDeclaring': true};
     }
 
-    // `RUN <index>`, or `RUN <index> <position> <file>`: the test at that
-    // position of the file, which the worker declares first if it has not.
-    final parts = line.substring(4).split(' ');
+    // `RUN <index>`, or `RUN <index> <position> <file>[\t<jsonName>]`: the
+    // test at that position of the file, which the worker declares first if
+    // it has not.
+    final body = line.substring(4);
+    final tab = body.indexOf('\t');
+    final header = tab < 0 ? body : body.substring(0, tab);
+    final expectedName = tab < 0 ? null : jsonDecode(body.substring(tab + 1)) as String;
+    final parts = header.split(' ');
     final index = int.parse(parts[0]);
     var local = index;
     if (parts.length > 2) {
@@ -877,15 +964,16 @@ Future<void> _runWorker(
       final file = parts.sublist(2).join(' ');
       final isNewFile = !_filePaths.contains(file) && !_otherBinding.contains(file);
       if (isNewFile) {
+        _resetDirectory();
         suite = await declareAlso({file});
         bindingWhileDeclaring = bindingType?.call() != reportedBinding;
       }
       final ofFile = testsOfFile[file];
-      if (ofFile == null || position >= ofFile.length) {
+      if (ofFile == null) {
         final reason = switch (_undeclarable[file]) {
           final String error => 'its main threw: $error',
           null when _otherBinding.contains(file) => 'it needs another test binding',
-          null => 'it declared fewer tests',
+          null => 'it declared no tests',
         };
         send('RESULT', {
           'index': index,
@@ -895,7 +983,29 @@ Future<void> _runWorker(
         });
         continue;
       }
-      local = ofFile[position];
+      if (position < ofFile.length && (expectedName == null || tests[ofFile[position]].name == expectedName)) {
+        local = ofFile[position];
+      } else if (expectedName != null) {
+        final byName = ofFile.where((i) => tests[i].name == expectedName).firstOrNull;
+        if (byName == null) {
+          send('RESULT', {
+            'index': index,
+            'ms': 0,
+            'errors': ['$file did not declare "$expectedName" in this isolate'],
+            ...bindingChange(),
+          });
+          continue;
+        }
+        local = byName;
+      } else {
+        send('RESULT', {
+          'index': index,
+          'ms': 0,
+          'errors': ['$file could not be declared in worker $pid: it declared fewer tests'],
+          ...bindingChange(),
+        });
+        continue;
+      }
     }
     final (:test, :groups, name: _) = tests[local];
     if (test.metadata.skip) {
