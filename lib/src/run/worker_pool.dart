@@ -458,11 +458,18 @@ class WorkerPool {
         if (byFile.containsKey(file)) file,
     };
     final ranWithoutTearDown = <String>{};
-    // With --isolation=file or test, every file starts with the statics and
-    // the binding of a fresh process anyway; only a file the worker could not
-    // declare needs a worker of its own.
+    // If any worker's flutter_tester lacked Spawn and fell back to shared mode,
+    // use shared-mode semantics for the pool.
+    final fellBackToShared = _options.isolation == Isolation.file && _workers.any((w) => w.spawnFallback);
+    final isolation = fellBackToShared ? Isolation.shared : _options.isolation;
+    if (fellBackToShared) {
+      stderr.writeln('Notice: flutter_tester has no Spawn symbol, falling back to shared isolates.');
+    }
+    // By default (Isolation.file) and with --isolate-tests, every file starts
+    // with fresh statics and binding; only a file the worker could not declare
+    // needs a worker of its own.
     final ownWorkerFiles = {
-      for (final file in {if (!_options.isolatePerFile) ..._history.ownWorker, ...ownWorker})
+      for (final file in {if (isolation == Isolation.shared) ..._history.ownWorker, ...ownWorker})
         if (byFile.containsKey(file)) file,
     };
     // The fresh worker each slot runs an own worker file in, see
@@ -622,7 +629,7 @@ class WorkerPool {
     _freeSlots
       ..addListener(takeFreeSlot)
       ..addTaker(takeWorker);
-    // Warm workers kept alive after their drive ends so --isolation=file can
+    // Warm workers kept alive after their drive ends so file isolation can
     // run failure checks in 2ms engines/isolates instead of booting fresh
     // processes.
     final retryWorkers = <Worker>[];
@@ -636,7 +643,7 @@ class WorkerPool {
         }
       }
       if (!donatedSlots.contains(slot) && _workers[slot].isIdle) {
-        if (_options.isolation == Isolation.file) {
+        if (isolation == Isolation.file) {
           // Close the file engine so its tearDownAll releases resources before
           // any retry spawns another engine of the same file.
           await _workers[slot].closeEngine();
@@ -818,10 +825,10 @@ class WorkerPool {
     // Workers share an isolate across files, and idle workers take tests
     // from the end of long files.
     //
-    // With --isolation=test: every test already ran alone in its own fresh
+    // With --isolate-tests: every test already ran alone in its own fresh
     // engine or isolate, so failures are final with no replay.
     //
-    // With --isolation=file: every file already started clean, so the
+    // By default (Isolation.file): every file already started clean, so the
     // coordinator runs each failed test at most once more in a fresh engine
     // or isolate:
     // - If a file was split across workers (ranInOrder == false), replay
@@ -832,7 +839,7 @@ class WorkerPool {
     //   as the first test of its file proves a timing flake; passing after
     //   earlier tests stays failed (exit 1) with a diagnostic so deterministic
     //   intra-file state leaks never turn CI green.
-    if (_options.isolation == Isolation.file) {
+    if (isolation == Isolation.file) {
       final unit = _sdk.isFlutter ? 'engine' : 'isolate';
       final failed = [
         for (final e in results.entries)
@@ -1091,7 +1098,7 @@ class WorkerPool {
       if (!keepsWorkers && retryWorkers.isNotEmpty) {
         await Future.wait([for (final worker in retryWorkers) _retire(worker)]);
       }
-    } else if (_options.isolation == Isolation.shared) {
+    } else if (isolation == Isolation.shared) {
       final failed = [
         for (final e in results.entries)
           if (e.value.needsReplay) e.key,

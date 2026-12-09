@@ -74,7 +74,7 @@ jobs:
           }
           EOF
           done
-          dart ../hottest/bin/hottest.dart --isolation=file --workers=1 | tee hottest.log
+          dart ../hottest/bin/hottest.dart --workers=1 | tee hottest.log
           ! grep -q flaky hottest.log
 
       - name: Run a Dart package's tests
@@ -106,7 +106,7 @@ jobs:
           }
           EOF
           done
-          dart ../hottest/bin/hottest.dart --isolation=file --workers=1 | tee hottest.log
+          dart ../hottest/bin/hottest.dart --workers=1 | tee hottest.log
           ! grep -q flaky hottest.log
 
   # The oldest Flutter that hottest runs the tests of, see the README. hottest

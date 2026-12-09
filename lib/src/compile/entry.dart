@@ -108,7 +108,7 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
     // that wants another one fails to install it, see declareFile.
     buffer
       ..writeln('  bindingType = () => flutter_foundation.BindingBase.debugBindingType()?.toString();')
-      // For the engine of each file, see --isolation=file / --isolation=test.
+      // For the lightweight engine of each file/test.
       ..writeln('  engineRoute = ui.PlatformDispatcher.instance.defaultRouteName;')
       ..writeln('  registerPort = (name, port) {')
       ..writeln('    ui.IsolateNameServer.removePortNameMapping(name);')

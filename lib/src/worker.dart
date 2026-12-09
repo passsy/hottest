@@ -162,12 +162,13 @@ String engineRoute = '/';
 void Function(String name, SendPort port)? registerPort;
 SendPort? Function(String name)? lookupPort;
 
-/// `--isolation`: `shared` (default), `file` (a lightweight Flutter engine or
-/// Dart isolate per file inside the warm worker), or `test` (one per test,
-/// running the file's main and setUpAll before each test). The spawned
-/// isolate joins the worker's isolate group, so it shares the compiled code
-/// and a hot reload, and starts with the statics and the binding of a fresh
-/// process.
+/// Isolation mode from `HOTTEST_ISOLATION`: `file` (default, a lightweight
+/// Flutter engine or Dart isolate per file inside the warm worker), `test`
+/// (`--isolate-tests`, one per test, running the file's main and setUpAll
+/// before each test), or `shared` (used internally for `--check-static-state`
+/// and when `flutter_tester` lacks `Spawn`). The spawned isolate joins the
+/// worker's isolate group, so it shares the compiled code and a hot reload,
+/// and starts with the statics and the binding of a fresh process.
 final String _isolation = Platform.environment['HOTTEST_ISOLATION'] ?? 'shared';
 final bool _isolatePerFile = _isolation == 'file' || _isolation == 'test';
 final bool _isolatePerTest = _isolation == 'test';
@@ -597,15 +598,20 @@ Future<void> _runWorker(
   }
   // The worker's own isolate passes each file's tests on to its engine or
   // isolate.
-  final relaying = engineFile == null && _isolatePerFile;
+  var relaying = engineFile == null && _isolatePerFile;
+  var spawnFallback = false;
   if (relaying && registerPort != null) {
-    // An older flutter_tester has no Spawn, and the worker would hang.
+    // An older or future flutter_tester without Spawn cannot spawn engines.
     if (!DynamicLibrary.process().providesSymbol('Spawn')) {
-      stderr.writeln(
-        "--isolation=$_isolation: this Flutter's flutter_tester can't spawn engines, "
-        'a Flutter with flutter test --experimental-faster-testing can',
-      );
-      exit(1);
+      if (_isolatePerTest) {
+        stderr.writeln(
+          "--isolate-tests: this Flutter's flutter_tester can't spawn engines, "
+          'a Flutter with flutter test --experimental-faster-testing can',
+        );
+        exit(1);
+      }
+      relaying = false;
+      spawnFallback = true;
     }
   }
   _FileEngine? engine;
@@ -746,6 +752,7 @@ Future<void> _runWorker(
     'undeclarable': _undeclarable,
     'binding': reportedBinding,
     if (bindingType != null) 'widgetFree': _widgetFree(),
+    if (spawnFallback) 'spawnFallback': true,
   });
 
   final commands = engineCommands?.cast<String>() ?? stdin.transform(utf8.decoder).transform(const LineSplitter());

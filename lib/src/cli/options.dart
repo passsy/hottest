@@ -17,7 +17,6 @@ const valueOptions = {
   'shard-index',
   'test-randomize-ordering-seed',
   'workers',
-  'isolation',
   'dart-define',
   'dart-flags',
   'coverage-path',
@@ -28,6 +27,7 @@ const valueOptions = {
 /// The options without a value, `--no-<name>` turns one off.
 const flagOptions = {
   'watch',
+  'isolate-tests',
   'allow-network',
   'check-static-state',
   'force-compile',
@@ -58,11 +58,11 @@ class UsageException implements Exception {
 }
 
 /// How strictly workers isolate test state:
-/// - [shared]: warm workers share one isolate across files (default).
 /// - [file]: each file runs in a fresh lightweight engine or Dart isolate
-///   inside a warm worker, like `flutter test` / `dart test`.
+///   inside a warm worker, like `flutter test` / `dart test` (default).
 /// - [test]: each test runs in a fresh lightweight engine or Dart isolate of
 ///   its own.
+/// - [shared]: warm workers share one isolate across files.
 enum Isolation { shared, file, test }
 
 class Options {
@@ -127,12 +127,12 @@ class Options {
           _ => throw UsageException('--file-reporter takes json:<path> or junit:<path>, got $reporter'),
         },
     ];
-    final isolation = switch (value('isolation')) {
-      null || 'shared' => Isolation.shared,
-      'file' => Isolation.file,
-      'test' => Isolation.test,
-      final other => throw UsageException('--isolation takes shared, file or test, got $other'),
-    };
+    final checkStaticState = args.flag('check-static-state');
+    final isolateTests = args.flag('isolate-tests');
+    if (checkStaticState && isolateTests) {
+      throw UsageException('--check-static-state cannot be used with --isolate-tests');
+    }
+    final isolation = isolateTests ? Isolation.test : (checkStaticState ? Isolation.shared : Isolation.file);
     return Options(
       workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
       dartDefines: args.all('dart-define'),
@@ -144,7 +144,7 @@ class Options {
       watch: watch,
       isolation: isolation,
       allowNetwork: args.flag('allow-network'),
-      checkStaticState: args.flag('check-static-state'),
+      checkStaticState: checkStaticState,
       verbose: args.flag('verbose'),
       totalShards: totalShards,
       shardIndex: shardIndex,

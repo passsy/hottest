@@ -163,6 +163,10 @@ class Worker {
   /// any of its tests ran.
   bool bindingWhileDeclaring = false;
 
+  /// True when `flutter_tester` lacked `Spawn` and the worker fell back from
+  /// file isolation to shared isolates.
+  bool spawnFallback = false;
+
   bool get hasExited => _exited;
 
   String get log => _log.toString();
@@ -223,6 +227,7 @@ class Worker {
         } else if (!_ready.isCompleted) {
           _isReady = true;
           binding = declared.binding;
+          spawnFallback = map['spawnFallback'] == true;
           _ready.complete(declared);
           if (profileDirectory != null) {
             _profiler = _connect().then((service) async => CpuProfiler.start(service, await _isolateId()));

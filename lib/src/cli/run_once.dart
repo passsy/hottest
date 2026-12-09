@@ -248,10 +248,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     }
   }
   if (flaky > 0 && options.isolation == Isolation.shared) {
-    stdout.writeln(
-      '\n--isolation=file runs every file in a fresh isolate of its own, like flutter test. '
-      '--check-static-state looks for static state that tests change.',
-    );
+    stdout.writeln('\n--check-static-state looks for static state that tests change.');
   }
   // A flaky test passed in a fresh worker, the warning above says why.
   return failed == 0 ? 0 : 1;
