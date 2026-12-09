@@ -86,7 +86,7 @@ Future<String> _resolve(String url) async {
       if (uri.path.startsWith('/')) {
         return root.resolve(uri.path.substring(1)).toString();
       }
-      return root.resolve('test/${hybridTestFile ?? ''}').resolveUri(uri).toString();
+      return root.resolve(hybridTestFile ?? 'test/').resolveUri(uri).toString();
     case 'package':
       final resolved = await Isolate.resolvePackageUri(uri);
       if (resolved == null) {

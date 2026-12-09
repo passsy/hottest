@@ -86,7 +86,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   }
   // The analyzer reads the tests while they compile.
   if (mayShareFiles(options)) {
-    unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
+    unawaited(sharedSetUpsFor(sdk).read(testFiles));
   }
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');

@@ -2,9 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:hottest/src/project/paths.dart';
 
-/// The content of test file [file], relative to test/, as a short hash.
+/// The content of test file [file], relative to the project, as a short hash.
 String? hashOfTestFile(String file) {
-  final source = File('test/$file');
+  final source = File(file);
   return source.existsSync() ? source.readAsStringSync().hashCode.toRadixString(16) : null;
 }
 

@@ -132,6 +132,9 @@ jobs:
           cd package
           dart pub get
           dart ../hottest/bin/hottest.dart
+          # Tests in a folder other than test/, as flutter test and dart test run them.
+          mkdir e2e && cp test/*_test.dart e2e/
+          dart ../hottest/bin/hottest.dart e2e
 
       - name: Run each file of a Dart package in an isolate of its own
         working-directory: package

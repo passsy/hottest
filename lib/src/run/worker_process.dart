@@ -63,7 +63,7 @@ class Worker {
             0,
             [
               if (tearingDown != null)
-                'worker $id exited with $code in the tearDownAll of test/$tearingDown before the test started'
+                'worker $id exited with $code in the tearDownAll of $tearingDown before the test started'
               else
                 'worker $id exited with $code',
             ],
@@ -433,7 +433,7 @@ class Worker {
         endNs = child.endNs;
       }
     }
-    _slices.add(PerfettoSlice(name: 'test/${open.file}', startNs: open.startNs, endNs: endNs, children: open.children));
+    _slices.add(PerfettoSlice(name: open.file, startNs: open.startNs, endNs: endNs, children: open.children));
   }
 
   void _attachSlices(CpuProfiler profiler) {

@@ -29,10 +29,9 @@ import 'package:vm_service/vm_service.dart' as vm;
 /// in a fresh engine or isolate of its own in the worker, see `_isolation`
 /// in worker.dart, so files with different test bindings share workers.
 class WorkerPool {
-  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles)
-    : allFiles = [for (final file in testFiles) file.substring('test/'.length)];
+  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles) : allFiles = [...testFiles];
 
-  /// Every test file of the program, relative to `test/`, in the order the
+  /// Every test file of the program, relative to the project, in the order the
   /// entry declares them.
   final List<String> allFiles;
 
@@ -96,7 +95,7 @@ class WorkerPool {
     final declared = await Future.wait(workers.map((it) => it.ready));
     for (final it in declared) {
       for (final MapEntry(key: file, value: error) in it.undeclarable.entries) {
-        undeclarable['test/$file'] = error;
+        undeclarable[file] = error;
       }
     }
     declarations = _merge(declared);
@@ -317,11 +316,7 @@ class WorkerPool {
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
-      ordered: {
-        ..._history.ordered.keys,
-        ...tearingDown,
-        for (final setUp in sharedSetUps) setUp.path.substring('test/'.length),
-      },
+      ordered: {..._history.ordered.keys, ...tearingDown, for (final setUp in sharedSetUps) setUp.path},
       workers: slots,
       setUpMs: _history.setUpMs,
       declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
@@ -331,7 +326,7 @@ class WorkerPool {
     reports.add(() {
       final heldBack = [
         for (final setUp in [...sharedSetUps, ...tearingDown.map(tearDownOf)])
-          if (scheduler.heldBack.contains(setUp.path.substring('test/'.length))) setUp,
+          if (scheduler.heldBack.contains(setUp.path)) setUp,
       ];
       if (heldBack.isNotEmpty) {
         reportSharedSetUps(heldBack, verbose: _options.verbose);

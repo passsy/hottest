@@ -1175,7 +1175,7 @@ Future<void> _runWorker(
 Map<String, Object?> _describe(Test test, String name) {
   final file = name.split(' ').first;
   final frames = test.trace?.frames ?? const [];
-  final declaration = frames.where((it) => it.uri.path.endsWith('/test/$file')).firstOrNull;
+  final declaration = frames.where((it) => it.uri.path.endsWith('/$file')).firstOrNull;
   return {
     'name': name,
     'timeoutMs': _timeoutMs(test),
@@ -1331,7 +1331,7 @@ Future<String> _resolve(String url) async {
       if (uri.path.startsWith('/')) {
         return root.resolve(uri.path.substring(1)).toString();
       }
-      return root.resolve('test/${hybridTestFile ?? ''}').resolveUri(uri).toString();
+      return root.resolve(hybridTestFile ?? 'test/').resolveUri(uri).toString();
     case 'package':
       final resolved = await Isolate.resolvePackageUri(uri);
       if (resolved == null) {

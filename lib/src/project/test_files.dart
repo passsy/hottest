@@ -17,10 +17,7 @@ final Map<String, String>? testConfigEnvironment = () {
 List<String> selectTestFiles(Options options) {
   final files = <String>{};
   for (final path in options.paths.map(withForwardSlashes)) {
-    final normalized = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
-    if (!normalized.startsWith('test/') && normalized != 'test') {
-      throw UsageException('$path is not in test/');
-    }
+    final normalized = projectPath(path);
     if (File(normalized).existsSync()) {
       files.add(normalized);
       continue;
@@ -36,11 +33,36 @@ List<String> selectTestFiles(Options options) {
           .where((p) => p.endsWith('_test.dart')),
     );
   }
-  return files
-      .difference(options.excludes.map(withForwardSlashes).toSet())
-      .where((file) => runsOnThisVm(File(file).readAsStringSync()))
-      .toList()
-    ..sort();
+  // Named like the paths, so `--exclude ./test/a_test.dart` matches too.
+  final excludes = {for (final exclude in options.excludes.map(withForwardSlashes)) _orAsIs(projectPath, exclude)};
+  return files.difference(excludes).where((file) => runsOnThisVm(File(file).readAsStringSync())).toList()..sort();
+}
+
+/// [path], a test file or folder given on the command line, as hottest names
+/// it: relative to the project, without `.` segments or a trailing slash.
+///
+/// Like flutter test, any folder of the project holds tests: test/ or a
+/// project's own, like e2e/. The path names the file in the queue, the
+/// history and the reports, so it has to stay inside the project.
+String projectPath(String path) {
+  final segments = path.split('/').where((it) => it.isNotEmpty && it != '.').toList();
+  if (path.startsWith('/') || segments.contains('..') || RegExp('^[A-Za-z]:').hasMatch(path)) {
+    throw UsageException('$path is not in the project, pass a path relative to it');
+  }
+  if (segments.isEmpty) {
+    throw UsageException('$path is the whole project, pass a folder like test/');
+  }
+  return segments.join('/');
+}
+
+/// [path] through [name], or [path] itself when [name] refuses it: an exclude
+/// outside the project excludes nothing, as before.
+String _orAsIs(String Function(String) name, String path) {
+  try {
+    return name(path);
+  } on UsageException {
+    return path;
+  }
 }
 
 /// [path] with the slashes of a URI on Windows: the test files are named,
