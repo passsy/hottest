@@ -244,7 +244,15 @@ Future<({String? filter, bool restart})> _watchSession(
         final stopwatch = Stopwatch()..start();
         final delta = await compiler.recompile(entry, files);
         if (delta == null) {
-          stdout.writeln('compile failed, fix the error and save again');
+          // A package missing from the package config fails the compile
+          // far from the cause, the user may not have seen the hint at the
+          // pubspec save.
+          try {
+            checkPackageConfigCurrent(packageConfig: packageConfigPath, package: Directory.current.path);
+            stdout.writeln('compile failed, fix the error and save again');
+          } on UsageException catch (error) {
+            stdout.writeln(error.message);
+          }
           return;
         }
         if (unread.isNotEmpty) {
@@ -296,20 +304,27 @@ Future<({String? filter, bool restart})> _watchSession(
 
   watchNewRoots();
 
+  // A save is several file events, on macOS and on Windows. The hint is
+  // printed once until it changes.
+  String? pubGetHint;
   void onDependencies(FileSystemEvent event) {
     final name = baseName(event.path);
     if (name == 'pubspec.yaml' || name == 'pubspec_overrides.yaml') {
       // pub get then rewrites the package config, which restarts.
       try {
         checkPackageConfigCurrent(packageConfig: packageConfigPath, package: Directory.current.path);
+        pubGetHint = null;
       } on UsageException catch (error) {
-        stdout.writeln(error.message);
+        if (error.message != pubGetHint) {
+          stdout.writeln(error.message);
+        }
+        pubGetHint = error.message;
       }
       return;
     }
     if (name == 'pubspec.lock' || name == 'package_config.json') {
-      stdout.writeln('$name changed, restarting.');
       if (!done.isCompleted) {
+        stdout.writeln('$name changed, restarting.');
         done.complete(true);
       }
     }

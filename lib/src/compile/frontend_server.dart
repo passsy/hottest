@@ -142,6 +142,12 @@ class FrontendServer {
   String? _boundary;
   Completer<String?>? _result;
 
+  /// Rejects sent whose answer has not arrived. The server answers a reject
+  /// with only `result <boundary>` and the bare boundary, without the line
+  /// a compile ends with.
+  var _rejects = 0;
+  var _inReject = false;
+
   /// Every source the program compiles from, as the compiler knows them.
   final Set<Uri> sources = {};
 
@@ -156,9 +162,22 @@ class FrontendServer {
   void _onLine(String line) {
     if (_boundary == null && line.startsWith('result ')) {
       _boundary = line.substring('result '.length);
+      // Answers come in the order of the commands, and a reject is sent
+      // only after the compile before it answered.
+      _inReject = _rejects > 0;
+      if (_inReject) {
+        _rejects--;
+      }
       return;
     }
     final boundary = _boundary;
+    if (boundary != null && line == boundary) {
+      // Ends the diagnostics of a compile, or the whole answer to a reject.
+      if (_inReject) {
+        _boundary = null;
+      }
+      return;
+    }
     if (boundary != null) {
       // Between "result <boundary>" and the boundary line, "+<uri>" and
       // "-<uri>" list sources the compile added and removed.
@@ -214,7 +233,10 @@ class FrontendServer {
 
   void accept() => _process.stdin.writeln('accept');
 
-  void reject() => _process.stdin.writeln('reject');
+  void reject() {
+    _rejects++;
+    _process.stdin.writeln('reject');
+  }
 
   Future<void> quit() async {
     _process.stdin.writeln('quit');

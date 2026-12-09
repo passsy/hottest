@@ -37,7 +37,7 @@ void main() {
         isA<UsageException>().having(
           (it) => it.message,
           'message',
-          '${project.root}/pubspec.yaml names equatable, which the package config lacks. Run pub get.',
+          '${project.root}${Platform.pathSeparator}pubspec.yaml names equatable, which the package config lacks. Run pub get.',
         ),
       ),
     );
@@ -61,7 +61,11 @@ void main() {
     expect(
       () => checkPackageConfigCurrent(packageConfig: project.config, package: member),
       throwsA(
-        isA<UsageException>().having((it) => it.message, 'message', startsWith('$member/pubspec_overrides.yaml')),
+        isA<UsageException>().having(
+          (it) => it.message,
+          'message',
+          startsWith('$member${Platform.pathSeparator}pubspec_overrides.yaml'),
+        ),
       ),
     );
   });
@@ -78,7 +82,7 @@ void main() {
         isA<UsageException>().having(
           (it) => it.message,
           'message',
-          startsWith('${project.root}/pubspec_overrides.yaml'),
+          startsWith('${project.root}${Platform.pathSeparator}pubspec_overrides.yaml'),
         ),
       ),
     );

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `--watch` compiles again once a compile error is fixed. It stopped reacting to saves, and `q` no longer quit.
+- `--watch` ends a compile that fails on a package pub get has not added yet with "Run pub get".
+
 ## 0.2.0
 
 - Stops with "Run pub get" when `pubspec.yaml`, `pubspec_overrides.yaml` or `pubspec.lock` names a package that pub get has not added to the package config yet ([#11](https://github.com/passsy/hottest/issues/11)).

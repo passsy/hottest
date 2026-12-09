@@ -125,12 +125,14 @@ void checkPackageConfigCurrent({required String packageConfig, required String p
   // In a pub workspace the lockfile and the root pubspec sit next to
   // .dart_tool at the root, the package's own pubspec in the package.
   final root = config.parent.parent.path;
+  // The platform's separator, the paths are printed.
+  final separator = Platform.pathSeparator;
   final inputs = {
-    '$package/pubspec.yaml',
-    '$package/pubspec_overrides.yaml',
-    '$root/pubspec.yaml',
-    '$root/pubspec_overrides.yaml',
-    '$root/pubspec.lock',
+    '$package${separator}pubspec.yaml',
+    '$package${separator}pubspec_overrides.yaml',
+    '$root${separator}pubspec.yaml',
+    '$root${separator}pubspec_overrides.yaml',
+    '$root${separator}pubspec.lock',
   };
   final changed = inputs.where((it) => File(it).existsSync() && File(it).lastModifiedSync().isAfter(resolved));
   if (changed.isEmpty) {
