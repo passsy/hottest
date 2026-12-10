@@ -209,6 +209,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   }
   reportFailures(names, results, flutter: sdk.isFlutter);
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
+  reportTearDownCrashes();
   writeFileReports(options, await pool.locatedDeclarations, results, broken, flutter: sdk.isFlutter);
   final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;

@@ -4,6 +4,8 @@
 
 - `--watch` compiles again once a compile error is fixed. It stopped reacting to saves, and `q` no longer quit.
 - `--watch` ends a compile that fails on a package pub get has not added yet with "Run pub get".
+- A tearDownAll that crashes its worker (`exit()`, a native crash) is reported at the end of the run, with the worker's output.
+  The tests of its file keep their results, and the test of the next file no longer fails or turns flaky for it.
 - **Breaking** `--check-static-state` is gone.
   Every test file runs in an engine or isolate of its own, so no state leaks from one file into the next.
   `--isolate-tests` finds state that leaks between the tests of a file, also changes deep inside objects that the static field check missed.

@@ -29,6 +29,7 @@ class TestResult {
     this.passedAlone = false,
     this.ranInOrder = false,
     this.infraFailure = false,
+    this.notRun = false,
     this.cpuMs,
     this.processCpuMs,
     this.worker,
@@ -85,6 +86,10 @@ class TestResult {
   /// Failed because the worker/engine hung, exited, or failed to start (rather
   /// than a test assertion). Never classified as relying on earlier tests.
   final bool infraFailure;
+
+  /// Never started: its worker exited in the tearDownAll of an earlier
+  /// file, see [TearDownCrash]. Also an [infraFailure], so it never passes.
+  final bool notRun;
 
   bool get passed => errors.isEmpty;
 

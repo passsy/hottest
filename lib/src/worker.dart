@@ -613,6 +613,17 @@ class _RecordingDeclarer implements Declarer {
   }
 }
 
+/// Tells the coordinator that the tearDownAll of [file] runs, so a crash
+/// in it counts for [file], not for the test it would run next. Flushed, as
+/// a crash exits before buffered output reaches the coordinator.
+Future<void> _announceTearDown(String file) async {
+  stdout.writeln('${protocolPrefix}TEARING_DOWN ${jsonEncode({'file': file})}');
+  await stdout.flush();
+}
+
+/// The tearDownAll that [_announceTearDown] announced ended.
+void _announceTornDown() => stdout.writeln('${protocolPrefix}TORN_DOWN {}');
+
 Future<void> _runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable, {
@@ -646,10 +657,16 @@ Future<void> _runWorker(
   Future<void> closeEngine() async {
     final current = engine;
     engine = null;
+    if (current != null) {
+      await _announceTearDown(current.file);
+    }
     try {
       await current?.close();
     } finally {
       _resetDirectory();
+      if (current != null) {
+        _announceTornDown();
+      }
     }
   }
 
@@ -989,7 +1006,14 @@ Future<void> _runWorker(
 
   await closeEngine();
   for (final (:test, :groups) in tearDownAlls.reversed) {
+    final file = worker == null ? _fileOf(groups) : null;
+    if (file != null) {
+      await _announceTearDown(file);
+    }
     await runLive(test, groups, StringBuffer());
+    if (file != null) {
+      _announceTornDown();
+    }
   }
   send('BYE', const {});
   if (engineCommands != null) {

@@ -15,16 +15,41 @@ import 'package:vm_service/vm_service_io.dart' as vm_io;
 
 const protocolPrefix = '\u0001HOTTEST ';
 
+/// A worker process that exited while the tearDownAll of [file] ran, with
+/// what the worker printed before.
+typedef TearDownCrash = ({String file, int exitCode, String log});
+
+/// The tearDownAll crashes of all workers not reported yet, see
+/// `reportTearDownCrashes`.
+final List<TearDownCrash> tearDownCrashes = [];
+
 class Worker {
   Worker._(this.id, this._process) {
     // A worker that exits on its own before its exit code arrives closes the
     // pipe under the next command, like EXIT at the end of a run. Its exit
     // code tells, the write error would crash hottest after all tests passed.
     _process.stdin.done.ignore();
-    _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
-    _process.stderr.transform(utf8.decoder).listen(_log.write);
-    _process.exitCode.then((code) {
+    final stdoutDone = Completer<void>();
+    _process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(_onLine, onDone: stdoutDone.complete, onError: (Object _) {});
+    final stderrDone = Completer<void>();
+    _process.stderr.transform(utf8.decoder).listen(_log.write, onDone: stderrDone.complete, onError: (Object _) {});
+    _process.exitCode.then((code) async {
       _exited = true;
+      // The lines it wrote last tell what it did when it exited, they may
+      // arrive after its exit code.
+      await Future.wait([
+        stdoutDone.future,
+        stderrDone.future,
+      ]).timeout(const Duration(seconds: 2), onTimeout: () => []);
+      // Exited in the tearDownAll of a file, after the results of its
+      // tests: they stand. The tests still waiting never started.
+      final tearingDown = _killed ? null : _tearingDown;
+      if (tearingDown != null) {
+        tearDownCrashes.add((file: tearingDown, exitCode: code, log: _log.toString()));
+      }
       _engineClosed?.complete();
       _engineClosed = null;
       if (!_ready.isCompleted) {
@@ -32,7 +57,18 @@ class Worker {
       }
       while (_pending.isNotEmpty) {
         _pending.removeFirst().complete(
-          TestResult(0, ['worker $id exited with $code'], _log.toString(), infraFailure: true),
+          TestResult(
+            0,
+            [
+              if (tearingDown != null)
+                'worker $id exited with $code in the tearDownAll of test/$tearingDown before the test started'
+              else
+                'worker $id exited with $code',
+            ],
+            _log.toString(),
+            infraFailure: true,
+            notRun: tearingDown != null,
+          ),
         );
       }
       if (!_bye.isCompleted) {
@@ -121,6 +157,13 @@ class Worker {
   final Queue<Completer<TestResult>> _pending = Queue();
   final _bye = Completer<void>();
   Completer<void>? _engineClosed;
+
+  /// The file whose engine closes, and its tearDownAll runs, from
+  /// `TEARING_DOWN` until `TORN_DOWN`.
+  String? _tearingDown;
+
+  /// Killed by hottest, as it hung, which is no crash.
+  bool _killed = false;
 
   /// Closes the worker's current file engine or isolate so its tearDownAll
   /// runs and releases any resources before another engine starts.
@@ -244,6 +287,10 @@ class Worker {
             seq: resultSeq++,
           ),
         );
+      case 'TEARING_DOWN':
+        _tearingDown = (payload as Map)['file'] as String;
+      case 'TORN_DOWN':
+        _tearingDown = null;
       case 'ENGINE_CLOSED':
         _engineClosed?.complete();
         _engineClosed = null;
@@ -345,6 +392,7 @@ class Worker {
 
   Future<void> kill() async {
     if (!_exited) {
+      _killed = true;
       _process.kill(ProcessSignal.sigkill);
     }
     await _process.exitCode;

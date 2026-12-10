@@ -282,6 +282,34 @@ void main() {
   throw StateError('main always throws');
 }
 ''');
+
+    // 12. A file whose tearDownAll crashes the worker process, and a file
+    // that runs after it in the same worker. The crashing file has the
+    // longer tests, so it runs first.
+    writeTest('teardown_crash_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() {
+    stderr.writeln('tearDownAll is about to crash');
+    exit(3);
+  });
+  test('passes before tearDownAll crashes', () async {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+  });
+  test('also passes before tearDownAll crashes', () async {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+  });
+}
+''');
+    writeTest('after_teardown_crash_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  test('runs after the other file crashed in tearDownAll', () => expect(true, isTrue));
+}
+''');
   });
 
   tearDownAll(() {
@@ -507,6 +535,32 @@ void main() {
     expect(stateSection, contains('DA:5,1'));
     expect(stateSection, contains('DA:9,0'));
     expect(stateSection, contains('DA:13,1'));
+  });
+
+  test('a tearDownAll that crashes the worker as its last file keeps the results and is reported', () async {
+    final run = await runHottest(['--workers=1', 'test/teardown_crash_test.dart']);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests['passes before tearDownAll crashes'], (result: 'success', skipped: false));
+    expect(run.tests['also passes before tearDownAll crashes'], (result: 'success', skipped: false));
+    expect(run.stdout, isNot(contains('flaky')));
+    expect(run.stdout, contains('tearDownAll of test/teardown_crash_test.dart crashed'));
+    expect(run.stdout, contains('tearDownAll is about to crash'));
+  });
+
+  test('a tearDownAll that crashes the worker before the next file is not blamed on that file', () async {
+    final run = await runHottest([
+      '--workers=1',
+      'test/teardown_crash_test.dart',
+      'test/after_teardown_crash_test.dart',
+    ]);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests.keys, hasLength(3));
+    expect(run.tests['passes before tearDownAll crashes'], (result: 'success', skipped: false));
+    expect(run.tests['also passes before tearDownAll crashes'], (result: 'success', skipped: false));
+    expect(run.tests['runs after the other file crashed in tearDownAll'], (result: 'success', skipped: false));
+    expect(run.stdout, isNot(contains('flaky')));
+    expect(run.stdout, isNot(contains('after_teardown_crash_test.dart')));
+    expect(run.stdout, contains('tearDownAll of test/teardown_crash_test.dart crashed'));
   });
 }
 

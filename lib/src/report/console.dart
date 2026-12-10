@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 /// Says which files run in one worker because of [sharedSetUps].
@@ -77,6 +78,32 @@ void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const 
     stdout
       ..writeln(undeclarable.contains(file) ? '\n✗ $file failed to load: its main threw' : '\n✗ $file does not compile')
       ..writeln(output.trim());
+  }
+}
+
+/// Prints which files' tearDownAll crashed their worker since the last
+/// call, with what the worker printed. Their tests' results stand: the
+/// tests passed or failed before.
+void reportTearDownCrashes() {
+  // Once per file, with --isolate-tests it crashes after every test.
+  final byFile = <String, List<TearDownCrash>>{};
+  for (final crash in tearDownCrashes) {
+    (byFile[crash.file] ??= []).add(crash);
+  }
+  tearDownCrashes.clear();
+  for (final MapEntry(key: file, value: crashes) in byFile.entries) {
+    final crash = crashes.first;
+    final times = crashes.length > 1 ? ', ${crashes.length} times' : '';
+    stdout
+      ..writeln('\n⚠ tearDownAll of test/$file crashed its worker (exit code ${crash.exitCode}$times)')
+      ..writeln('  The results of its tests stand.');
+    final log = crash.log.trim();
+    if (log.isNotEmpty) {
+      final lines = log.split('\n');
+      // The end of a long log, where the crash shows.
+      final shown = lines.length > 40 ? ['...', ...lines.sublist(lines.length - 40)] : lines;
+      stdout.writeln(shown.map((line) => '  $line').join('\n'));
+    }
   }
 }
 
