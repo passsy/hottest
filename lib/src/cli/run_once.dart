@@ -73,7 +73,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     return 1;
   }
   // The analyzer reads the tests while they compile.
-  if (options.mayShareFiles) {
+  if (mayShareFiles(options, sdk)) {
     unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
   }
   await writeEntry(testFiles, sdk: sdk);

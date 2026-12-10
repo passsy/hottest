@@ -200,11 +200,6 @@ class Options {
   bool get isolatePerFile => isolation != Isolation.shared;
   bool get isolatePerTest => isolation == Isolation.test;
 
-  /// Whether the tests of a file may run in more than one worker, see
-  /// SharedSetUps. Workers of a binding of their own can still add up to
-  /// more than [workers].
-  bool get mayShareFiles => workers > 1 && !isolatePerTest;
-
   final bool verbose;
 
   /// Splits the tests round-robin into [totalShards] parts and runs the

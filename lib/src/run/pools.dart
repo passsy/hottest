@@ -437,4 +437,11 @@ class Pools {
   Future<void> exit() => Future.wait(_pools.map((it) => it.exit()));
 }
 
+/// Whether the tests of a file may run in more than one worker, known before
+/// the pools start: with more than one slot. A Flutter project gets a pool
+/// without a binding next to the one with it, a slot each, see
+/// [Pools.start]. With --isolate-tests every test sets up `main()` in an
+/// engine of its own, split or not.
+bool mayShareFiles(Options options, Sdk sdk) => !options.isolatePerTest && (options.workers > 1 || sdk.isFlutter);
+
 /// Warm workers that pull tests from a shared queue.
