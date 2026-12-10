@@ -315,6 +315,15 @@ class WatchSession {
   /// The next line that contains [pattern], after the last one this
   /// returned. Fails the test with the output so far when none comes.
   Future<String> next(Pattern pattern, {Duration timeout = const Duration(seconds: 90)}) async {
+    final line = await nextOrNull(pattern, timeout: timeout);
+    if (line == null) {
+      fail('hottest --watch printed no line with $pattern (exit $_exitCode):\n$log');
+    }
+    return line;
+  }
+
+  /// Like [next], null when no such line comes within [timeout].
+  Future<String?> nextOrNull(Pattern pattern, {required Duration timeout}) async {
     final deadline = DateTime.now().add(timeout);
     while (true) {
       for (; _cursor < _lines.length; _cursor++) {
@@ -326,7 +335,7 @@ class WatchSession {
       }
       final left = deadline.difference(DateTime.now());
       if (left.isNegative || _exitCode != null) {
-        fail('hottest --watch printed no line with $pattern (exit $_exitCode):\n$log');
+        return null;
       }
       final waiter = _waiter = Completer<void>();
       final timer = Timer(left, _wake);
@@ -335,8 +344,12 @@ class WatchSession {
     }
   }
 
-  /// The summary line of the next run: `✓ 1 passed  in 12ms on 1 workers  (filter: all)`.
-  Future<String> nextSummary() => next('(filter: ');
+  /// The summary line of a run with [passed] passed and [failed] failed
+  /// tests: `✗ 1 failed  ✓ 1 passed  in 12ms on 1 workers  (filter: all)`.
+  Future<String> nextSummary({required int passed, int failed = 0}) {
+    final failures = failed == 0 ? '' : '✗ $failed failed  ';
+    return next(RegExp('^$failures✓ $passed passed .*\\(filter: '));
+  }
 
   /// Types [line] and presses enter.
   void send(String line) => _process.stdin.writeln(line);

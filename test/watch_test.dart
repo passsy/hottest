@@ -48,20 +48,18 @@ void main() {
 ''');
 
   final watch = await fixture.watch(['--workers=1', 'test/answer_test.dart']);
-  expect(await watch.nextSummary(), allOf(contains('✗ 1 failed'), contains('✓ 1 passed')), reason: watch.log);
+  await watch.nextSummary(failed: 1, passed: 1);
   await watch.next('Watching ');
 
   fixture.write('lib/answer.dart', 'int answer() {\n  return 2;\n}\n');
-  await watch.next('answer.dart: compiled in');
-  expect(await watch.nextSummary(), allOf(isNot(contains('failed')), contains('✓ 2 passed')), reason: watch.log);
+  await watch.nextSummary(passed: 2);
 
   // Enter reruns, in fresh engines or isolates that see the reloaded code.
   watch.send('');
-  expect(await watch.nextSummary(), allOf(isNot(contains('failed')), contains('✓ 2 passed')), reason: watch.log);
+  await watch.nextSummary(passed: 2);
 
   fixture.write('lib/answer.dart', 'int answer() {\n  return 3;\n}\n');
-  await watch.next('answer.dart: compiled in');
-  expect(await watch.nextSummary(), allOf(contains('✗ 1 failed'), contains('✓ 1 passed')), reason: watch.log);
+  await watch.nextSummary(failed: 1, passed: 1);
   expect(watch.log, isNot(contains('Restarting workers')));
 
   expect(await watch.quit(), 0, reason: watch.log);
