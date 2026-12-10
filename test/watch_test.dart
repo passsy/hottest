@@ -51,16 +51,25 @@ void main() {
   await watch.nextSummary(failed: 1, passed: 1);
   await watch.next('Watching ');
 
+  // Each edit hot reloads into the running workers, a restart of the watch
+  // session would run the new code too, without any reload.
   fixture.write('lib/answer.dart', 'int answer() {\n  return 2;\n}\n');
+  await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
   await watch.nextSummary(passed: 2);
 
-  // Enter reruns, in fresh engines or isolates that see the reloaded code.
-  watch.send('');
-  await watch.nextSummary(passed: 2);
+  // A name filter typed in reruns, in fresh engines or isolates that see the
+  // reloaded code. The filter in the summary tells this run from a rerun of
+  // the save above.
+  watch.send('starts with fresh statics');
+  await watch.nextSummary(passed: 1, filter: 'starts with fresh statics');
+  watch.send('answers');
+  await watch.nextSummary(passed: 1, filter: 'answers');
 
   fixture.write('lib/answer.dart', 'int answer() {\n  return 3;\n}\n');
-  await watch.nextSummary(failed: 1, passed: 1);
-  expect(watch.log, isNot(contains('Restarting workers')));
+  await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+  await watch.nextSummary(failed: 1, passed: 0, filter: 'answers');
+  expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
+  expect(RegExp('Watching ').allMatches(watch.log), hasLength(1), reason: watch.log);
 
   expect(await watch.quit(), 0, reason: watch.log);
 }

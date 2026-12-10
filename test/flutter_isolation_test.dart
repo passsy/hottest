@@ -25,7 +25,7 @@ void main() {
       fixture = await Fixture.flutter('hottest_flutter_isolation_');
       // In setUpAll, it runs after the last test of the group.
       addTearDown(fixture.dispose);
-      await _writeTests(fixture);
+      _writeTests(fixture);
     });
 
     /// Per-file isolation, the default, and `--isolate-tests`.
@@ -45,10 +45,15 @@ void main() {
         });
 
         test('a failing test whose retry calls markTestSkipped stays failed', () async {
-          fixture.delete('.fail_then_skip_marker');
+          fixture
+            ..delete('.fail_then_skip_marker')
+            ..runCounts();
           final run_ = await run(['test/fail_then_skip_test.dart']);
           expect(run_.exitCode, 1, reason: run_.combined);
           expect(run_.tests, {'fails then skips on retry': failed});
+          // File isolation reruns the failure, which then skips itself.
+          // --isolate-tests runs every test once.
+          expect(fixture.runCounts(), {'failed': 1, if (modeArgs.isEmpty) 'skipped': 1});
         });
 
         test('skip: and markTestSkipped are skipped, never passed or dropped', () async {
@@ -70,11 +75,12 @@ void main() {
         });
 
         test('a test that kills its engine fails fast, the next test of its file still runs', () async {
-          final stopwatch = Stopwatch()..start();
           final run_ = await run(['test/kill_engine_test.dart']);
           expect(run_.exitCode, 1, reason: run_.combined);
-          // The test waits 30s after the kill, hottest must not wait for it.
-          expect(stopwatch.elapsed, lessThan(const Duration(seconds: 25)), reason: run_.combined);
+          // The test waits 10 minutes after the kill. Had hottest missed
+          // that the engine ended, it would have waited for its hang limit.
+          // The test's own time leaves out compiles and startup.
+          expect(run_.durations['kills its own engine'], lessThan(const Duration(seconds: 10)), reason: run_.combined);
           expect(run_.tests, {'kills its own engine': failed, 'subsequent test still runs': passed});
         });
 
@@ -152,6 +158,9 @@ void main() {
       });
 
       test('reruns a file whose setUpAll binds a fixed port only after its engine released the port', () async {
+        // A port free right now, not one an engine or VM service of the tests
+        // before may have taken meanwhile.
+        _writePortTest(fixture, await _freePort());
         fixture
           ..delete('.port_flaky_marker')
           ..runCounts();
@@ -197,10 +206,7 @@ void main() {
   });
 }
 
-Future<void> _writeTests(Fixture fixture) async {
-  // A port that is free now, which port_test.dart binds by number.
-  final port = await _freePort();
-
+void _writeTests(Fixture fixture) {
   fixture
     ..write('lib/runs.dart', Fixture.runsLibrary)
     ..write('lib/state.dart', '''
@@ -230,6 +236,7 @@ void main() {
 ''')
     ..write('test/fail_then_skip_test.dart', '''
 import 'dart:io';
+import 'package:fixture/runs.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -237,8 +244,10 @@ void main() {
     final marker = File('.fail_then_skip_marker');
     if (!marker.existsSync()) {
       marker.writeAsStringSync('1');
+      recordRun('failed');
       fail('first run fails');
     }
+    recordRun('skipped');
     markTestSkipped('skipped on retry');
   });
 }
@@ -278,7 +287,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test('kills its own engine', () async {
     Isolate.current.kill(priority: Isolate.immediate);
-    await Future<void>.delayed(const Duration(seconds: 30));
+    await Future<void>.delayed(const Duration(minutes: 10));
   });
   test('subsequent test still runs', () => expect(true, isTrue));
 }
@@ -433,8 +442,12 @@ void main() {
     expect(initialized, isTrue);
   });
 }
-''')
-    ..write('test/port_test.dart', '''
+''');
+}
+
+/// port_test.dart, whose setUpAll binds [port] by number.
+void _writePortTest(Fixture fixture, int port) {
+  fixture.write('test/port_test.dart', '''
 import 'dart:io';
 import 'package:fixture/runs.dart';
 import 'package:fixture/state.dart';

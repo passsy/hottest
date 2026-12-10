@@ -70,20 +70,32 @@ class Fixture {
     return kernel;
   }
 
+  /// Deletes [temp] of a fixture whose setup failed, once the compile of
+  /// hottest into it ended, which would otherwise write into a deleted
+  /// directory, or on Windows keep a file of it open.
+  static Future<void> _discard(Directory temp, Future<String> hottest) async {
+    await hottest.then<void>((_) {}, onError: (Object _) {});
+    try {
+      temp.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Left to the OS, the setup error is what matters.
+    }
+  }
+
   /// A Flutter app named `fixture` that depends on flutter_test, resolved
   /// with `flutter pub get --offline` from the packages the SDK pinned.
   static Future<Fixture> flutter(String prefix) async {
     final (:temp, :root, :cache) = _dirs(prefix);
+    final hottest = _compileHottest(temp);
     try {
-      return await _flutter(temp, root, cache);
+      return await _flutter(root, cache, temp, hottest);
     } catch (_) {
-      temp.deleteSync(recursive: true);
+      await _discard(temp, hottest);
       rethrow;
     }
   }
 
-  static Future<Fixture> _flutter(Directory temp, String root, String cache) async {
-    final hottest = _compileHottest(temp);
+  static Future<Fixture> _flutter(String root, String cache, Directory temp, Future<String> hottest) async {
     File('$root/pubspec.yaml').writeAsStringSync('''
 name: fixture
 publish_to: none
@@ -118,16 +130,16 @@ dev_dependencies:
   /// reuses the package config of hottest's checkout, which has test.
   static Future<Fixture> dart(String prefix) async {
     final (:temp, :root, :cache) = _dirs(prefix);
+    final hottest = _compileHottest(temp);
     try {
-      return await _dart(temp, root, cache);
+      return await _dart(root, cache, temp, hottest);
     } catch (_) {
-      temp.deleteSync(recursive: true);
+      await _discard(temp, hottest);
       rethrow;
     }
   }
 
-  static Future<Fixture> _dart(Directory temp, String root, String cache) async {
-    final hottest = _compileHottest(temp);
+  static Future<Fixture> _dart(String root, String cache, Directory temp, Future<String> hottest) async {
     final sourceConfigFile = File(_hottestPackages);
     final sourceConfigDir = sourceConfigFile.parent.uri;
     final config = jsonDecode(sourceConfigFile.readAsStringSync()) as Map<String, dynamic>;
@@ -220,7 +232,9 @@ void recordRun(String name) {
       stderrEncoding: utf8,
     );
     final outcomes = <String, ({String result, bool skipped})>{};
+    final durations = <String, Duration>{};
     final namesById = <int, String>{};
+    final startedAt = <int, int>{};
     if (report.existsSync()) {
       for (final line in report.readAsLinesSync()) {
         if (line.trim().isEmpty) {
@@ -231,9 +245,14 @@ void recordRun(String name) {
           case 'testStart':
             final test = event['test'] as Map<String, dynamic>;
             namesById[test['id'] as int] = test['name'] as String;
+            startedAt[test['id'] as int] = event['time'] as int;
           case 'testDone':
-            final name = namesById[event['testID'] as int]!;
+            final id = event['testID'] as int;
+            final name = namesById[id]!;
             outcomes[name] = (result: event['result'] as String, skipped: event['skipped'] == true);
+            // The report adds up the durations hottest measured, see
+            // TestReport.toJsonEvents.
+            durations[name] = Duration(milliseconds: (event['time'] as int) - startedAt[id]!);
         }
       }
       report.deleteSync();
@@ -243,6 +262,7 @@ void recordRun(String name) {
       stdout: '${result.stdout}',
       stderr: '${result.stderr}',
       tests: outcomes,
+      durations: durations,
     );
   }
 
@@ -266,12 +286,21 @@ const failed = (result: 'failure', skipped: false);
 const skipped = (result: 'success', skipped: true);
 
 class RunOutcome {
-  RunOutcome({required this.exitCode, required this.stdout, required this.stderr, required this.tests});
+  RunOutcome({
+    required this.exitCode,
+    required this.stdout,
+    required this.stderr,
+    required this.tests,
+    required this.durations,
+  });
 
   final int exitCode;
   final String stdout;
   final String stderr;
   final Map<String, ({String result, bool skipped})> tests;
+
+  /// How long each test took, as hottest measured it.
+  final Map<String, Duration> durations;
 
   String get combined => 'exit=$exitCode\nstdout:\n$stdout\nstderr:\n$stderr';
 }
@@ -285,11 +314,23 @@ class WatchSession {
       _wake();
     }
 
-    _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(collect);
-    _process.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen((line) => collect('stderr: $line'));
+    // Writing to a process that exited throws, its exit code says enough.
+    _process.stdin.done.ignore();
+    final stdoutDone = _process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(collect)
+        .asFuture<void>();
+    final stderrDone = _process.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) => collect('stderr: $line'))
+        .asFuture<void>();
+    // Exited once its last lines arrived too, which may come after the exit
+    // code, so a failure shows all it printed.
     unawaited(
-      _process.exitCode.then((code) {
-        _exitCode = code;
+      Future.wait([stdoutDone, stderrDone]).then((_) async {
+        _exitCode = await _process.exitCode;
         _wake();
       }),
     );
@@ -315,15 +356,6 @@ class WatchSession {
   /// The next line that contains [pattern], after the last one this
   /// returned. Fails the test with the output so far when none comes.
   Future<String> next(Pattern pattern, {Duration timeout = const Duration(seconds: 90)}) async {
-    final line = await nextOrNull(pattern, timeout: timeout);
-    if (line == null) {
-      fail('hottest --watch printed no line with $pattern (exit $_exitCode):\n$log');
-    }
-    return line;
-  }
-
-  /// Like [next], null when no such line comes within [timeout].
-  Future<String?> nextOrNull(Pattern pattern, {required Duration timeout}) async {
     final deadline = DateTime.now().add(timeout);
     while (true) {
       for (; _cursor < _lines.length; _cursor++) {
@@ -335,7 +367,7 @@ class WatchSession {
       }
       final left = deadline.difference(DateTime.now());
       if (left.isNegative || _exitCode != null) {
-        return null;
+        fail('hottest --watch printed no line with $pattern (exit $_exitCode):\n$log');
       }
       final waiter = _waiter = Completer<void>();
       final timer = Timer(left, _wake);
@@ -344,11 +376,12 @@ class WatchSession {
     }
   }
 
-  /// The summary line of a run with [passed] passed and [failed] failed
-  /// tests: `✗ 1 failed  ✓ 1 passed  in 12ms on 1 workers  (filter: all)`.
-  Future<String> nextSummary({required int passed, int failed = 0}) {
+  /// The summary line of a run with exactly [passed] passed and [failed]
+  /// failed tests, none skipped or flaky, with [filter]:
+  /// `✗ 1 failed  ✓ 1 passed  in 12ms on 1 workers  (filter: all)`.
+  Future<String> nextSummary({required int passed, int failed = 0, String filter = 'all'}) {
     final failures = failed == 0 ? '' : '✗ $failed failed  ';
-    return next(RegExp('^$failures✓ $passed passed .*\\(filter: '));
+    return next(RegExp('^$failures✓ $passed passed  in .*\\(filter: ${RegExp.escape(filter)}\\)\$'));
   }
 
   /// Types [line] and presses enter.
@@ -363,9 +396,18 @@ class WatchSession {
     );
   }
 
-  void _kill() {
-    if (_exitCode == null) {
+  /// Quits like a user, so hottest ends its workers and compiler, and
+  /// kills it when it doesn't.
+  Future<void> _kill() async {
+    if (_exitCode != null) {
+      return;
+    }
+    send('q');
+    try {
+      await _process.exitCode.timeout(const Duration(seconds: 10));
+    } on TimeoutException {
       _process.kill(ProcessSignal.sigkill);
+      await _process.exitCode;
     }
   }
 }
