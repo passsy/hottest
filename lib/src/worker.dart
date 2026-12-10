@@ -1033,11 +1033,12 @@ Future<void> _runWorker(
     // Failures the binding reports right after the test.
     await Future<void>.delayed(Duration.zero);
     _currentErrors = null;
+    final processCpuMicros = _profiling ? _processCpuMicros() : null;
     send('RESULT', {
       'index': index,
       'ms': stopwatch.elapsedMilliseconds,
       if (cpuStart != null) 'cpuMs': (_threadCpuMicros()! - cpuStart) ~/ 1000,
-      if (_profiling) 'processCpuMs': _processCpuMicros() ~/ 1000,
+      if (processCpuMicros != null) 'processCpuMs': processCpuMicros ~/ 1000,
       if (_profiling) 'at': DateTime.now().millisecondsSinceEpoch,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(file)) 'tearsDown': true,
@@ -1118,8 +1119,14 @@ final int Function(int clock, Pointer<Int64> time)? _clockGettime = () {
       .lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('clock_gettime');
 }();
 
-final int Function(int who, Pointer<Int64> usage) _getrusage = DynamicLibrary.process()
-    .lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('getrusage');
+/// `getrusage`, which Windows lacks.
+final int Function(int who, Pointer<Int64> usage)? _getrusage = () {
+  if (Platform.isWindows) {
+    return null;
+  }
+  return DynamicLibrary.process()
+      .lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('getrusage');
+}();
 
 /// CPU time of the isolate's thread, which runs the tests, so a test that
 /// waits in real time shows less of it than its wall time.
@@ -1133,11 +1140,16 @@ int? _threadCpuMicros() {
   return _cpuTimeBuffer[0] * 1000000 + _cpuTimeBuffer[1] ~/ 1000;
 }
 
-/// CPU time of the whole process so far, all threads, for `HOTTEST_PROFILE`.
-int _processCpuMicros() {
+/// CPU time of the whole process so far, all threads, for `HOTTEST_PROFILE`,
+/// null on Windows.
+int? _processCpuMicros() {
+  final getrusage = _getrusage;
+  if (getrusage == null) {
+    return null;
+  }
   // RUSAGE_SELF. User and system time come first, as timevals of 64 bit
   // seconds and microseconds that take 32 bits on macOS.
-  _getrusage(0, _cpuTimeBuffer);
+  getrusage(0, _cpuTimeBuffer);
   final buffer = _cpuTimeBuffer;
   return buffer[0] * 1000000 + (buffer[1] & 0xFFFFFFFF) + buffer[2] * 1000000 + (buffer[3] & 0xFFFFFFFF);
 }
