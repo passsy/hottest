@@ -294,12 +294,36 @@ Future<({String? filter, bool restart})> _watchSession(
     });
   }
 
+  // Directories watched one by one, where a recursive watch can't be had.
+  final watchedDirectories = <String>{};
+
   // Package roots of all compiled sources, and the test directory, which
   // holds test files that are not part of a package.
   watchNewRoots = () {
     final roots = {'${Directory.current.path}/test', ...compiler.sourcePaths.map(packages.rootOf).nonNulls};
-    for (final root in roots.difference(watchedRoots)) {
-      watchedRoots.add(root);
+    watchedRoots.addAll(roots);
+    // inotify watches no subdirectories, and Directory.watch on Linux then
+    // only reports the files right in a root, none in lib. Each directory
+    // of a compiled source or an asset gets a watch of its own instead,
+    // which are the only files onChange acts on.
+    // shortcut: a directory deleted and created again is no longer watched,
+    // a restart of the watcher watches it again.
+    if (Platform.isLinux) {
+      final directories = {
+        '${Directory.current.path}/test',
+        ...compiler.sourcePaths.map((path) => File(path).parent.path),
+        ...assetDirectories,
+      };
+      for (final directory in directories.difference(watchedDirectories)) {
+        if (Directory(directory).existsSync()) {
+          watchedDirectories.add(directory);
+          subscriptions.add(Directory(directory).watch().listen(onChange));
+        }
+      }
+      return;
+    }
+    for (final root in roots.difference(watchedDirectories)) {
+      watchedDirectories.add(root);
       subscriptions.add(Directory(root).watch(recursive: true).listen(onChange));
     }
   };
