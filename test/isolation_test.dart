@@ -253,8 +253,32 @@ void main() {
   });
 
   tearDownAll(() {
-    if (temp.existsSync()) {
+    if (!temp.existsSync()) {
+      return;
+    }
+    try {
       temp.deleteSync(recursive: true);
+    } on FileSystemException catch (error) {
+      // Diagnose which specific entries are locked on Windows.
+      final locked = <String>[];
+      final entities = temp.listSync(recursive: true, followLinks: false).reversed;
+      for (final entity in entities) {
+        try {
+          entity.deleteSync();
+        } on FileSystemException catch (e) {
+          locked.add('${entity.path}: $e');
+        }
+      }
+      var procs = '';
+      if (Platform.isWindows) {
+        final r = Process.runSync('pwsh', [
+          '-NoProfile',
+          '-Command',
+          'Get-CimInstance Win32_Process | Where-Object { \$_.Name -match "dart|flutter" } | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize -Wrap | Out-String -Width 4096',
+        ]);
+        procs = '\nProcesses:\n${r.stdout}${r.stderr}';
+      }
+      fail('$error\nLocked entries (${locked.length}):\n${locked.join('\n')}$procs');
     }
   });
 
