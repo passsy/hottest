@@ -127,7 +127,9 @@ Future<({String? filter, bool restart})> _watchSession(
   final testFiles = selectTestFiles(options);
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
-  unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
+  if (mayShareFiles(options, sdk)) {
+    unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
+  }
   status.show('compiling ${testFiles.length} test files');
   final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
   status.clear();

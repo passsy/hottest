@@ -73,7 +73,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     return 1;
   }
   // The analyzer reads the tests while they compile.
-  unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
+  if (mayShareFiles(options, sdk)) {
+    unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
+  }
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');

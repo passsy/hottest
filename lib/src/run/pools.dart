@@ -376,14 +376,19 @@ class Pools {
     final results = <int, TestResult>{};
     var offset = 0;
     final runs = <Future<void>>[];
-    final progress = createProgress(workers: _pools.fold(0, (sum, it) => sum + it.slots));
+    final slots = _pools.fold(0, (sum, it) => sum + it.slots);
+    final progress = createProgress(workers: slots);
+    // A pool takes the slots of the others when they are done, so one slot
+    // in all is one worker at a time. With --isolate-tests every test sets
+    // up main() in an engine of its own anyway.
+    final splits = slots > 1 && !_options.isolatePerTest;
     // Reports that would break the live view wait until it ends.
     final reports = <void Function()>[];
     for (final pool in _pools) {
       final start = offset;
       final count = pool.declarations.length;
       runs.add(
-        pool.runAll(names.sublist(start, start + count), filter, progress, reports).then((local) {
+        pool.runAll(names.sublist(start, start + count), filter, progress, reports, splitsFiles: splits).then((local) {
           results.addAll({for (final e in local.entries) start + e.key: e.value});
         }),
       );
@@ -431,5 +436,12 @@ class Pools {
 
   Future<void> exit() => Future.wait(_pools.map((it) => it.exit()));
 }
+
+/// Whether the tests of a file may run in more than one worker, known before
+/// the pools start: with more than one slot. A Flutter project gets a pool
+/// without a binding next to the one with it, a slot each, see
+/// [Pools.start]. With --isolate-tests every test sets up `main()` in an
+/// engine of its own, split or not.
+bool mayShareFiles(Options options, Sdk sdk) => !options.isolatePerTest && (options.workers > 1 || sdk.isFlutter);
 
 /// Warm workers that pull tests from a shared queue.

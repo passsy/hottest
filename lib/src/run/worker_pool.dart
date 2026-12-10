@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/file_scheduler.dart';
@@ -397,8 +398,9 @@ class WorkerPool {
     List<String> names,
     String? filter,
     Progress progress,
-    List<void Function()> reports,
-  ) async {
+    List<void Function()> reports, {
+    required bool splitsFiles,
+  }) async {
     final selected = [
       for (var i = 0; i < names.length; i++)
         if (filter == null || names[i].contains(filter)) i,
@@ -488,12 +490,16 @@ class WorkerPool {
       return worker;
     }
 
-    progress.waiting('analyzing the test files');
-    final sharedSetUps = await sharedSetUpsFor(_sdk).of([
-      for (final file in files)
-        if (byFile[file]!.length > 1) file,
-    ], report: progress.message);
-    progress.waiting(null);
+    // Only a file that runs in two workers loses what main() set up once.
+    var sharedSetUps = const <SharedSetUp>[];
+    if (splitsFiles) {
+      progress.waiting('analyzing the test files');
+      sharedSetUps = await sharedSetUpsFor(_sdk).of([
+        for (final file in files)
+          if (byFile[file]!.length > 1) file,
+      ], report: progress.message);
+      progress.waiting(null);
+    }
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
