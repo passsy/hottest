@@ -29,7 +29,6 @@ const flagOptions = {
   'watch',
   'isolate-tests',
   'allow-network',
-  'check-static-state',
   'force-compile',
   'verbose',
   'coverage',
@@ -62,8 +61,7 @@ class UsageException implements Exception {
 ///   inside a warm worker, like `flutter test` / `dart test` (default).
 /// - [test]: each test runs in a fresh lightweight engine or Dart isolate of
 ///   its own.
-/// - [shared]: warm workers share one isolate across files.
-enum Isolation { shared, file, test }
+enum Isolation { file, test }
 
 class Options {
   Options({
@@ -78,7 +76,6 @@ class Options {
     required this.excludes,
     required this.paths,
     required this.isolation,
-    required this.checkStaticState,
     required this.verbose,
     required this.totalShards,
     required this.shardIndex,
@@ -127,12 +124,7 @@ class Options {
           _ => throw UsageException('--file-reporter takes json:<path> or junit:<path>, got $reporter'),
         },
     ];
-    final checkStaticState = args.flag('check-static-state');
-    final isolateTests = args.flag('isolate-tests');
-    if (checkStaticState && isolateTests) {
-      throw UsageException('--check-static-state cannot be used with --isolate-tests');
-    }
-    final isolation = isolateTests ? Isolation.test : (checkStaticState ? Isolation.shared : Isolation.file);
+    final isolation = args.flag('isolate-tests') ? Isolation.test : Isolation.file;
     return Options(
       workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
       dartDefines: args.all('dart-define'),
@@ -144,7 +136,6 @@ class Options {
       watch: watch,
       isolation: isolation,
       allowNetwork: args.flag('allow-network'),
-      checkStaticState: checkStaticState,
       verbose: args.flag('verbose'),
       totalShards: totalShards,
       shardIndex: shardIndex,
@@ -205,10 +196,7 @@ class Options {
   /// How strictly workers isolate test state, see [Isolation].
   final Isolation isolation;
 
-  bool get isolatePerFile => isolation != Isolation.shared;
   bool get isolatePerTest => isolation == Isolation.test;
-
-  final bool checkStaticState;
 
   final bool verbose;
 

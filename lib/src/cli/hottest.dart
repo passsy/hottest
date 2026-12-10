@@ -39,7 +39,6 @@ Run
   --isolate-tests               Run every test in a fresh isolate of its own.
   --allow-network               Let tests reach the network, which they can't
                                 by default. Widget tests keep Flutter's mock.
-  --check-static-state          Report static state that tests leave behind.
   --dart-define=<KEY=value>     Like flutter test, repeatable.
   --dart-flags=<flags>          Flags for the Dart VM of the workers.
   --force-compile               Compile even when no source changed.

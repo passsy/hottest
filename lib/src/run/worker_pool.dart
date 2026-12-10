@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/file_scheduler.dart';
@@ -17,7 +18,6 @@ import 'package:hottest/src/run/run_limited.dart';
 import 'package:hottest/src/run/shared_set_ups.dart';
 import 'package:hottest/src/run/timeouts.dart';
 import 'package:hottest/src/run/worker_process.dart';
-import 'package:hottest/src/static_state.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
@@ -192,8 +192,10 @@ class WorkerPool {
   /// How many tests or files run at the same time.
   int slots = 1;
 
-  /// Starts more workers until there are [count]. With isolated files, a
-  /// worker starts per file instead.
+  /// Lets [count] tests or files run at the same time, see [slots].
+  ///
+  /// Starts no worker, `runAll` starts them as tests come. Exits the workers
+  /// beyond [count] that declared a share of the files.
   Future<void> grow(int count) async {
     slots = count;
     // More workers declared a share of the files than this pool gets.
@@ -203,45 +205,12 @@ class WorkerPool {
       _shards.removeRange(max(1, count), _shards.length);
       await Future.wait(extra.map((it) => it.exit()));
     }
-    // Without the static state check, runAll ramps the workers up one by one.
-    if (_options.checkStaticState) {
-      final added = await Future.wait([for (var i = _workers.length; i < count; i++) _spawn()]);
-      _workers.addAll(added);
-      _shards.addAll([for (final _ in added) const <String>{}]);
-      await Future.wait(added.map((w) => w.ready));
-      final index = await _staticFields(_workers.first);
-      final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(index)));
-      _baselines.addAll({for (var i = 0; i < _workers.length; i++) _workers[i]: snapshots[i]});
-    }
   }
 
   /// A worker starts with [shard] declared, by default with none, and
   /// declares a file when it gets its first test of it.
   Future<Worker> _spawn({Set<String> shard = const {}}) {
     return Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
-  }
-
-  /// A fresh worker that declares only [file], like the isolate `dart test`
-  /// runs it in, as declaring other files can change state too, and runs
-  /// tests by their index in [names].
-  Future<({Worker worker, Future<TestResult> Function(int index) run})> _spawnFor(
-    String file,
-    List<String> names,
-  ) async {
-    final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
-    await worker.ready;
-    // By position in the file, as a file can declare two tests of one name.
-    Future<TestResult> run(int index) {
-      final running = worker.runBatch([_address(index)]).single;
-      return untilHung(
-        running,
-        declarations[index].timeoutMs,
-        (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log),
-        maxLimit: rerunLimit(_history.timings[names[index]]),
-      );
-    }
-
-    return (worker: worker, run: run);
   }
 
   Future<Map<int, TestResult>> runAll(List<String> names, String? filter) async {
@@ -254,7 +223,9 @@ class WorkerPool {
     final reports = <void Function()>[];
     final Map<int, TestResult> results;
     try {
-      results = await _runAll(names, filter, progress, reports);
+      // With one slot, one worker at a time runs a file's tests. With
+      // --isolate-tests every test sets up main() in an engine of its own.
+      results = await _runAll(names, filter, progress, reports, splitsFiles: slots > 1 && !_options.isolatePerTest);
     } finally {
       progress.done();
     }
@@ -269,8 +240,9 @@ class WorkerPool {
     List<String> names,
     String? filter,
     Progress progress,
-    List<void Function()> reports,
-  ) async {
+    List<void Function()> reports, {
+    required bool splitsFiles,
+  }) async {
     final selected = [
       for (var i = 0; i < names.length; i++)
         if (filter == null || names[i].contains(filter)) i,
@@ -312,10 +284,6 @@ class WorkerPool {
     Duration expected(int index) => Duration(milliseconds: _history.timings[names[index]] ?? 0);
     progress.queued(_id, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
     final results = <int, TestResult>{};
-    // What ran in each worker so far, and in the worker of each test before
-    // it, to name what a test failed after.
-    final ranIn = <WorkerId, _RanBefore>{};
-    final ranAfter = <int, _RanBefore>{};
     // Files a worker reported to take down after their last test, in this
     // run or the one before.
     final tearingDown = {
@@ -325,12 +293,16 @@ class WorkerPool {
     final ranWithoutTearDown = <String>{};
     final isolation = _options.isolation;
 
-    progress.waiting('analyzing the test files');
-    final sharedSetUps = await sharedSetUpsFor(_sdk).of([
-      for (final file in files)
-        if (byFile[file]!.length > 1) file,
-    ], report: progress.message);
-    progress.waiting(null);
+    // Only a file that runs in two workers loses what main() set up once.
+    var sharedSetUps = const <SharedSetUp>[];
+    if (splitsFiles) {
+      progress.waiting('analyzing the test files');
+      sharedSetUps = await sharedSetUpsFor(_sdk).of([
+        for (final file in files)
+          if (byFile[file]!.length > 1) file,
+      ], report: progress.message);
+      progress.waiting(null);
+    }
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
@@ -381,8 +353,8 @@ class WorkerPool {
       );
     }
 
-    // Watch mode and the static state check keep their workers.
-    final keepsWorkers = _options.watch || _options.checkStaticState;
+    // Watch mode keeps its workers.
+    final keepsWorkers = _options.watch;
 
     // Warm workers kept alive after their drive ends so file isolation can
     // run failure checks in 2ms engines/isolates instead of booting fresh
@@ -479,11 +451,6 @@ class WorkerPool {
           }, maxLimit: sharedLimit(_history.timings[names[index]]));
           results[index] = result;
           lastIndexOnSlot[slot] = index;
-          final before = ranIn[worker.id] ?? const _RanBefore();
-          ranAfter[index] = before;
-          if (!result.skipped) {
-            ranIn[worker.id] = _RanBefore(last: index, count: before.count + 1);
-          }
           // The round trip, as thousands of tiny tests take mostly that.
           // Known with the first test of the file, before it is shared.
           if (result.tearsDown) {
@@ -548,9 +515,6 @@ class WorkerPool {
     //
     // With --isolate-tests: every test already ran alone in its own fresh
     // engine or isolate, so failures are final with no replay.
-    //
-    // With shared isolates (--check-static-state), a failed test replays in
-    // a fresh worker, see below.
     if (isolation == Isolation.file) {
       final unit = _sdk.isFlutter ? 'engine' : 'isolate';
       final failed = [
@@ -836,127 +800,6 @@ class WorkerPool {
       if (toRetire.isNotEmpty) {
         await Future.wait([for (final worker in toRetire) _retire(worker)]);
       }
-    } else if (isolation == Isolation.shared) {
-      final failed = [
-        for (final e in results.entries)
-          if (e.value.needsReplay) e.key,
-      ];
-      final failedByFile = <String, Set<int>>{};
-      for (final index in failed) {
-        (failedByFile[splitTestName(names[index]).$1] ??= {}).add(index);
-      }
-      // Every file replays, at most as many at once as there are workers: a
-      // broken build then costs what flutter test takes for those files.
-      if (failedByFile.isNotEmpty) {
-        // Runs [tests] in a fresh worker and marks the failed ones that pass
-        // in it. Returns the failed ones that did not pass.
-        // Files whose replay hung, so they replay no more.
-        final hung = <String>{};
-        Future<Set<int>> replay(
-          String file,
-          Iterable<int> tests,
-          Set<int> failedInFile,
-          String label, {
-          bool inOrder = false,
-        }) async {
-          final (worker: fresh, :run) = await _spawnFor(file, names);
-          progress.busy(fresh.id, file, label);
-          final stillFailing = {...failedInFile};
-          for (final i in tests) {
-            final retry = await run(i);
-            if (!fresh.isIdle) {
-              // It hung, and would hang again in the replay in order.
-              hung.add(file);
-              break;
-            }
-            if (!failedInFile.contains(i)) {
-              continue;
-            }
-            // It fails here too. The tests after it would replay after a
-            // failure, not in a cleaner state than before.
-            if (!retry.passed || retry.skipped) {
-              break;
-            }
-            stillFailing.remove(i);
-            final shared = results[i]!;
-            if (inOrder) {
-              results[i] = TestResult(
-                shared.ms,
-                const [],
-                shared.output,
-                reliesOnEarlierTests: true,
-                setUpAllMs: shared.setUpAllMs,
-                tearsDown: shared.tearsDown,
-                cpuMs: shared.cpuMs,
-                processCpuMs: shared.processCpuMs,
-                worker: shared.worker,
-                at: shared.at,
-                seq: shared.seq,
-              );
-            } else {
-              results[i] = TestResult(
-                shared.ms,
-                shared.errors,
-                shared.output,
-                isolationDependent: true,
-                after: ranAfter[i]?.last,
-                ranAfter: ranAfter[i]?.count ?? 0,
-                setUpAllMs: shared.setUpAllMs,
-                tearsDown: shared.tearsDown,
-                cpuMs: shared.cpuMs,
-                processCpuMs: shared.processCpuMs,
-                worker: shared.worker,
-                at: shared.at,
-                seq: shared.seq,
-              );
-            }
-          }
-          progress.stopped(fresh.id);
-          if (stillFailing.length < failedInFile.length) {
-            await _retire(fresh);
-          } else {
-            await (fresh.isIdle ? fresh.exit() : fresh.kill());
-          }
-          return stillFailing;
-        }
-
-        // At most as many fresh workers at once as the run may use.
-        await runLimited(_options.workers, [
-          for (final MapEntry(key: file, value: failedInFile) in failedByFile.entries)
-            () async {
-              // Most tests that fail after other files pass on their own, which
-              // is quick to check, also in long files.
-              final ordered = failedInFile.toList()..sort();
-              final stillFailing = await replay(file, ordered, failedInFile, 'replay alone in a fresh worker');
-              if (stillFailing.isEmpty || hung.contains(file)) {
-                return;
-              }
-              // Like flutter test: a fresh isolate that runs the file's tests in
-              // declaration order, up to its last failed one.
-              final last = stillFailing.reduce(max);
-              final upToLast = [
-                for (var i = 0; i <= last; i++)
-                  if (splitTestName(names[i]).$1 == file) i,
-              ];
-              final failingInOrder = await replay(
-                file,
-                upToLast,
-                stillFailing,
-                'replay in a fresh worker',
-                inOrder: true,
-              );
-              final reliant = stillFailing.difference(failingInOrder).toList()..sort();
-              if (reliant.isEmpty) {
-                return;
-              }
-              // dart test runs the file in order, so it passes there too. The
-              // file stays on one worker from now on.
-              final name = splitTestName(names[reliant.first]).$2;
-              _history.markOrdered(file, test: name, reliesOn: null);
-              reports.add(() => reportOrdered(file, name, null, isNew: true));
-            },
-        ]);
-      }
     }
     _history.setUpMs = scheduler.setUpMs;
     // A file whose tests all ran without a tear down has none any more.
@@ -995,8 +838,7 @@ class WorkerPool {
       return;
     }
     // Run any open file engine's tearDownAll before snapshotting coverage so
-    // lines executed in tearDownAll are not missed. With shared isolates, the
-    // files that run in an engine have one too.
+    // lines executed in tearDownAll are not missed.
     await worker.closeEngine();
     if (worker.isIdle && !worker.hasExited) {
       await _collectCoverage(worker);
@@ -1062,46 +904,15 @@ class WorkerPool {
     return [..._finishedCoverage, ...await Future.wait(ran.map((w) => w.coverage(package)))];
   }
 
-  final LibraryScope _scope = LibraryScope.project();
-  Future<StaticFieldIndex>? _staticFieldIndex;
-  final Map<Worker, StaticStateSnapshot> _baselines = {};
-
-  /// Built once from any worker, because field ids only depend on the program.
-  Future<StaticFieldIndex> _staticFields(Worker worker) {
-    return _staticFieldIndex ??= worker.indexStaticFields(_scope);
-  }
-
-  /// Static fields that changed in any worker since it became ready.
-  ///
-  /// Workers that replaced a crashed one have no baseline and are skipped.
-  Future<List<StaticChange>> staticStateChanges() async {
-    final byField = <StaticField, StaticChange>{};
-    for (final worker in _workers) {
-      final baseline = _baselines[worker];
-      if (baseline == null) {
-        continue;
-      }
-      final now = await worker.captureStaticState(await _staticFields(worker));
-      for (final change in now.diff(baseline)) {
-        byField.putIfAbsent(change.field, () => change);
-      }
-    }
-    return byField.values.toList()..sort((a, b) => a.field.qualifiedName.compareTo(b.field.qualifiedName));
-  }
-
   /// Kills the workers that never got ready, they ran nothing.
   Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : w.kill()));
-}
-
-/// The tests that ran in a worker before one, see [TestResult.after].
-class _RanBefore {
-  const _RanBefore({this.last, this.count = 0});
-
-  /// The index of the test that ran last, null when none ran.
-  final int? last;
-  final int count;
 }
 
 /// Identifies a [WorkerPool] in [Progress]: the id of its first worker, from
 /// which the ids of its workers count up.
 extension type const PoolId(int value) {}
+
+/// Whether the tests of a file may run in more than one worker, known before
+/// the workers start: with more than one slot. With --isolate-tests every
+/// test sets up `main()` in an engine of its own, split or not.
+bool mayShareFiles(Options options) => !options.isolatePerTest && options.workers > 1;

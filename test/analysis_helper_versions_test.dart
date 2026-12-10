@@ -68,13 +68,13 @@ dependencies:
     );
     addTearDown(analysis.close);
     final file = File('${temp.path}/a_test.dart')
-      ..writeAsStringSync("void main() { var n = 0; test('a', () => n++); }");
+      ..writeAsStringSync("void main() { final calls = <int>[]; test('a', () => calls.add(1)); }");
 
-    final (:found, unread: _) = await analysis.sharedTestVariables([file.path]);
+    final setUps = await analysis.sharedSetUps([file.path]);
 
     expect(analysis.problem, isNull);
     expect(analysis.analyzer, isNot(startsWith('analyzer 4.')));
-    expect(found.map((it) => it.name), ['n']);
+    expect(setUps[file.path]!.description, startsWith('calls '));
     // The next run goes to its own analyzer right away.
     expect(Directory('${temp.path}/cache').listSync().where((it) => it.path.endsWith('.failed')), hasLength(1));
   });

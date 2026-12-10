@@ -159,13 +159,10 @@ SendPort? Function(String name)? lookupPort;
 /// Isolation mode from `HOTTEST_ISOLATION`: `file` (default, a lightweight
 /// Flutter engine or Dart isolate per file inside the warm worker), `test`
 /// (`--isolate-tests`, one per test, running the file's main and setUpAll
-/// before each test), or `shared` (for `--check-static-state`, where the
-/// worker's own isolate runs the files it can share, see `runsInEngine`).
-/// The spawned isolate joins the
+/// before each test). The spawned isolate joins the
 /// worker's isolate group, so it shares the compiled code and a hot reload,
 /// and starts with the statics and the binding of a fresh process.
-final String _isolation = Platform.environment['HOTTEST_ISOLATION'] ?? 'shared';
-final bool _isolatePerFile = _isolation == 'file' || _isolation == 'test';
+final String _isolation = Platform.environment['HOTTEST_ISOLATION'] ?? 'file';
 final bool _isolatePerTest = _isolation == 'test';
 
 /// Working directory the worker started in, restored between test files and
@@ -286,8 +283,7 @@ final Pointer<Void> Function(int size) _malloc = DynamicLibrary.process()
 final void Function(Pointer<Void> pointer) _free = DynamicLibrary.process()
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('free');
 
-/// The engine or isolate of one file in a worker with [_isolatePerFile], seen
-/// from the worker.
+/// The engine or isolate of one file, seen from the worker.
 class _FileEngine {
   _FileEngine._(this.file, this._replies, this._iterator, this._commands, this._isolate, this._onExit, this._exited);
 
@@ -443,11 +439,6 @@ final bool _allowNetwork = Platform.environment['HOTTEST_ALLOW_NETWORK'] == 'tru
 /// Real HTTP clients, as without an override.
 class _Network extends HttpOverrides {}
 
-/// The files that declared a test through `testWidgets`, which installs the
-/// test binding. With shared isolates, the others run in an engine of their
-/// own, without the binding the worker's isolate has, as in `flutter test`.
-final Set<String> _widgetFiles = {};
-
 /// Whether this worker declares the test file at [path].
 bool ownsFile(String path) => _declaring?.contains(path) ?? true;
 
@@ -590,18 +581,6 @@ class _RecordingDeclarer implements Declarer {
     };
   }
 
-  /// Records [_file] in [_widgetFiles] when `testWidgets` declares this
-  /// test. In a worker with the default binding a file can't tell by the
-  /// binding whether it installs one, its declaring stack can.
-  void _recordWidgetTest() {
-    if (registerPort == null || _isolatePerFile || _widgetFiles.contains(_file)) {
-      return;
-    }
-    if (StackTrace.current.toString().contains('package:flutter_test/src/widget_tester.dart')) {
-      _widgetFiles.add(_file);
-    }
-  }
-
   @override
   dynamic noSuchMethod(Invocation invocation) {
     final arguments = [...invocation.positionalArguments];
@@ -609,7 +588,6 @@ class _RecordingDeclarer implements Declarer {
     switch (invocation.memberName) {
       case #test:
         member = _declarer.test;
-        _recordWidgetTest();
       case #group:
         member = _declarer.group;
         // The group declares into a declarer of its own.
@@ -660,19 +638,9 @@ Future<void> _runWorker(
     }
   }
 
-  // Whether the worker's own isolate passes the tests of [file] on to an
-  // engine or isolate of the file: always when files are isolated, with
-  // shared isolates when it could not declare the file, or, in a Flutter
-  // project, when the file declares no `testWidgets` and so runs without
-  // the binding the worker's isolate has.
-  bool runsInEngine(String file) {
-    if (engineFile != null) {
-      return false;
-    }
-    return _isolatePerFile ||
-        _engineTests.containsKey(file) ||
-        (registerPort != null && _filePaths.contains(file) && !_widgetFiles.contains(file));
-  }
+  // The worker's own isolate passes each file's tests on to an engine or
+  // isolate of the file, which runs them.
+  final relays = engineFile == null;
 
   _FileEngine? engine;
   Future<void> closeEngine() async {
@@ -768,7 +736,6 @@ Future<void> _runWorker(
     _notDeclared.clear();
     _engineTests.clear();
     _undeclarable.clear();
-    _widgetFiles.clear();
     _fileGroups.clear();
     _filePaths.clear();
     rootOf.clear();
@@ -861,9 +828,6 @@ Future<void> _runWorker(
     }
   }
 
-  // File of the last test that ran in this isolate, to reset
-  // Directory.current when switching between files in a shared isolate.
-  String? lastTestFile;
   await for (final line in commandStream()) {
     if (line == 'EXIT') {
       break;
@@ -875,7 +839,6 @@ Future<void> _runWorker(
     if (line == 'REDECLARE') {
       // Any worker can be the first after a replacement.
       _locate = true;
-      lastTestFile = null;
       _resetDirectory();
       suite = await declare();
       setUpAllDone.clear();
@@ -901,7 +864,7 @@ Future<void> _runWorker(
       continue;
     }
     // `RUN <index> <position> <file>[\t<jsonName>]`: the test at that
-    // position of the file, which the worker declares first if it has not.
+    // position of the file, which its engine or isolate declares.
     final body = line.substring(4);
     final tab = body.indexOf('\t');
     final header = tab < 0 ? body : body.substring(0, tab);
@@ -910,15 +873,7 @@ Future<void> _runWorker(
     final index = int.parse(parts[0]);
     final position = int.parse(parts[1]);
     final file = parts.sublist(2).join(' ');
-    // A shared isolate declares a file when it gets its first test of it.
-    if (!runsInEngine(file)) {
-      final isNewFile = !_filePaths.contains(file) && !_notDeclared.containsKey(file);
-      if (isNewFile) {
-        await closeEngine();
-        suite = await declareAlso({file});
-      }
-    }
-    if (runsInEngine(file)) {
+    if (relays) {
       try {
         if (engine?.file != file) {
           await closeEngine();
@@ -950,9 +905,6 @@ Future<void> _runWorker(
       }
       continue;
     }
-    // The file's tearDownAll runs when its engine ends, before the tests
-    // of another file.
-    await closeEngine();
     final ofFile = testsOfFile[file];
     if (ofFile == null) {
       final reason = switch (_undeclarable[file]) {
@@ -992,10 +944,6 @@ Future<void> _runWorker(
     if (test.metadata.skip) {
       send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
       continue;
-    }
-    if (file != lastTestFile) {
-      _resetDirectory();
-      lastTestFile = file;
     }
     final output = StringBuffer();
     final cpuStart = _threadCpuMicros();

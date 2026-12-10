@@ -21,8 +21,6 @@ class TestResult {
     this.errors,
     this.output, {
     this.isolationDependent = false,
-    this.after,
-    this.ranAfter = 0,
     this.skipped = false,
     this.setUpAllMs = 0,
     this.tearsDown = false,
@@ -63,13 +61,9 @@ class TestResult {
   final String? output;
   final bool skipped;
 
-  /// Failed in a shared worker, passed alone in a fresh one.
+  /// Failed, then passed on a rerun in a fresh engine or isolate, see
+  /// [ranAlone], [ranInOrder] and [infraFailure] for how it first ran.
   final bool isolationDependent;
-
-  /// The test that ran right before it in the shared worker it failed in,
-  /// null when it ran first there, and how many tests ran there before it.
-  final int? after;
-  final int ranAfter;
 
   /// Failed without the tests its file declares before it, passed after
   /// them, which `dart test` and `flutter test` always run first.
@@ -93,10 +87,6 @@ class TestResult {
   final bool infraFailure;
 
   bool get passed => errors.isEmpty;
-
-  /// A failure the run has not yet told from a flaky test, which a fresh
-  /// worker replays (used under shared isolation).
-  bool get needsReplay => !passed && !isolationDependent;
 
   TestOutcome get outcome {
     if (skipped) {

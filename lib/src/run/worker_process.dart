@@ -10,7 +10,6 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/run/result.dart';
-import 'package:hottest/src/static_state.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
 
@@ -67,7 +66,7 @@ class Worker {
           if (files != null) 'HOTTEST_FILES': files.join('\n'),
           if (!locate) 'HOTTEST_LOCATE': 'false',
           if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
-          if (options.isolatePerFile) 'HOTTEST_ISOLATION': options.isolation.name,
+          'HOTTEST_ISOLATION': options.isolation.name,
         },
       );
       return Worker._(id, process);
@@ -75,7 +74,7 @@ class Worker {
     final process = await Process.start(
       sdk.tester,
       [
-        // Hot reload and the static state reads need it, and it costs no
+        // Hot reload and coverage need it, and it costs no
         // measurable time.
         '--vm-service-port=0',
         '--disable-service-auth-codes',
@@ -105,7 +104,7 @@ class Worker {
         'UNIT_TEST_ASSETS': testAssetsDirectory,
         if (files != null) 'HOTTEST_FILES': files.join('\n'),
         if (!locate) 'HOTTEST_LOCATE': 'false',
-        if (options.isolatePerFile) 'HOTTEST_ISOLATION': options.isolation.name,
+        'HOTTEST_ISOLATION': options.isolation.name,
         if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
         if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
       },
@@ -276,16 +275,6 @@ class Worker {
   Future<String> _isolateId() async {
     final isolates = (await (await _connect()).getVM()).isolates!;
     return isolates.first.id!;
-  }
-
-  Future<StaticFieldIndex> indexStaticFields(LibraryScope scope) async {
-    final service = await _connect();
-    return await StaticFieldIndex.build(service, await _isolateId(), scope: scope);
-  }
-
-  Future<StaticStateSnapshot> captureStaticState(StaticFieldIndex index) async {
-    final service = await _connect();
-    return await StaticStateSnapshot.read(service, await _isolateId(), index);
   }
 
   Future<bool> reload(String delta) async {

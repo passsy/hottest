@@ -52,6 +52,8 @@ Object? handle(Map<String, Object?> request) {
       return 'pong';
     case 'sharedSetUps':
       return _byPath(request, sharedSetUp);
+    // Only tool/check_analyzer_versions.dart asks, sharedSetUps hides most
+    // of what the scanner finds.
     case 'sharedTestVariables':
       return _byPath(request, sharedTestVariables);
     case 'changedInitializers':
