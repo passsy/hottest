@@ -168,8 +168,8 @@ SendPort? Function(String name)? lookupPort;
 /// Isolation mode from `HOTTEST_ISOLATION`: `file` (default, a lightweight
 /// Flutter engine or Dart isolate per file inside the warm worker), `test`
 /// (`--isolate-tests`, one per test, running the file's main and setUpAll
-/// before each test), or `shared` (used internally for `--check-static-state`
-/// and when `flutter_tester` lacks `Spawn`). The spawned isolate joins the
+/// before each test), or `shared` (used internally when `flutter_tester`
+/// lacks `Spawn`). The spawned isolate joins the
 /// worker's isolate group, so it shares the compiled code and a hot reload,
 /// and starts with the statics and the binding of a fresh process.
 final String _isolation = Platform.environment['HOTTEST_ISOLATION'] ?? 'shared';
@@ -1336,8 +1336,6 @@ Object? handle(Map<String, Object?> request) {
       return 'pong';
     case 'sharedSetUps':
       return _byPath(request, sharedSetUp);
-    case 'sharedTestVariables':
-      return _byPath(request, sharedTestVariables);
     case 'changedInitializers':
       final before = request['before'] as String?;
       final after = request['after']! as String;

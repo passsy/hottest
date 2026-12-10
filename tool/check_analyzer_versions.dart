@@ -143,7 +143,6 @@ Future<String?> checkAnalyzerVersion(String version, {String dart = 'dart'}) asy
         name: (File('${samples.path}/${name.replaceAll(' ', '_')}_test.dart')..writeAsStringSync(source)).path,
     };
     final requests = [
-      {'op': 'sharedTestVariables', 'paths': paths.values.toList()},
       {'op': 'sharedSetUps', 'paths': paths.values.toList()},
       for (final save in _saves.values) {'op': 'changedInitializers', 'before': save.before, 'after': save.after},
     ];
@@ -191,9 +190,12 @@ dependencies:
     for (final (index, request) in requests.indexed) {
       final answer = answers[index];
       final actual = answer == null ? 'no answer' : _normalize(answer['result'] ?? {'error': answer['error']}, temp);
-      final label = request['op'] == 'changedInitializers'
-          ? 'changedInitializers ${_saves.keys.elementAt(index - 2)}'
-          : '${request['op']}';
+      final label = () {
+        if (request['op'] == 'changedInitializers') {
+          return 'changedInitializers ${_saves.keys.elementAt(index - 1)}';
+        }
+        return '${request['op']}';
+      }();
       if (actual != expected[index]) {
         differences.add('$label\n    expected: ${expected[index]}\n    actual:   $actual');
       }

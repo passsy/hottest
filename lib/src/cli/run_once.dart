@@ -16,7 +16,6 @@ import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
-import 'package:hottest/src/report/check_static_state.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/run/pools.dart';
@@ -160,12 +159,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phase = Stopwatch()..start();
   final results = await pool.runAll(names, options.name);
   phases['tests'] = phase.elapsedMilliseconds;
-  if (options.checkStaticState) {
-    phase = Stopwatch()..start();
-    reportStaticState(await pool.staticStateChanges(), verbose: options.verbose);
-    await reportSharedTestVariables(sdk, testFiles);
-    phases['static state check'] = phase.elapsedMilliseconds;
-  }
   final coveragePath = options.coveragePath;
   if (coveragePath != null) {
     phase = Stopwatch()..start();
@@ -248,9 +241,5 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       stdout.writeln('  $reason');
     }
   }
-  if (flaky > 0 && options.isolation == Isolation.shared) {
-    stdout.writeln('\n--check-static-state looks for static state that tests change.');
-  }
-  // A flaky test passed in a fresh worker, the warning above says why.
   return failed == 0 ? 0 : 1;
 }
