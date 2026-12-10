@@ -148,10 +148,13 @@ class Analysis {
   String? get problem => _problem;
   String? _problem;
 
-  late final Future<_Helper?> _helper = _start();
+  Future<_Helper?>? _helper;
+  var _closed = false;
+
+  Future<_Helper?> _ensureHelper() => _helper ??= _closed ? Future.value() : _start();
 
   /// Starts the helper now, so it is ready when the first question comes.
-  void warmUp() => unawaited(_helper);
+  void warmUp() => unawaited(_ensureHelper());
 
   /// What the tests of each file in [paths] change of what `main()` creates
   /// once, null for a file without such an object.
@@ -223,13 +226,18 @@ class Analysis {
 
   /// Stops the helper.
   Future<void> close() async {
-    final helper = await _helper;
+    _closed = true;
+    final pending = _helper;
+    if (pending == null) {
+      return;
+    }
+    final helper = await pending;
     await helper?.close();
   }
 
   Future<Object?> _ask(Map<String, Object?> request) async {
-    final helper = await _helper;
-    if (helper == null) {
+    final helper = await _ensureHelper();
+    if (helper == null || _closed) {
       return null;
     }
     try {
@@ -254,12 +262,21 @@ class Analysis {
         final kernel = File('${_cache.path}/${project.key}.dill');
         final failure = await _compile(helperFile, project.packageConfig, kernel);
         if (failure == null) {
+          if (_closed) {
+            return null;
+          }
           _analyzer = 'analyzer ${project.version} of the project';
           return await _Helper.start(_dart, kernel);
         }
         failures.add('analyzer ${project.version} of the project: $failure');
       }
+      if (_closed) {
+        return null;
+      }
       final own = await _ownPackageConfig();
+      if (_closed) {
+        return null;
+      }
       if (own.packageConfig == null) {
         failures.add(own.problem!);
       } else {
@@ -273,6 +290,9 @@ class Analysis {
         final kernel = File('${_cache.path}/$key.dill');
         final failure = await _compile(helperFile, config.path, kernel);
         if (failure == null) {
+          if (_closed) {
+            return null;
+          }
           _analyzer = 'analyzer ${_versionOf(packages['analyzer']!)}';
           return await _Helper.start(_dart, kernel);
         }
@@ -453,7 +473,12 @@ class _Helper {
       return;
     }
     await _process.stdin.close();
-    await _process.exitCode.timeout(const Duration(seconds: 2), onTimeout: () => -1);
-    _process.kill();
+    await _process.exitCode.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {
+        _process.kill();
+        return _process.exitCode;
+      },
+    );
   }
 }

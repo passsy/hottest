@@ -32,6 +32,7 @@ Future<int> runOnce(Options options) async {
     // An error that ends the run gets a line of its own, and the line's
     // timer no longer keeps the process alive.
     status.clear();
+    await projectAnalysis?.close();
   }
 }
 
