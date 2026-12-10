@@ -114,6 +114,7 @@ class FrontendServer {
         _output.writeln('The frontend server exited with $code.');
         result.complete(null);
       }
+      _rejected();
     });
   }
 
@@ -142,11 +143,23 @@ class FrontendServer {
   String? _boundary;
   Completer<String?>? _result;
 
-  /// Rejects sent whose answer has not arrived. The server answers a reject
-  /// with only `result <boundary>` and the bare boundary, without the line
-  /// a compile ends with.
-  var _rejects = 0;
+  /// Completes when the answer to the reject sent last has arrived. The
+  /// server answers a reject with only `result <boundary>` and the bare
+  /// boundary, without the line a compile ends with.
+  ///
+  /// The server reads the next command while it still handles a reject, so
+  /// a recompile sent right after one answered in between, and its answer
+  /// was taken for the reject's: the recompile waited forever. Commands
+  /// wait for this.
+  Completer<void>? _rejecting;
   var _inReject = false;
+
+  void _rejected() {
+    final rejecting = _rejecting;
+    if (rejecting != null && !rejecting.isCompleted) {
+      rejecting.complete();
+    }
+  }
 
   /// Every source the program compiles from, as the compiler knows them.
   final Set<Uri> sources = {};
@@ -162,12 +175,11 @@ class FrontendServer {
   void _onLine(String line) {
     if (_boundary == null && line.startsWith('result ')) {
       _boundary = line.substring('result '.length);
-      // Answers come in the order of the commands, and a reject is sent
-      // only after the compile before it answered.
-      _inReject = _rejects > 0;
-      if (_inReject) {
-        _rejects--;
-      }
+      // Answers come in the order of the commands, a reject is sent only
+      // after the compile before it answered, and the next command only
+      // after the reject answered.
+      final rejecting = _rejecting;
+      _inReject = rejecting != null && !rejecting.isCompleted;
       return;
     }
     final boundary = _boundary;
@@ -175,6 +187,8 @@ class FrontendServer {
       // Ends the diagnostics of a compile, or the whole answer to a reject.
       if (_inReject) {
         _boundary = null;
+        _inReject = false;
+        _rejected();
       }
       return;
     }
@@ -203,6 +217,7 @@ class FrontendServer {
 
   /// Full compile, returns the written dill.
   Future<String> compile(File entry) async {
+    await _rejecting?.future;
     _output.clear();
     final result = _result = Completer();
     _process.stdin.writeln('compile ${entry.path}');
@@ -216,6 +231,7 @@ class FrontendServer {
 
   /// Compiles only [invalidated], returns the delta dill or null on errors.
   Future<String?> recompile(File entry, List<Uri> invalidated) async {
+    await _rejecting?.future;
     _output.clear();
     final result = _result = Completer();
     const key = 'hottest-recompile';
@@ -234,7 +250,7 @@ class FrontendServer {
   void accept() => _process.stdin.writeln('accept');
 
   void reject() {
-    _rejects++;
+    _rejecting = Completer();
     _process.stdin.writeln('reject');
   }
 
