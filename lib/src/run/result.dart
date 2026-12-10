@@ -6,21 +6,11 @@ import 'package:hottest/src/test_report.dart';
 /// [timeoutMs] is when the test's own timeout fails it, null without one.
 typedef Declaration = ({String name, String? url, int? line, int? column, int? timeoutMs});
 
-/// The tests a worker declared, and the files it left out for their binding.
+/// The tests a worker declared.
 ///
-/// [binding] is the type of the test binding the worker has after declaring,
-/// null without one or outside Flutter.
-/// [undeclarable] are the files of [otherBinding] whose main threw, with the
-/// error, see worker.dart.
-/// [widgetFree] are the declared files without a `testWidgets`, which may
-/// run without a binding, empty outside Flutter.
-typedef Declared = ({
-  List<Declaration> tests,
-  List<String> otherBinding,
-  Map<String, String> undeclarable,
-  String? binding,
-  List<String> widgetFree,
-});
+/// [undeclarable] are the files whose main threw, also alone in a fresh
+/// engine or isolate, with the error, see worker.dart.
+typedef Declared = ({List<Declaration> tests, Map<String, String> undeclarable});
 
 /// Counts the results of all workers, see [TestResult.seq].
 int resultSeq = 0;

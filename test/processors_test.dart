@@ -22,20 +22,4 @@ void main() {
   test('the fewest of all limits', () {
     expect(usableProcessors(online: 18, status: 'Cpus_allowed_list:\t0-7\n', cpuMax: '400000 100000'), 4);
   });
-
-  group('shareWorkers', () {
-    test('never more than the workers', () {
-      expect(shareWorkers(8, [218, 7]), [7, 1]);
-      expect(shareWorkers(8, [1, 1, 1]), [3, 3, 2]);
-    });
-
-    test('at least one per pool', () {
-      expect(shareWorkers(8, [1000, 1]), [7, 1]);
-      expect(shareWorkers(2, [5, 5, 5]), [1, 1, 1]);
-    });
-
-    test('without weights evenly', () {
-      expect(shareWorkers(4, [0, 0]), [2, 2]);
-    });
-  });
 }

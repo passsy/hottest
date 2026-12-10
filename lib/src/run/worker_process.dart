@@ -49,7 +49,6 @@ class Worker {
     Options options,
     Set<String>? files, {
     bool locate = false,
-    bool defaultBinding = false,
   }) async {
     if (!sdk.isFlutter) {
       final process = await Process.start(
@@ -106,7 +105,6 @@ class Worker {
         'UNIT_TEST_ASSETS': testAssetsDirectory,
         if (files != null) 'HOTTEST_FILES': files.join('\n'),
         if (!locate) 'HOTTEST_LOCATE': 'false',
-        if (defaultBinding) 'HOTTEST_DEFAULT_BINDING': 'true',
         if (options.isolatePerFile) 'HOTTEST_ISOLATION': options.isolation.name,
         if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
         if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
@@ -163,19 +161,6 @@ class Worker {
 
   bool get isIdle => _pending.isEmpty && !_exited;
 
-  /// The type of the test binding the worker has, null without one or
-  /// outside Flutter. One that started without a binding gets one when a
-  /// file it declares or a test installs it.
-  String? binding;
-
-  /// Whether a file installed [binding] while the worker declared it, before
-  /// any of its tests ran.
-  bool bindingWhileDeclaring = false;
-
-  /// True when `flutter_tester` lacked `Spawn` and the worker fell back from
-  /// file isolation to shared isolates.
-  bool spawnFallback = false;
-
   bool get hasExited => _exited;
 
   String get log => _log.toString();
@@ -221,10 +206,7 @@ class Worker {
         ];
         final declared = (
           tests: declarations,
-          otherBinding: (map['otherBinding'] as List).cast<String>(),
           undeclarable: ((map['undeclarable'] as Map?) ?? const {}).cast<String, String>(),
-          binding: map['binding'] as String?,
-          widgetFree: ((map['widgetFree'] as List?) ?? const []).cast<String>(),
         );
         final redeclared = _redeclared;
         if (redeclared != null) {
@@ -235,8 +217,6 @@ class Worker {
           unawaited(_catchUp(List.of(hotReloads)));
         } else if (!_ready.isCompleted) {
           _isReady = true;
-          binding = declared.binding;
-          spawnFallback = map['spawnFallback'] == true;
           _ready.complete(declared);
           if (profileDirectory != null) {
             _profiler = _connect().then((service) async => CpuProfiler.start(service, await _isolateId()));
@@ -244,10 +224,6 @@ class Worker {
         }
       case 'RESULT':
         final map = payload as Map;
-        if (map.containsKey('binding')) {
-          binding = map['binding'] as String?;
-          bindingWhileDeclaring = map['bindingWhileDeclaring'] == true;
-        }
         if (_pending.isEmpty) {
           break;
         }
@@ -279,16 +255,16 @@ class Worker {
     }
   }
 
-  /// Sends [indices] at once, which the worker runs one after another, so
-  /// tiny tests do not wait for a round trip each.
+  /// Sends the tests at [addresses] at once, which the worker runs one after
+  /// another, so tiny tests do not wait for a round trip each.
   ///
-  /// [addresses] name each test by its file and position there instead of
-  /// its index in the worker, see `WorkerPool._address`.
-  List<Future<TestResult>> runBatch(List<int> indices, {List<String>? addresses}) {
+  /// [addresses] name each test by its file and position there, see
+  /// `WorkerPool._address`.
+  List<Future<TestResult>> runBatch(List<String> addresses) {
     _log.clear();
-    final completers = [for (final _ in indices) Completer<TestResult>()];
+    final completers = [for (final _ in addresses) Completer<TestResult>()];
     _pending.addAll(completers);
-    _process.stdin.write((addresses ?? indices).map((it) => 'RUN $it\n').join());
+    _process.stdin.write(addresses.map((it) => 'RUN $it\n').join());
     return [for (final completer in completers) completer.future];
   }
 

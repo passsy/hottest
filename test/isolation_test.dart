@@ -250,6 +250,38 @@ void main() {
   });
 }
 ''');
+
+    // 11. A main that only throws after another file's main ran in the same
+    // isolate, and one that always throws.
+    File('$projectRoot/lib/declare_state.dart').writeAsStringSync('bool declaredA = false;\n');
+    writeTest('decl_a_test.dart', '''
+import 'package:fixture/declare_state.dart';
+import 'package:test/test.dart';
+
+void main() {
+  declaredA = true;
+  test('a declares first', () => expect(declaredA, isTrue));
+}
+''');
+    writeTest('decl_b_test.dart', '''
+import 'package:fixture/declare_state.dart';
+import 'package:test/test.dart';
+
+void main() {
+  if (declaredA) {
+    throw StateError('declared after decl_a_test.dart in one isolate');
+  }
+  test('b declares alone', () => expect(declaredA, isFalse));
+  test('b fails', () => fail('b fails executed'));
+}
+''');
+    writeTest('decl_throws_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  throw StateError('main always throws');
+}
+''');
   });
 
   tearDownAll(() {
@@ -390,6 +422,36 @@ void main() {
       expect(counts['$i'], inInclusiveRange(1, 2), reason: 'broken $i ran ${counts['$i']} times');
     }
   });
+
+  for (final mode in [
+    const <String>[],
+    ['--isolate-tests'],
+    ['--check-static-state'],
+  ]) {
+    test(
+      'a file that only declares alone runs in a fresh isolate, one that never declares fails ${mode.join(' ')}',
+      () async {
+        final run = await runHottest([
+          ...mode,
+          '--workers=1',
+          'test/decl_a_test.dart',
+          'test/decl_b_test.dart',
+          'test/decl_throws_test.dart',
+        ]);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(
+          run.tests.keys,
+          unorderedEquals(['a declares first', 'b declares alone', 'b fails', 'loading test/decl_throws_test.dart']),
+          reason: run.combined,
+        );
+        expect(run.tests['a declares first'], (result: 'success', skipped: false), reason: run.combined);
+        expect(run.tests['b declares alone'], (result: 'success', skipped: false), reason: run.combined);
+        expect(run.tests['b fails'], (result: 'failure', skipped: false), reason: run.combined);
+        expect(run.tests['loading test/decl_throws_test.dart'], (result: 'failure', skipped: false));
+        expect(run.combined, contains('main always throws'));
+      },
+    );
+  }
 
   test('--isolate-tests catches order-dependent tests in a single run with no replay', () async {
     final runsFile = File('$projectRoot/.order_runs');

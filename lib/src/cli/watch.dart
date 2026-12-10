@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
@@ -13,8 +14,8 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
-import 'package:hottest/src/run/pools.dart';
 import 'package:hottest/src/run/shared_set_ups.dart';
+import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/test_report.dart';
 
 /// Keeps compiler and workers alive and hot reloads source changes.
@@ -145,10 +146,9 @@ Future<({String? filter, bool restart})> _watchSession(
 
   phase = Stopwatch()..start();
   status.show('starting ${options.workers} workers');
-  final pool = Pools(sdk, dill, options, testFiles);
+  final pool = WorkerPool(sdk, dill, options, testFiles);
   var names = await pool.start();
   status.clear();
-  pool.reportBindings();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   stdout.writeln('${options.workers} workers ready in ${phase.elapsedMilliseconds}ms');
 
@@ -277,7 +277,7 @@ Future<({String? filter, bool restart})> _watchSession(
         compiled.addAll(contents);
         final redeclared = await pool.redeclare();
         if (redeclared == null) {
-          stdout.writeln('A test file changed its test binding, restarting workers.');
+          stdout.writeln('A test file no longer declares its tests, restarting workers.');
           restartWorkers();
           return;
         }

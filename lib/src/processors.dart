@@ -44,34 +44,3 @@ int usableProcessors({required int online, String? status, String? cpuMax}) {
   }
   return max(1, usable);
 }
-
-/// Splits [workers] between pools by their [weights], at least one each, and
-/// no more than [workers] together unless there are more pools than that.
-///
-/// A pool that ends its tests early hands its workers to the others.
-List<int> shareWorkers(int workers, List<int> weights) {
-  final total = weights.fold(0, (sum, it) => sum + it);
-  final exact = [
-    for (final weight in weights)
-      if (total == 0) workers / weights.length else workers * weight / total,
-  ];
-  final counts = [for (final share in exact) max(1, share.floor())];
-  // The rest to the largest remainders, while workers are left.
-  final byRemainder = [for (var i = 0; i < weights.length; i++) i]
-    ..sort((a, b) => (exact[b] - exact[b].floor()).compareTo(exact[a] - exact[a].floor()));
-  for (final i in byRemainder) {
-    if (counts.fold(0, (sum, it) => sum + it) >= workers) {
-      break;
-    }
-    counts[i]++;
-  }
-  // A pool raised to one takes from the largest.
-  while (counts.fold(0, (sum, it) => sum + it) > workers) {
-    final largest = counts.indexOf(counts.reduce(max));
-    if (counts[largest] == 1) {
-      break;
-    }
-    counts[largest]--;
-  }
-  return counts;
-}

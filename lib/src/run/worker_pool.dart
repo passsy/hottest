@@ -12,7 +12,6 @@ import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/run/history.dart';
-import 'package:hottest/src/run/pools.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
 import 'package:hottest/src/run/shared_set_ups.dart';
@@ -22,91 +21,52 @@ import 'package:hottest/src/static_state.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
+/// Warm workers that pull tests from a shared queue.
+///
+/// Each worker declares a share of the test files when it starts and any
+/// other file when it gets its first test of it. By default each file runs
+/// in a fresh engine or isolate of its own in the worker, see `_isolation`
+/// in worker.dart, so files with different test bindings share workers.
 class WorkerPool {
-  WorkerPool(
-    this._sdk,
-    this._dill,
-    this._options,
-    this._history,
-    this._freeSlots, {
-    required this.files,
-    required int firstId,
-    this.findsBindings = false,
-    this.bindingFree = false,
-    this.allFiles = const [],
-  }) : _nextId = firstId,
-       _id = PoolId(firstId);
+  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles)
+    : allFiles = [for (final file in testFiles) file.substring('test/'.length)];
 
   /// Every test file of the program, relative to `test/`, in the order the
   /// entry declares them.
   final List<String> allFiles;
 
-  /// Files that install a test binding no other file shares, which run in a
-  /// fresh worker each, see [History.ownWorker].
-  final Set<String> ownWorker = {};
-
-  /// The tests of the own worker files, declared once in a worker of their
-  /// own.
-  final List<Declaration> _ownWorkerTests = [];
-
-  void addOwnWorker(String file, List<Declaration> tests) {
-    ownWorker.add(file);
-    _ownWorkerTests.addAll(tests);
-    declarations = [...declarations, ...tests];
-    _indexFiles();
-  }
-
   /// The files each worker declared when it started, by its slot. A worker
   /// declares any other file when it gets its first test of it.
   final List<Set<String>> _shards = [];
 
-  /// Whether this pool's first worker installs the default test binding
-  /// before it declares the files, so the files that want another binding
-  /// fail to install theirs and go to another pool.
-  final bool findsBindings;
-
-  /// Whether this pool's workers start without a test binding and run the
-  /// files that install none, see `Pools._runsWithoutBinding`. A worker
-  /// that got a binding from a file or a test runs the rest of that file,
-  /// as the file's later tests see it in `flutter test` too, then goes to
-  /// the pool of that binding, see [FreeSlots.donate].
-  final bool bindingFree;
-
-  /// The type of the binding of the pool's workers, from its first one.
-  String? binding;
-
-  /// The declared files of this pool that declare no `testWidgets`, see
-  /// [Declared.widgetFree].
-  final Set<String> widgetFree = {};
-
-  /// Slots other pools no longer need, which this one takes while it has
-  /// tests left.
-  final FreeSlots _freeSlots;
-
-  final PoolId _id;
+  static const _id = PoolId(0);
 
   final Sdk _sdk;
   final File _dill;
   final Options _options;
-  final History _history;
+  final History _history = History();
   final List<Worker> _workers = [];
-  int _nextId;
+  int _nextId = 0;
 
-  /// The test files, relative to `test/`, this pool's workers declare. All
-  /// files the other pools don't take when null.
-  Set<String>? files;
+  /// The test files, like `test/a_test.dart`, whose main threw also alone in
+  /// a fresh engine or isolate, with the error. Like `flutter test`, each
+  /// counts as a failed test.
+  final Map<String, String> undeclarable = {};
 
-  int get workerCount => _workers.length;
+  /// The workers that ran tests at the same time, fewer than --workers when
+  /// the ramp up was faster than the suite.
+  int get workersUsed => min(_options.workers, _workers.length);
 
   /// The tests of the program, in declaration order.
   List<Declaration> declarations = const [];
+
+  List<String> get _names => [for (final it in declarations) it.name];
 
   /// The tests by name with where they are declared, see [_locate].
   Future<Map<String, Declaration>>? _located;
 
   /// [declarations] with where each test is declared, when a file report
-  /// asked for it. The tests of own worker files join after the pool
-  /// located its tests, they stay as they are.
+  /// asked for it.
   Future<List<Declaration>> get locatedDeclarations async {
     final located = await _located?.catchError((Object _) => <String, Declaration>{});
     if (located == null) {
@@ -115,126 +75,28 @@ class WorkerPool {
     return [for (final declaration in declarations) located[declaration.name] ?? declaration];
   }
 
-  /// Starts the workers and returns the files they left out for their
-  /// binding.
-  ///
-  /// The first pool starts a worker per slot, each declares a share of the
-  /// files, as declaring runs every file's main and flutter_test_config,
-  /// which can take a while, like Flutter's own that asks Skia Gold. The
-  /// pools after it start one worker that declares their files.
+  /// Starts a worker per slot, each declares a share of the files, as
+  /// declaring runs every file's main and flutter_test_config, which can
+  /// take a while, like Flutter's own that asks Skia Gold. Returns the names
+  /// of the tests.
   Future<List<String>> start() async {
-    if (files == null && allFiles.length > 1) {
-      return _startSharded();
-    }
-    var worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, files, defaultBinding: findsBindings);
-    final declared = await worker.ready;
-    declarations = declared.tests;
-    _recordBindings([declared]);
-    if (declarations.isEmpty) {
-      await worker.exit();
-      return declared.otherBinding;
-    }
-    if (declared.otherBinding.isNotEmpty) {
-      // Declaring a file runs its main and config, also of the files it
-      // left out, which may set up their binding on this one. The pool's
-      // workers declare only its own files from now on.
-      final own = files = {for (final declaration in declarations) splitTestName(declaration.name).$1};
-      await worker.exit();
-      worker = await _spawn(shard: own);
-      await worker.ready;
-    }
-    _workers.add(worker);
-    _shards.add(files ?? allFiles.toSet());
-    _indexFiles();
-    if (_options.fileReporters.isNotEmpty) {
-      _located = _locate();
-    }
-    return declared.otherBinding;
-  }
-
-  Future<List<String>> _startSharded() async {
-    final shards = _shard(allFiles, min(_options.workers, allFiles.length));
-    var workers = await Future.wait([
-      for (final shard in shards)
-        Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard, defaultBinding: findsBindings),
-    ]);
-    final declared = await Future.wait(workers.map((it) => it.ready));
-    final otherBinding = {for (final it in declared) ...it.otherBinding};
-    declarations = _merge(declared);
-    _recordBindings(declared);
-    if (declarations.isEmpty) {
-      await Future.wait(workers.map((it) => it.exit()));
-      return otherBinding.toList();
-    }
-    if (otherBinding.isNotEmpty) {
-      // Declaring a file runs its main and config, also of the files it
-      // left out, which may set up their binding on this one. The pool's
-      // workers declare only its own files from now on.
-      files = {for (final declaration in declarations) splitTestName(declaration.name).$1};
-      workers = await Future.wait([
-        for (var i = 0; i < workers.length; i++)
-          if (declared[i].otherBinding.isEmpty)
-            Future.value(workers[i])
-          else
-            workers[i].exit().then((_) => _spawn(shard: shards[i].difference(otherBinding))),
-      ]);
-      await Future.wait(workers.map((it) => it.ready));
-      for (var i = 0; i < shards.length; i++) {
-        shards[i] = shards[i].difference(otherBinding);
-      }
-    }
+    final shards = _shard(allFiles, max(1, min(_options.workers, allFiles.length)));
+    final workers = await Future.wait([for (final shard in shards) _spawn(shard: shard)]);
     _workers.addAll(workers);
     _shards.addAll(shards);
+    final declared = await Future.wait(workers.map((it) => it.ready));
+    for (final it in declared) {
+      for (final MapEntry(key: file, value: error) in it.undeclarable.entries) {
+        undeclarable['test/$file'] = error;
+      }
+    }
+    declarations = _merge(declared);
     _indexFiles();
     if (_options.fileReporters.isNotEmpty) {
       _located = _locate();
     }
-    return otherBinding.toList();
-  }
-
-  /// The binding of the pool's workers and the files of [declared] without
-  /// a `testWidgets`.
-  void _recordBindings(List<Declared> declared) {
-    binding = declared.first.binding;
-    final tested = {for (final declaration in declarations) splitTestName(declaration.name).$1};
-    widgetFree.addAll([
-      for (final it in declared)
-        for (final file in it.widgetFree)
-          if (tested.contains(file)) file,
-    ]);
-  }
-
-  /// Starts a worker that declares no file yet, for a pool without a test
-  /// binding, before [moveTo] tells its files.
-  Future<void> startEmpty() async {
-    final worker = await _spawn();
-    _workers.add(worker);
-    _shards.add(const {});
-    await worker.ready;
-  }
-
-  /// Moves [moving] of this pool's files with their tests to [other], which
-  /// already started its workers. Their tests in this pool's workers, which
-  /// declared them already, never run. False when none of them is here.
-  bool moveTo(WorkerPool other, Set<String> moving) {
-    bool isMoving(Declaration declaration) => moving.contains(splitTestName(declaration.name).$1);
-    final moved = declarations.where(isMoving).toList();
-    if (moved.isEmpty) {
-      return false;
-    }
-    declarations = [
-      for (final declaration in declarations)
-        if (!isMoving(declaration)) declaration,
-    ];
-    files = {for (final declaration in declarations) splitTestName(declaration.name).$1};
-    _indexFiles();
-    other
-      ..files = {for (final declaration in moved) splitTestName(declaration.name).$1}
-      ..declarations = moved
-      .._indexFiles();
-    // This pool locates them already.
-    other._located = _located;
-    return true;
+    await grow(_options.workers);
+    return _names;
   }
 
   /// [files] in [count] shards that take about as long to declare and run,
@@ -261,16 +123,10 @@ class WorkerPool {
   /// counts once.
   List<Declaration> _merge(List<Declared> declared) {
     final byFile = <String, List<Declaration>>{};
-    final own = files;
     for (final it in declared) {
       final ofWorker = <String, List<Declaration>>{};
       for (final declaration in it.tests) {
-        final file = splitTestName(declaration.name).$1;
-        // Workers that started with every file still declare those another
-        // pool took over, see [moveTo].
-        if (own == null || own.contains(file)) {
-          (ofWorker[file] ??= []).add(declaration);
-        }
+        (ofWorker[splitTestName(declaration.name).$1] ??= []).add(declaration);
       }
       for (final MapEntry(:key, :value) in ofWorker.entries) {
         byFile.putIfAbsent(key, () => value);
@@ -359,24 +215,10 @@ class WorkerPool {
     }
   }
 
-  /// Only a worker that [locate]s reports where its tests are declared,
-  /// which takes most of its start.
   /// A worker starts with [shard] declared, by default with none, and
   /// declares a file when it gets its first test of it.
-  ///
-  /// Every worker of the pool with the default binding installs it first,
-  /// like the ones that found out which files need another one. Otherwise
-  /// the first file a worker declares could leave another binding behind.
-  Future<Worker> _spawn({bool locate = false, Set<String> shard = const {}}) {
-    return Worker.start(
-      WorkerId(_nextId++),
-      _sdk,
-      _dill,
-      _options,
-      shard,
-      locate: locate,
-      defaultBinding: findsBindings,
-    );
+  Future<Worker> _spawn({Set<String> shard = const {}}) {
+    return Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
   }
 
   /// A fresh worker that declares only [file], like the isolate `dart test`
@@ -390,7 +232,7 @@ class WorkerPool {
     await worker.ready;
     // By position in the file, as a file can declare two tests of one name.
     Future<TestResult> run(int index) {
-      final running = worker.runBatch([index], addresses: [_address(index)]).single;
+      final running = worker.runBatch([_address(index)]).single;
       return untilHung(
         running,
         declarations[index].timeoutMs,
@@ -402,7 +244,28 @@ class WorkerPool {
     return (worker: worker, run: run);
   }
 
-  Future<Map<int, TestResult>> runAll(
+  Future<Map<int, TestResult>> runAll(List<String> names, String? filter) async {
+    final seed = _options.seed;
+    if (seed != null) {
+      stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
+    }
+    final progress = createProgress(workers: slots);
+    // Reports that would break the live view wait until it ends.
+    final reports = <void Function()>[];
+    final Map<int, TestResult> results;
+    try {
+      results = await _runAll(names, filter, progress, reports);
+    } finally {
+      progress.done();
+    }
+    for (final report in reports) {
+      report();
+    }
+    _history.save();
+    return results;
+  }
+
+  Future<Map<int, TestResult>> _runAll(
     List<String> names,
     String? filter,
     Progress progress,
@@ -460,42 +323,7 @@ class WorkerPool {
         if (byFile.containsKey(file)) file,
     };
     final ranWithoutTearDown = <String>{};
-    // If any worker's flutter_tester lacked Spawn and fell back to shared mode,
-    // use shared-mode semantics for the pool.
-    final fellBackToShared = _options.isolation == Isolation.file && _workers.any((w) => w.spawnFallback);
-    final isolation = fellBackToShared ? Isolation.shared : _options.isolation;
-    if (fellBackToShared) {
-      stderr.writeln('Notice: flutter_tester has no Spawn symbol, falling back to shared isolates.');
-    }
-    // By default (Isolation.file) and with --isolate-tests, every file starts
-    // with fresh statics and binding; only a file the worker could not declare
-    // needs a worker of its own.
-    final ownWorkerFiles = {
-      for (final file in {if (isolation == Isolation.shared) ..._history.ownWorker, ...ownWorker})
-        if (byFile.containsKey(file)) file,
-    };
-    // The fresh worker each slot runs an own worker file in, see
-    // ownWorkerFiles.
-    final ownWorkers = <int, _OwnWorker>{};
-    Future<void> closeOwnWorker(int slot) async {
-      final own = ownWorkers.remove(slot);
-      if (own != null) {
-        await _retire(own.worker);
-      }
-    }
-
-    Future<Worker> ownWorkerFor(int slot, String file) async {
-      final own = ownWorkers[slot];
-      if (own != null && own.file == file && !own.worker.hasExited) {
-        return own.worker;
-      }
-      await closeOwnWorker(slot);
-      // Without the default binding, like flutter test runs the file.
-      final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
-      ownWorkers[slot] = _OwnWorker(file, worker);
-      await worker.ready;
-      return worker;
-    }
+    final isolation = _options.isolation;
 
     progress.waiting('analyzing the test files');
     final sharedSetUps = await sharedSetUpsFor(_sdk).of([
@@ -507,7 +335,6 @@ class WorkerPool {
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
       ordered: {
-        ...ownWorkerFiles,
         ..._history.ordered.keys,
         ...tearingDown,
         for (final setUp in sharedSetUps) setUp.path.substring('test/'.length),
@@ -540,13 +367,8 @@ class WorkerPool {
     // never boots workers it has no tests for.
     // Counted when they start, so ramping up never passes the slots.
     var spawned = _workers.length;
-    // Workers that went to a pool of their binding with their slot, see
-    // leaveForBinding. They no longer run tests here, so a slot this pool
-    // gets back needs a worker of its own again.
-    var left = 0;
-    int live() => spawned - left;
     void rampUp() {
-      if (live() >= slots || scheduler.isDrained) {
+      if (spawned >= slots || scheduler.isDrained) {
         return;
       }
       spawned++;
@@ -559,147 +381,66 @@ class WorkerPool {
       );
     }
 
-    // A slot another pool gave up, while tests are left to share.
-    void takeFreeSlot() {
-      // A new worker starts and warms up for a second or two, worth it
-      // only for a few seconds of tests.
-      bool worthAnotherWorker() => scheduler.remainingMs ~/ (slots + 1) > 3000;
-      while (!scheduler.isDrained && live() >= slots && worthAnotherWorker() && _freeSlots.take()) {
-        slots++;
-        scheduler.workers = slots;
-        rampUp();
-      }
-    }
-
     // Watch mode and the static state check keep their workers.
     final keepsWorkers = _options.watch || _options.checkStaticState;
 
-    // A warm worker of a pool without a binding that got this pool's one,
-    // with its slot, see [FreeSlots.donate].
-    bool takeWorker(Worker worker) {
-      if (keepsWorkers || worker.binding != binding || !worker.isIdle || scheduler.isDrained) {
-        return false;
-      }
-      slots++;
-      spawned++;
-      scheduler.workers = slots;
-      _workers.add(worker);
-      _shards.add(const {});
-      drives.add(drive(_workers.length - 1));
-      return true;
-    }
-
-    // The slots whose worker went to another pool, which took the slot too.
-    final donatedSlots = <int>{};
-    var endedDrives = 0;
-
-    // The worker of [slot] in this pool without a binding got one while it
-    // ran a test of [file], or declared it. It finishes the file, which
-    // sees the binding from then on as in flutter test, then takes no other
-    // file. Returns whether it left the slot. The file gets a fresh worker
-    // of its own in the next run, or one with the default binding when it
-    // installed one while it declared.
-    Future<bool> leaveForBinding(int slot, Worker worker, String file) async {
-      if (worker.bindingWhileDeclaring) {
-        _history.markDeclaresBinding(file);
-      } else {
-        _history.markOwnWorker(file);
-      }
-      scheduler.keepTogether(file);
-      if (scheduler.claimedBy(slot) == file) {
-        return false;
-      }
-      // Its tests that are left need a worker without a binding. The last
-      // one stays, and so does one that no pool of its binding takes, as
-      // when that pool is done: a fresh worker without a binding takes its
-      // place, and the slot keeps running this pool's tests.
-      final isLast = spawned - endedDrives == 1 && !scheduler.isDrained;
-      if (keepsWorkers || isLast || !_freeSlots.donate(worker)) {
-        await _retire(worker);
-        final replacement = _workers[slot] = await _spawn();
-        await replacement.ready;
-        return false;
-      }
-      scheduler.leave(slot);
-      slots--;
-      left++;
-      scheduler.workers = max(1, slots);
-      donatedSlots.add(slot);
-      return true;
-    }
-
-    _freeSlots
-      ..addListener(takeFreeSlot)
-      ..addTaker(takeWorker);
     // Warm workers kept alive after their drive ends so file isolation can
     // run failure checks in 2ms engines/isolates instead of booting fresh
     // processes.
     final retryWorkers = <Worker>[];
-    // Slots whose worker stayed alive in retryWorkers; released once retired
-    // so another pool cannot oversubscribe --workers.
-    var heldRetrySlots = 0;
     // Last test index run on each slot's main worker, to attach a tearDownAll
     // timeout failure if CLOSE_ENGINE hangs at the end of a drive.
     final lastIndexOnSlot = <int, int>{};
     drive = (int slot) async {
-      var keptSlot = false;
-      try {
-        await driveSlot(slot);
-        if (!donatedSlots.contains(slot) && _workers[slot].isIdle) {
-          if (isolation == Isolation.file) {
-            // Close the file engine so its tearDownAll releases resources before
-            // any retry spawns another engine of the same file.
-            final closed = await _workers[slot].closeEngine();
-            if (!closed) {
-              final lastIdx = lastIndexOnSlot[slot];
-              if (lastIdx != null) {
-                final prev = results[lastIdx];
-                if (prev != null && prev.passed) {
-                  results[lastIdx] = TestResult(
-                    prev.ms,
-                    ['tearDownAll timed out while closing file engine'],
-                    _workers[slot].log,
-                    infraFailure: true,
-                    setUpAllMs: prev.setUpAllMs,
-                    tearsDown: prev.tearsDown,
-                    cpuMs: prev.cpuMs,
-                    processCpuMs: prev.processCpuMs,
-                    worker: prev.worker,
-                    at: prev.at,
-                    seq: prev.seq,
-                  );
-                }
-              }
-              if (keepsWorkers) {
-                final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
-                await replacement.ready;
-              }
-            } else {
-              final hasFailure = results.values.any((r) => !r.passed && !r.skipped);
-              if (!keepsWorkers && !hasFailure) {
-                await _retire(_workers[slot]);
-              } else if (_workers[slot].isIdle) {
-                // Snapshot Run-1 coverage before any retry runs on this worker, so
-                // diagnostic alone-rechecks of failing tests never pollute lcov.
-                await _collectCoverage(_workers[slot]);
-                retryWorkers.add(_workers[slot]);
-                if (!keepsWorkers) {
-                  keptSlot = true;
-                  heldRetrySlots++;
-                }
-              }
-            }
-          } else if (!keepsWorkers) {
-            // Out of work: another pool may start a worker in its slot, this
-            // one would only hold memory.
-            await _retire(_workers[slot]);
+      await driveSlot(slot);
+      if (!_workers[slot].isIdle) {
+        return;
+      }
+      // Only file isolation retries failures in the warm workers.
+      if (isolation != Isolation.file) {
+        if (!keepsWorkers) {
+          // Out of work, it would only hold memory.
+          await _retire(_workers[slot]);
+        }
+        return;
+      }
+      // Close the file engine so its tearDownAll releases resources before
+      // any retry spawns another engine of the same file.
+      final closed = await _workers[slot].closeEngine();
+      if (!closed) {
+        final lastIdx = lastIndexOnSlot[slot];
+        if (lastIdx != null) {
+          final prev = results[lastIdx];
+          if (prev != null && prev.passed) {
+            results[lastIdx] = TestResult(
+              prev.ms,
+              ['tearDownAll timed out while closing file engine'],
+              _workers[slot].log,
+              infraFailure: true,
+              setUpAllMs: prev.setUpAllMs,
+              tearsDown: prev.tearsDown,
+              cpuMs: prev.cpuMs,
+              processCpuMs: prev.processCpuMs,
+              worker: prev.worker,
+              at: prev.at,
+              seq: prev.seq,
+            );
           }
         }
-      } finally {
-        endedDrives++;
-        if (!donatedSlots.contains(slot) && !keptSlot) {
-          _freeSlots.release();
+        if (keepsWorkers) {
+          final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
+          await replacement.ready;
         }
+        return;
+      }
+      final hasFailure = results.values.any((r) => !r.passed && !r.skipped);
+      if (!keepsWorkers && !hasFailure) {
+        await _retire(_workers[slot]);
+      } else if (_workers[slot].isIdle) {
+        // Snapshot Run-1 coverage before any retry runs on this worker, so
+        // diagnostic alone-rechecks of failing tests never pollute lcov.
+        await _collectCoverage(_workers[slot]);
+        retryWorkers.add(_workers[slot]);
       }
     };
     driveSlot = (int slot) async {
@@ -720,33 +461,12 @@ class WorkerPool {
           await scheduler.changed;
           continue;
         }
-        final isOwn = ownWorkerFiles.contains(splitTestName(names[batch.first]).$1);
-        final Worker worker;
-        if (isOwn) {
-          try {
-            worker = await ownWorkerFor(slot, splitTestName(names[batch.first]).$1);
-          } on Object catch (error, stack) {
-            for (final index in batch) {
-              results[index] = TestResult(
-                0,
-                ['its own worker did not start: $error\n$stack'],
-                null,
-                infraFailure: true,
-              );
-              scheduler.finished(index, ms: 0);
-            }
-            await closeOwnWorker(slot);
-            continue;
-          }
-        } else {
-          await closeOwnWorker(slot);
-          worker = _workers[slot];
-        }
+        final worker = _workers[slot];
         if (rampUps > 0) {
           rampUps--;
           rampUp();
         }
-        final pending = worker.runBatch(batch, addresses: batch.map(_address).toList());
+        final pending = worker.runBatch(batch.map(_address).toList());
         var hung = false;
         for (var i = 0; i < batch.length; i++) {
           final index = batch[i];
@@ -756,11 +476,9 @@ class WorkerPool {
           final result = await untilHung(pending[i], declarations[index].timeoutMs, (limit) {
             hung = true;
             return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
-          }, maxLimit: isOwn ? null : sharedLimit(_history.timings[names[index]]));
+          }, maxLimit: sharedLimit(_history.timings[names[index]]));
           results[index] = result;
-          if (!isOwn) {
-            lastIndexOnSlot[slot] = index;
-          }
+          lastIndexOnSlot[slot] = index;
           final before = ranIn[worker.id] ?? const _RanBefore();
           ranAfter[index] = before;
           if (!result.skipped) {
@@ -790,19 +508,6 @@ class WorkerPool {
             break;
           }
         }
-        if (isOwn) {
-          if (hung || worker.hasExited) {
-            await closeOwnWorker(slot);
-          }
-          continue;
-        }
-        final gotBinding = bindingFree && worker.binding != null && !hung && !worker.hasExited;
-        if (gotBinding) {
-          if (await leaveForBinding(slot, worker, splitTestName(names[batch.first]).$1)) {
-            return;
-          }
-          continue;
-        }
         if (hung || worker.hasExited) {
           // Hung or crashed: replace the worker. The test already failed.
           // An idle one exits, so its tearDownAll cleans up.
@@ -824,59 +529,11 @@ class WorkerPool {
     for (var i = 0; i < drives.length; i++) {
       await drives[i];
     }
-    _freeSlots
-      ..removeListener(takeFreeSlot)
-      ..removeTaker(takeWorker);
-    await Future.wait([
-      for (final slot in [...ownWorkers.keys]) closeOwnWorker(slot),
-    ]);
-
-    // A test that installs a binding of its own while it runs fails on the
-    // one the worker has, the same way every time. Like flutter test, its
-    // file runs again in a fresh worker without one, which counts, and in
-    // a worker of its own from now on.
-    bool isBindingClash(TestResult result) {
-      return result.errors.any(
-        (it) => it.contains('Binding is already initialized') || it.contains("'_debugInitializedType == null'"),
-      );
-    }
-
-    final clashing = isolation == Isolation.shared
-        ? {
-            for (final MapEntry(key: index, value: result) in results.entries)
-              if (!result.passed && isBindingClash(result)) splitTestName(names[index]).$1,
-          }.difference(ownWorkerFiles)
-        : const <String>{};
-    await runLimited(_options.workers, [
-      for (final file in clashing)
-        () async {
-          final (worker: fresh, :run) = await _spawnFor(file, names);
-          progress.busy(fresh.id, file, 'rerun in a worker of its own, for its test binding');
-          try {
-            for (final index in [...byFile[file]!]..sort()) {
-              if (!fresh.isIdle) {
-                break;
-              }
-              results[index] = await run(index);
-            }
-          } finally {
-            progress.stopped(fresh.id);
-            await _retire(fresh);
-          }
-          _history.markOwnWorker(file);
-        },
-    ]);
     if (_options.watch) {
       // Reloads and reruns go to every worker.
       await Future.wait(_workers.map((w) => w.ready));
     }
 
-    // Workers share an isolate across files, and idle workers take tests
-    // from the end of long files.
-    //
-    // With --isolate-tests: every test already ran alone in its own fresh
-    // engine or isolate, so failures are final with no replay.
-    //
     // By default (Isolation.file): every file already started clean, so the
     // coordinator runs each failed test at most once more in a fresh engine
     // or isolate:
@@ -888,11 +545,17 @@ class WorkerPool {
     //   as the first test of its file proves a timing flake; passing after
     //   earlier tests stays failed (exit 1) with a diagnostic so deterministic
     //   intra-file state leaks never turn CI green.
+    //
+    // With --isolate-tests: every test already ran alone in its own fresh
+    // engine or isolate, so failures are final with no replay.
+    //
+    // With shared isolates (--check-static-state), a failed test replays in
+    // a fresh worker, see below.
     if (isolation == Isolation.file) {
       final unit = _sdk.isFlutter ? 'engine' : 'isolate';
       final failed = [
         for (final e in results.entries)
-          if (!e.value.passed && !e.value.skipped && !clashing.contains(splitTestName(names[e.key]).$1)) e.key,
+          if (!e.value.passed && !e.value.skipped) e.key,
       ];
       final failedByFile = <String, List<int>>{};
       for (final index in failed) {
@@ -915,16 +578,6 @@ class WorkerPool {
           required bool allowPhase2Pool,
           required bool taintOnFalse,
         }) async {
-          final needsOwn = ownWorkerFiles.contains(file) || clashing.contains(file);
-          if (needsOwn) {
-            final (worker: fresh, run: _) = await _spawnFor(file, names);
-            try {
-              await action(fresh);
-            } finally {
-              await (fresh.isIdle ? fresh.exit() : fresh.kill());
-            }
-            return;
-          }
           final pool = allowPhase2Pool && phase2Workers.isNotEmpty ? phase2Workers : retryWorkers;
           final borrowed = pool.isNotEmpty ? pool.removeLast() : null;
           final worker = borrowed ?? await _spawn();
@@ -959,7 +612,7 @@ class WorkerPool {
         final collectCov = _options.coveragePath != null;
 
         Future<TestResult> runOneOn(Worker worker, int index) {
-          final running = worker.runBatch([index], addresses: [_address(index)]).single;
+          final running = worker.runBatch([_address(index)]).single;
           return untilHung(
             running,
             declarations[index].timeoutMs,
@@ -1183,9 +836,6 @@ class WorkerPool {
       if (toRetire.isNotEmpty) {
         await Future.wait([for (final worker in toRetire) _retire(worker)]);
       }
-      for (var i = 0; i < heldRetrySlots; i++) {
-        _freeSlots.release();
-      }
     } else if (isolation == Isolation.shared) {
       final failed = [
         for (final e in results.entries)
@@ -1259,7 +909,6 @@ class WorkerPool {
                 at: shared.at,
                 seq: shared.seq,
               );
-              _history.markOwnWorker(file);
             }
           }
           progress.stopped(fresh.id);
@@ -1345,11 +994,10 @@ class WorkerPool {
       await worker.kill();
       return;
     }
-    if (_options.isolatePerFile) {
-      // Run any open file engine's tearDownAll before snapshotting coverage so
-      // lines executed in tearDownAll are not missed.
-      await worker.closeEngine();
-    }
+    // Run any open file engine's tearDownAll before snapshotting coverage so
+    // lines executed in tearDownAll are not missed. With shared isolates, the
+    // files that run in an engine have one too.
+    await worker.closeEngine();
     if (worker.isIdle && !worker.hasExited) {
       await _collectCoverage(worker);
       await worker.exit();
@@ -1381,11 +1029,11 @@ class WorkerPool {
     return reports.every((ok) => ok);
   }
 
-  /// Declares the tests again and returns the files left out for their
-  /// binding.
-  Future<List<String>> redeclare() async {
+  /// Declares the tests again and returns their names, or null when a file
+  /// no longer declares and the workers need to start again to report it.
+  Future<List<String>?> redeclare() async {
     final all = await Future.wait(_workers.map((w) => w.redeclare()));
-    final known = {for (final declaration in declarations) splitTestName(declaration.name).$1}.difference(ownWorker);
+    final known = {for (final declaration in declarations) splitTestName(declaration.name).$1};
     final declared = {
       for (final it in all)
         for (final declaration in it.tests) splitTestName(declaration.name).$1,
@@ -1395,9 +1043,12 @@ class WorkerPool {
     if (missing.isNotEmpty) {
       all.add(await _workers.first.declare(missing));
     }
-    declarations = [..._merge(all), ..._ownWorkerTests];
+    if (all.any((it) => it.undeclarable.isNotEmpty)) {
+      return null;
+    }
+    declarations = _merge(all);
     _indexFiles();
-    return {for (final it in all) ...it.otherBinding}.difference(ownWorker).toList();
+    return _names;
   }
 
   /// Line coverage of the libraries of [package] in every worker.
@@ -1440,15 +1091,6 @@ class WorkerPool {
 
   /// Kills the workers that never got ready, they ran nothing.
   Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : w.kill()));
-}
-
-/// A fresh worker that runs the tests of one [file], which needs a worker
-/// of its own, see [History.ownWorker].
-class _OwnWorker {
-  const _OwnWorker(this.file, this.worker);
-
-  final String file;
-  final Worker worker;
 }
 
 /// The tests that ran in a worker before one, see [TestResult.after].

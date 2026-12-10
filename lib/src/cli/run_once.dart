@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
@@ -19,8 +20,8 @@ import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/check_static_state.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/file_reports.dart';
-import 'package:hottest/src/run/pools.dart';
 import 'package:hottest/src/run/shared_set_ups.dart';
+import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
@@ -150,10 +151,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
 
   phase = Stopwatch()..start();
   status.show('starting workers');
-  final pool = Pools(sdk, dill, options, testFiles);
+  final pool = WorkerPool(sdk, dill, options, testFiles);
   final names = await pool.start();
   status.clear();
-  pool.reportBindings();
   broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
 

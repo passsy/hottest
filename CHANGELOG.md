@@ -4,6 +4,8 @@
 
 - `--watch` compiles again once a compile error is fixed. It stopped reacting to saves, and `q` no longer quit.
 - `--watch` ends a compile that fails on a package pub get has not added yet with "Run pub get".
+- A test file that installs another test binding, or whose main only throws after other files declared, shares the warm workers with the other files.
+  It declares alone in a fresh engine or isolate instead of in a worker process of its own, and no longer leaves `own_worker.json`, `other_binding.json` or `declares_binding.json` behind.
 
 ## 0.2.0
 
