@@ -57,6 +57,7 @@ class Worker {
         [
           '--enable-vm-service=0',
           '--disable-service-auth-codes',
+          '--no-dds',
           '--enable-asserts',
           ...?options.dartFlags?.split(' ').where((it) => it.isNotEmpty),
           '--packages=$packageConfigPath',
