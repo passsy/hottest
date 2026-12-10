@@ -1,6 +1,7 @@
 // ignore_for_file: implementation_imports
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -404,11 +405,15 @@ class _FileEngine {
   }
 
   /// Runs the file's tearDownAlls and ends the engine or isolate.
-  Future<void> close() async {
+  Future<void> close({Future<void> Function(String isolateId)? drainIsolate}) async {
     try {
       if (!_exited.isCompleted) {
         _commands.send('EXIT');
-        await Future.any<void>([_next('BYE'), _exited.future]);
+        final bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
+        final isolateId = bye?['isolateId'] as String?;
+        if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
+          await drainIsolate(isolateId);
+        }
       }
     } finally {
       _onExit.close();
@@ -653,6 +658,21 @@ Future<void> _runWorker(
   // isolate of the file, which runs them.
   final relays = engineFile == null;
 
+  final pendingDrains = <String, Completer<void>>{};
+  // flutter_tester ends a spawned engine without pausing it at its exit, so
+  // when profiling, the host reads the engine's CPU samples before it ends.
+  final Future<void> Function(String isolateId)? drainIsolate = _profiling && registerPort != null
+      ? (isolateId) async {
+          final completer = pendingDrains[isolateId] = Completer<void>();
+          stdout.writeln('${protocolPrefix}DRAIN_ISOLATE ${jsonEncode({'id': isolateId})}');
+          await completer.future.timeout(
+            const Duration(seconds: 5),
+            onTimeout: () {
+              pendingDrains.remove(isolateId);
+            },
+          );
+        }
+      : null;
   _FileEngine? engine;
   Future<void> closeEngine() async {
     final current = engine;
@@ -661,7 +681,7 @@ Future<void> _runWorker(
       await _announceTearDown(current.file);
     }
     try {
-      await current?.close();
+      await current?.close(drainIsolate: drainIsolate);
     } finally {
       _resetDirectory();
       if (current != null) {
@@ -695,6 +715,7 @@ Future<void> _runWorker(
       } on Object catch (engineError, stack) {
         _undeclarable[file] = '$error\nand alone in a fresh engine: $engineError\n$stack';
       } finally {
+        // Not drained: stdin, which answers a drain, is read only after READY.
         await declaring?.close();
         _resetDirectory();
       }
@@ -839,9 +860,31 @@ Future<void> _runWorker(
         yield message as String;
       }
     } else {
-      await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
-        yield line;
-      }
+      final controller = StreamController<String>();
+      stdin
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(
+            (line) {
+              if (line.startsWith('DRAINED ')) {
+                final id = line.substring('DRAINED '.length);
+                pendingDrains.remove(id)?.complete();
+                return;
+              }
+              controller.add(line);
+            },
+            onError: controller.addError,
+            onDone: () {
+              for (final completer in pendingDrains.values) {
+                if (!completer.isCompleted) {
+                  completer.complete();
+                }
+              }
+              pendingDrains.clear();
+              controller.close();
+            },
+          );
+      yield* controller.stream;
     }
   }
 
@@ -1015,8 +1058,17 @@ Future<void> _runWorker(
       _announceTornDown();
     }
   }
-  send('BYE', const {});
+  final drainId = engineCommands != null && _profiling && lookupPort != null
+      ? developer.Service.getIsolateId(Isolate.current)
+      : null;
+  send('BYE', {if (drainId != null) 'isolateId': drainId});
   if (engineCommands != null) {
+    if (drainId != null) {
+      // Keep this Flutter engine isolate alive until the host drains its CPU
+      // samples and the parent worker kills it, because flutter_tester destroys
+      // spawned root isolates without emitting PauseExit.
+      await Completer<void>().future;
+    }
     // Only this engine ends, a timer or port a test left open keeps it
     // from ending by itself.
     engineCommands.close();

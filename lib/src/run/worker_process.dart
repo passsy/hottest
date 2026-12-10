@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/cpu_profile.dart';
+import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
@@ -24,7 +25,7 @@ typedef TearDownCrash = ({String file, int exitCode, String log});
 final List<TearDownCrash> tearDownCrashes = [];
 
 class Worker {
-  Worker._(this.id, this._process) {
+  Worker._(this.id, this._process, {bool customProfilePeriod = false}) : _hasCustomProfilePeriod = customProfilePeriod {
     // A worker that exits on its own before its exit code arrives closes the
     // pipe under the next command, like EXIT at the end of a run. Its exit
     // code tells, the write error would crash hottest after all tests passed.
@@ -85,6 +86,7 @@ class Worker {
     Set<String>? files, {
     bool locate = false,
   }) async {
+    final customProfilePeriod = options.dartFlags?.contains(RegExp('profile[-_]period')) ?? false;
     if (!sdk.isFlutter) {
       final process = await Process.start(
         sdk.dart,
@@ -93,6 +95,11 @@ class Worker {
           '--disable-service-auth-codes',
           '--no-dds',
           '--enable-asserts',
+          if (profileDirectory != null) ...[
+            '--profiler',
+            '--pause-isolates-on-exit',
+            if (!customProfilePeriod) '--profile-period=$profilePeriod',
+          ],
           ...?options.dartFlags?.split(' ').where((it) => it.isNotEmpty),
           '--packages=$packageConfigPath',
           dill.path,
@@ -105,8 +112,12 @@ class Worker {
           'HOTTEST_ISOLATION': options.isolation.name,
         },
       );
-      return Worker._(id, process);
+      return Worker._(id, process, customProfilePeriod: customProfilePeriod);
     }
+    final flutterDartFlags = [
+      if (profileDirectory != null && !customProfilePeriod) '--profile_period=$profilePeriod',
+      if (options.dartFlags != null && options.dartFlags!.isNotEmpty) options.dartFlags!,
+    ].join(',');
     final process = await Process.start(
       sdk.tester,
       [
@@ -123,7 +134,7 @@ class Worker {
         '--use-test-fonts',
         '--disable-asset-fonts',
         if (profileDirectory != null) '--enable-dart-profiling',
-        if (options.dartFlags != null) '--dart-flags=${options.dartFlags}',
+        if (flutterDartFlags.isNotEmpty) '--dart-flags=$flutterDartFlags',
         '--packages=$packageConfigPath',
         '--flutter-assets-dir=$testAssetsDirectory',
         dill.path,
@@ -145,11 +156,12 @@ class Worker {
         if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
       },
     );
-    return Worker._(id, process);
+    return Worker._(id, process, customProfilePeriod: customProfilePeriod);
   }
 
   final WorkerId id;
   final Process _process;
+  final bool _hasCustomProfilePeriod;
   final _ready = Completer<Declared>();
   Completer<Declared>? _redeclared;
 
@@ -191,8 +203,10 @@ class Worker {
   final _log = StringBuffer();
   final _vmServiceUri = Completer<Uri>();
   vm.VmService? _service;
-  Future<CpuProfiler>? _profiler;
+  Future<vm.VmService>? _connecting;
+  Future<CpuProfiler?>? _profiler;
   bool _exited = false;
+  bool _disposed = false;
 
   Future<Declared> get ready => _ready.future;
 
@@ -215,6 +229,9 @@ class Worker {
       if (at >= 0 && !_vmServiceUri.isCompleted) {
         final http = Uri.parse(line.substring(at + marker.length).trim());
         _vmServiceUri.complete(http.replace(scheme: 'ws', path: '${http.path}ws'));
+        if (profileDirectory != null) {
+          _profiler = _startProfiler();
+        }
       }
       if (_log.length < 200000) {
         _log.writeln(line);
@@ -260,9 +277,6 @@ class Worker {
         } else if (!_ready.isCompleted) {
           _isReady = true;
           _ready.complete(declared);
-          if (profileDirectory != null) {
-            _profiler = _connect().then((service) async => CpuProfiler.start(service, await _isolateId()));
-          }
         }
       case 'RESULT':
         final map = payload as Map;
@@ -291,6 +305,9 @@ class Worker {
         _tearingDown = (payload as Map)['file'] as String;
       case 'TORN_DOWN':
         _tearingDown = null;
+      case 'DRAIN_ISOLATE':
+        final isolateId = (payload as Map)['id'] as String;
+        unawaited(_drainIsolateForWorker(isolateId));
       case 'ENGINE_CLOSED':
         _engineClosed?.complete();
         _engineClosed = null;
@@ -314,9 +331,41 @@ class Worker {
     return [for (final completer in completers) completer.future];
   }
 
-  Future<vm.VmService> _connect() async {
+  Future<vm.VmService> _connect() => _connecting ??= _connectOnce();
+
+  Future<vm.VmService> _connectOnce() async {
     final uri = await _vmServiceUri.future;
-    return _service ??= await vm_io.vmServiceConnectUri(uri.toString());
+    final service = await vm_io.vmServiceConnectUri(uri.toString());
+    if (_disposed) {
+      await service.dispose();
+      throw StateError('worker $id service already disposed');
+    }
+    return _service = service;
+  }
+
+  Future<CpuProfiler?> _startProfiler() async {
+    try {
+      final service = await _connect();
+      return await CpuProfiler.start(service, setPeriod: !_hasCustomProfilePeriod);
+    } on Object catch (error, stack) {
+      if (!_exited && !_disposed) {
+        warn('CPU profiler failed to attach to worker $id: $error\n$stack');
+      }
+      return null;
+    }
+  }
+
+  Future<void> _drainIsolateForWorker(String isolateId) async {
+    try {
+      final profiler = await _profiler;
+      if (profiler != null && !profiler.isStopped) {
+        await profiler.drainIsolate(isolateId);
+      }
+    } finally {
+      if (!_exited && !_disposed) {
+        _process.stdin.writeln('DRAINED $isolateId');
+      }
+    }
   }
 
   Future<String> _isolateId() async {
@@ -385,18 +434,22 @@ class Worker {
   }
 
   Future<void> _disposeService() async {
+    _disposed = true;
     final service = _service;
     _service = null;
+    _connecting = null;
     await service?.dispose();
   }
 
   Future<void> kill() async {
+    _disposed = true;
     if (!_exited) {
       _killed = true;
       _process.kill(ProcessSignal.sigkill);
     }
     await _process.exitCode;
     await _disposeService();
+    await (await _profiler)?.close();
   }
 
   // A pool exits idle workers early and all of them again at the end, by
@@ -405,13 +458,19 @@ class Worker {
   Future<void> exit() => _exiting ??= _exit();
 
   Future<void> _exit() async {
+    final profiler = await _profiler;
     if (_exited) {
+      if (profiler != null && profiler.total > 0) {
+        await profiler.stop('$profileDirectory/worker_$id.json', drainLive: false);
+      }
+      await profiler?.close();
       await _disposeService();
       return;
     }
-    await (await _profiler)?.stop('$profileDirectory/worker_$id.json');
+    await profiler?.stop('$profileDirectory/worker_$id.json');
     _process.stdin.writeln('EXIT');
     await _bye.future.timeout(const Duration(seconds: 10), onTimeout: kill);
+    await profiler?.close();
     await _disposeService();
     // Wait for the OS process to finish exiting so open file and cwd handles
     // are released before hottest returns (matters on Windows).

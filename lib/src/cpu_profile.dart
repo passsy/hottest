@@ -1,61 +1,245 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/progress.dart';
 import 'package:vm_service/vm_service.dart';
 
-/// Samples the CPU of a worker through its VM service, for `HOTTEST_PROFILE`.
+/// Microseconds between profiler samples, overridable via
+/// `HOTTEST_PROFILE_PERIOD`: a single short test needs more than the VM
+/// default gives.
+String get profilePeriod => Platform.environment['HOTTEST_PROFILE_PERIOD'] ?? '4000';
+
+/// Samples the CPU of a worker across all of its isolates through its VM
+/// service, for `HOTTEST_PROFILE`.
 ///
-/// The samples are read once, when the worker exits. Reading them while
-/// tests run pauses the isolate long enough that real-time timeouts in the
-/// tests fire, which changed what they did. The VM keeps the latest samples
-/// in a ring buffer, so a long run keeps its end.
+/// Startup samples are preserved (samples are never cleared on attach).
+/// Exiting isolates are drained on `PauseExit` (pure Dart isolates and
+/// `Isolate.spawn` children inside Flutter) or via [drainIsolate] before a
+/// spawned Flutter lightweight engine is killed, and any remaining live
+/// isolates (including the main isolate) are drained in [stop].
 class CpuProfiler {
-  CpuProfiler(this._service, this._isolateId);
+  CpuProfiler._(this._service);
 
   final VmService _service;
-  final String _isolateId;
 
   /// The samples of each function, by its name.
   final Map<String, _FunctionCost> _costs = {};
   int total = 0;
 
-  static Future<CpuProfiler> start(VmService service, String isolateId) async {
-    // Microseconds between samples, `HOTTEST_PROFILE_PERIOD`: a single short
-    // test needs more than the default gives.
-    await service.setFlag('profile_period', Platform.environment['HOTTEST_PROFILE_PERIOD'] ?? '4000');
-    await service.clearCpuSamples(isolateId);
-    return CpuProfiler(service, isolateId);
+  StreamSubscription<Event>? _debugSubscription;
+  final Map<String, Future<void>> _draining = {};
+  final Set<Future<void>> _inFlight = {};
+  final Map<String, int> _lastSampleTimestamp = {};
+  bool _stopped = false;
+  bool _closed = false;
+
+  bool get isStopped => _stopped;
+
+  static Future<CpuProfiler> start(VmService service, {String? period, bool setPeriod = true}) async {
+    if (setPeriod) {
+      try {
+        await service.setFlag('profile_period', period ?? profilePeriod);
+      } on RPCError {
+        // Fall back to the CLI flag if setFlag is rejected.
+      }
+    }
+    try {
+      await service.setFlag('pause_isolates_on_exit', 'true');
+    } on RPCError {
+      // Pure Dart also sets --pause-isolates-on-exit on the command line.
+    }
+    try {
+      await service.streamListen(EventStreams.kDebug);
+    } on RPCError catch (e) {
+      if (e.code != RPCErrorKind.kStreamAlreadySubscribed.code) {
+        rethrow;
+      }
+    }
+    final profiler = CpuProfiler._(service);
+    profiler._debugSubscription = service.onDebugEvent.listen(profiler._onDebugEvent);
+    // Catch any isolate that already paused on exit before the Debug stream
+    // listener attached.
+    final vm = await service.getVM();
+    for (final ref in vm.isolates ?? const <IsolateRef>[]) {
+      final id = ref.id;
+      if (id == null) {
+        continue;
+      }
+      try {
+        final isolate = await service.getIsolate(id);
+        if (isolate.pauseEvent?.kind == EventKind.kPauseExit) {
+          unawaited(profiler._handlePauseExit(id));
+        }
+      } on SentinelException {
+        // Isolate already exited.
+      } on RPCError {
+        // Isolate already exited or unavailable.
+      }
+    }
+    return profiler;
   }
 
-  Future<void> _drain() async {
+  void _onDebugEvent(Event event) {
+    if (event.kind != EventKind.kPauseExit) {
+      return;
+    }
+    final id = event.isolate?.id;
+    if (id == null) {
+      return;
+    }
+    unawaited(_handlePauseExit(id));
+  }
+
+  Future<void> _track(Future<void> Function() action) {
+    late final Future<void> task;
+    task = action().whenComplete(() => _inFlight.remove(task));
+    _inFlight.add(task);
+    return task;
+  }
+
+  Future<void> _handlePauseExit(String isolateId) => _track(() async {
     try {
-      final samples = await _service.getCpuSamples(_isolateId, 0, 1 << 62);
-      await _service.clearCpuSamples(_isolateId);
-      final functions = samples.functions ?? const [];
-      final names = [for (final f in functions) _name(f)];
-      for (final sample in samples.samples ?? const <CpuSample>[]) {
-        final stack = sample.stack ?? const [];
-        total++;
-        if (stack.isEmpty) {
-          continue;
-        }
-        for (final name in {for (final i in stack) names[i]}) {
-          _costs.putIfAbsent(name, _FunctionCost.new).inclusive++;
-        }
-        _costs[names[stack.first]]!.self++;
-        for (var k = 0; k + 1 < stack.length; k++) {
-          final callers = _costs[names[stack[k]]]!.callers;
-          callers.update(names[stack[k + 1]], (v) => v + 1, ifAbsent: () => 1);
-        }
+      if (!_stopped) {
+        await _drainIsolateSerialized(isolateId);
+      }
+    } finally {
+      await _resumeSafe(isolateId);
+    }
+  });
+
+  /// Drains CPU samples from [isolateId] before it is terminated.
+  Future<void> drainIsolate(String isolateId) => _track(() async {
+    if (_stopped) {
+      return;
+    }
+    await _drainIsolateSerialized(isolateId);
+  });
+
+  Future<void> _drainIsolateSerialized(String isolateId) {
+    final previous = _draining[isolateId];
+    final next = (previous ?? Future<void>.value()).then((_) => _doDrain(isolateId));
+    _draining[isolateId] = next;
+    return next.whenComplete(() {
+      if (identical(_draining[isolateId], next)) {
+        _draining.remove(isolateId);
+      }
+    });
+  }
+
+  Future<void> _doDrain(String isolateId) async {
+    try {
+      final lastTimestamp = _lastSampleTimestamp[isolateId];
+      final origin = lastTimestamp == null ? 0 : lastTimestamp + 1;
+      final samples = await _service.getCpuSamples(isolateId, origin, 1 << 62);
+      try {
+        await _service.clearCpuSamples(isolateId);
+      } on SentinelException {
+        // Isolate exited between getCpuSamples and clearCpuSamples.
+      } on RPCError {
+        // Isolate exited or service closed.
+      }
+      _record(isolateId, samples, lastTimestamp: lastTimestamp);
+    } on SentinelException {
+      // Isolate already exited.
+    } on RPCError catch (e) {
+      if (!_isIgnorableRpcError(e)) {
+        warn('CPU samples of isolate $isolateId failed: $e');
       }
     } catch (e, stackTrace) {
-      warn('CPU samples of the worker failed: $e\n$stackTrace');
+      if (!_closed) {
+        warn('CPU samples of the worker failed: $e\n$stackTrace');
+      }
     }
   }
 
-  Future<void> stop(String path) async {
-    await _drain();
+  void _record(String isolateId, CpuSamples samples, {int? lastTimestamp}) {
+    final functions = samples.functions ?? const [];
+    final names = [for (final f in functions) _name(f)];
+    var maxTimestamp = lastTimestamp;
+    for (final sample in samples.samples ?? const <CpuSample>[]) {
+      final timestamp = sample.timestamp;
+      if (timestamp != null) {
+        if (lastTimestamp != null && timestamp <= lastTimestamp) {
+          continue;
+        }
+        if (maxTimestamp == null || timestamp > maxTimestamp) {
+          maxTimestamp = timestamp;
+        }
+      }
+      final stack = sample.stack ?? const [];
+      total++;
+      if (stack.isEmpty) {
+        continue;
+      }
+      for (final name in {for (final i in stack) names[i]}) {
+        _costs.putIfAbsent(name, _FunctionCost.new).inclusive++;
+      }
+      _costs[names[stack.first]]!.self++;
+      for (var k = 0; k + 1 < stack.length; k++) {
+        final callers = _costs[names[stack[k]]]!.callers;
+        callers.update(names[stack[k + 1]], (v) => v + 1, ifAbsent: () => 1);
+      }
+    }
+    if (maxTimestamp != null) {
+      _lastSampleTimestamp[isolateId] = maxTimestamp;
+    }
+  }
+
+  Future<void> _resumeSafe(String isolateId) async {
+    try {
+      await _service.resume(isolateId);
+    } on SentinelException {
+      // Isolate already exited.
+    } on RPCError {
+      // Isolate is not paused, already exited, or service closed.
+    } catch (_) {
+      // Connection closed while worker was exiting.
+    }
+  }
+
+  /// Drains any remaining live isolates, writes the profile JSON to [path],
+  /// and stops accumulating new samples while keeping `PauseExit` resume active
+  /// until [close] is called.
+  Future<void> stop(String path, {bool drainLive = true}) async {
+    if (_stopped) {
+      return;
+    }
+    while (_inFlight.isNotEmpty) {
+      await Future.wait(List.of(_inFlight));
+    }
+    if (drainLive && !_closed) {
+      try {
+        final vm = await _service.getVM();
+        for (final ref in vm.isolates ?? const <IsolateRef>[]) {
+          final id = ref.id;
+          if (id == null) {
+            continue;
+          }
+          await _drainIsolateSerialized(id);
+          try {
+            final isolate = await _service.getIsolate(id);
+            if (isolate.pauseEvent?.kind == EventKind.kPauseExit) {
+              await _resumeSafe(id);
+            }
+          } on SentinelException {
+            // Isolate already exited.
+          } on RPCError {
+            // Isolate already exited or unavailable.
+          }
+        }
+      } on RPCError {
+        // Worker exited before stop() queried the VM.
+      } catch (e, stackTrace) {
+        if (!_closed) {
+          warn('CPU samples of the worker failed: $e\n$stackTrace');
+        }
+      }
+    }
+    _stopped = true;
+    while (_inFlight.isNotEmpty) {
+      await Future.wait(List.of(_inFlight));
+    }
     File(path)
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(
@@ -73,6 +257,21 @@ class CpuProfiler {
         }),
       );
   }
+
+  /// Cancels the debug event subscription once the worker has finished exiting.
+  Future<void> close() async {
+    _stopped = true;
+    _closed = true;
+    await _debugSubscription?.cancel();
+    _debugSubscription = null;
+  }
+}
+
+bool _isIgnorableRpcError(RPCError error) {
+  return error.code == RPCErrorKind.kIsolateMustBeRunnable.code ||
+      error.code == RPCErrorKind.kServiceDisappeared.code ||
+      error.code == RPCErrorKind.kConnectionDisposed.code ||
+      error.code == RPCErrorKind.kServerError.code;
 }
 
 /// How many samples a function appeared in, counted by [CpuProfiler].
