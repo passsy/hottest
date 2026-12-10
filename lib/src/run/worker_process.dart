@@ -141,8 +141,7 @@ class Worker {
       onTimeout: () async {
         timedOut = true;
         _engineClosed = null;
-        kill();
-        await _process.exitCode;
+        await kill();
       },
     );
     return !timedOut;
@@ -372,7 +371,19 @@ class Worker {
     return completer.future;
   }
 
-  void kill() => _process.kill(ProcessSignal.sigkill);
+  Future<void> _disposeService() async {
+    final service = _service;
+    _service = null;
+    await service?.dispose();
+  }
+
+  Future<void> kill() async {
+    if (!_exited) {
+      _process.kill(ProcessSignal.sigkill);
+    }
+    await _process.exitCode;
+    await _disposeService();
+  }
 
   // A pool exits idle workers early and all of them again at the end, by
   // then the first EXIT may have closed the worker's stdin.
@@ -381,12 +392,22 @@ class Worker {
 
   Future<void> _exit() async {
     if (_exited) {
+      await _disposeService();
       return;
     }
     await (await _profiler)?.stop('$profileDirectory/worker_$id.json');
     _process.stdin.writeln('EXIT');
     await _bye.future.timeout(const Duration(seconds: 10), onTimeout: kill);
-    await _service?.dispose();
+    await _disposeService();
+    // Wait for the OS process to finish exiting so open file and cwd handles
+    // are released before hottest returns (matters on Windows).
+    await _process.exitCode.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () async {
+        await kill();
+        return -1;
+      },
+    );
   }
 }
 

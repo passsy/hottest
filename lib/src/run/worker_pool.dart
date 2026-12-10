@@ -806,7 +806,7 @@ class WorkerPool {
         if (hung || worker.hasExited) {
           // Hung or crashed: replace the worker. The test already failed.
           // An idle one exits, so its tearDownAll cleans up.
-          await (worker.isIdle ? worker.exit() : Future.sync(worker.kill));
+          await (worker.isIdle ? worker.exit() : worker.kill());
           final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
           await replacement.ready;
         }
@@ -921,7 +921,7 @@ class WorkerPool {
             try {
               await action(fresh);
             } finally {
-              await (fresh.isIdle ? fresh.exit() : Future.sync(fresh.kill));
+              await (fresh.isIdle ? fresh.exit() : fresh.kill());
             }
             return;
           }
@@ -945,7 +945,7 @@ class WorkerPool {
             if (worker.isIdle && !worker.hasExited) {
               (cleanForCoverage && !allowPhase2Pool ? retryWorkers : phase2Workers).add(worker);
             } else {
-              worker.kill();
+              await worker.kill();
               final slotIndex = _workers.indexOf(worker);
               if (keepsWorkers && slotIndex >= 0) {
                 final replacement = _workers[slotIndex] = await _spawn(shard: _shards[slotIndex]);
@@ -1266,7 +1266,7 @@ class WorkerPool {
           if (stillFailing.length < failedInFile.length) {
             await _retire(fresh);
           } else {
-            await (fresh.isIdle ? fresh.exit() : Future.sync(fresh.kill));
+            await (fresh.isIdle ? fresh.exit() : fresh.kill());
           }
           return stillFailing;
         }
@@ -1342,7 +1342,7 @@ class WorkerPool {
       return;
     }
     if (!worker.isIdle) {
-      worker.kill();
+      await worker.kill();
       return;
     }
     if (_options.isolatePerFile) {
@@ -1439,7 +1439,7 @@ class WorkerPool {
   }
 
   /// Kills the workers that never got ready, they ran nothing.
-  Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : Future.sync(w.kill)));
+  Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : w.kill()));
 }
 
 /// A fresh worker that runs the tests of one [file], which needs a worker
