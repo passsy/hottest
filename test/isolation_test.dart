@@ -1,45 +1,22 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
+
+import 'src/e2e.dart';
 
 /// End-to-end tests verifying that default per-file isolation and
 /// `--isolate-tests` never report a failing, stalling, crashed, or skipped
 /// test as passed, never silently drop a test result, and keep coverage
 /// accurate across retries.
 void main() {
-  late Directory temp;
+  late Fixture fixture;
   late String projectRoot;
-  late String cacheRoot;
-  final hottestEntry = File('bin/hottest.dart').absolute.path;
 
-  setUpAll(() {
-    temp = Directory.systemTemp.createTempSync('hottest_isolation_');
-    projectRoot = (Directory('${temp.path}/fixture')..createSync()).resolveSymbolicLinksSync();
-    cacheRoot = (Directory('${temp.path}/cache')..createSync()).resolveSymbolicLinksSync();
-
-    // Reuse hottest's already-resolved package_config.json (offline, no pub get)
-    // with all relative URIs resolved against hottest's checkout, plus `fixture`.
-    final sourceConfigFile = File('.dart_tool/package_config.json').absolute;
-    final sourceConfigDir = sourceConfigFile.parent.uri;
-    final config = jsonDecode(sourceConfigFile.readAsStringSync()) as Map<String, dynamic>;
-    final packages = [
-      for (final raw in (config['packages'] as List).cast<Map<String, dynamic>>())
-        {...raw, 'rootUri': sourceConfigDir.resolve(raw['rootUri'] as String).toString()},
-      {
-        'name': 'fixture',
-        'rootUri': Directory(projectRoot).uri.toString(),
-        'packageUri': 'lib/',
-        'languageVersion': '3.5',
-      },
-    ];
-    final past = DateTime.now().subtract(const Duration(minutes: 5));
-    File('$projectRoot/pubspec.yaml')
-      ..writeAsStringSync('name: fixture\nenvironment:\n  sdk: ^3.5.0\ndev_dependencies:\n  test: any\n')
-      ..setLastModifiedSync(past);
-    File('$projectRoot/.dart_tool/package_config.json')
-      ..createSync(recursive: true)
-      ..writeAsStringSync(jsonEncode({...config, 'packages': packages}));
+  setUpAll(() async {
+    fixture = await Fixture.dart('hottest_isolation_');
+    // In setUpAll, it runs after the last test.
+    addTearDown(fixture.dispose);
+    projectRoot = fixture.root;
 
     File('$projectRoot/lib/state.dart')
       ..createSync(recursive: true)
@@ -252,57 +229,7 @@ void main() {
 ''');
   });
 
-  tearDownAll(() {
-    if (temp.existsSync()) {
-      temp.deleteSync(recursive: true);
-    }
-  });
-
-  /// Runs hottest inside [projectRoot] with a JSON file reporter and parses
-  /// every test outcome by name.
-  Future<_RunOutcome> runHottest(List<String> args) async {
-    final reportFile = File('$projectRoot/report_${DateTime.now().microsecondsSinceEpoch}.json');
-    if (reportFile.existsSync()) {
-      reportFile.deleteSync();
-    }
-    final result = await Process.run(
-      Platform.resolvedExecutable,
-      [hottestEntry, '--file-reporter=json:${reportFile.path}', ...args],
-      workingDirectory: projectRoot,
-      environment: {
-        ...Platform.environment,
-        'XDG_CACHE_HOME': cacheRoot,
-        'LOCALAPPDATA': cacheRoot,
-        'HOTTEST_NO_UPDATE_CHECK': '1',
-      },
-    );
-    final outcomes = <String, ({String result, bool skipped})>{};
-    final namesById = <int, String>{};
-    if (reportFile.existsSync()) {
-      for (final line in reportFile.readAsLinesSync()) {
-        if (line.trim().isEmpty) {
-          continue;
-        }
-        final event = jsonDecode(line) as Map<String, dynamic>;
-        switch (event['type']) {
-          case 'testStart':
-            final test = event['test'] as Map<String, dynamic>;
-            namesById[test['id'] as int] = test['name'] as String;
-          case 'testDone':
-            final id = event['testID'] as int;
-            final name = namesById[id]!;
-            outcomes[name] = (result: event['result'] as String, skipped: event['skipped'] == true);
-        }
-      }
-      reportFile.deleteSync();
-    }
-    return _RunOutcome(
-      exitCode: result.exitCode,
-      stdout: '${result.stdout}',
-      stderr: '${result.stderr}',
-      tests: outcomes,
-    );
-  }
+  Future<RunOutcome> runHottest(List<String> args) => fixture.run(args);
 
   test('intra-file failure that passes alone still fails with exit 1 and diagnostic', () async {
     final run = await runHottest(['--workers=1', 'test/intra_file_fail_test.dart']);
@@ -447,15 +374,4 @@ void main() {
     expect(stateSection, contains('DA:9,0'));
     expect(stateSection, contains('DA:13,1'));
   });
-}
-
-class _RunOutcome {
-  _RunOutcome({required this.exitCode, required this.stdout, required this.stderr, required this.tests});
-
-  final int exitCode;
-  final String stdout;
-  final String stderr;
-  final Map<String, ({String result, bool skipped})> tests;
-
-  String get combined => 'exit=$exitCode\nstdout:\n$stdout\nstderr:\n$stderr';
 }
