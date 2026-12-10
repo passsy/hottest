@@ -143,9 +143,11 @@ Future<String?> checkAnalyzerVersion(String version, {String dart = 'dart'}) asy
         name: (File('${samples.path}/${name.replaceAll(' ', '_')}_test.dart')..writeAsStringSync(source)).path,
     };
     final requests = [
+      {'op': 'sharedTestVariables', 'paths': paths.values.toList()},
       {'op': 'sharedSetUps', 'paths': paths.values.toList()},
       for (final save in _saves.values) {'op': 'changedInitializers', 'before': save.before, 'after': save.after},
     ];
+    final labels = ['sharedTestVariables', 'sharedSetUps', for (final name in _saves.keys) 'changedInitializers $name'];
     final expected = [for (final request in requests) _normalize(helper.handle(request), temp)];
 
     final package = Directory('${temp.path}/package')..createSync();
@@ -187,15 +189,9 @@ dependencies:
         if (jsonDecode(line) case {'id': final int id} && final Map response) id: response,
     };
     final differences = <String>[];
-    for (final (index, request) in requests.indexed) {
+    for (final (index, label) in labels.indexed) {
       final answer = answers[index];
       final actual = answer == null ? 'no answer' : _normalize(answer['result'] ?? {'error': answer['error']}, temp);
-      final label = () {
-        if (request['op'] == 'changedInitializers') {
-          return 'changedInitializers ${_saves.keys.elementAt(index - 1)}';
-        }
-        return '${request['op']}';
-      }();
       if (actual != expected[index]) {
         differences.add('$label\n    expected: ${expected[index]}\n    actual:   $actual');
       }

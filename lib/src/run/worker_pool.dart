@@ -335,8 +335,10 @@ class WorkerPool {
   /// How many tests or files run at the same time.
   int slots = 1;
 
-  /// Starts more workers until there are [count]. With isolated files, a
-  /// worker starts per file instead.
+  /// Lets [count] tests or files run at the same time, see [slots].
+  ///
+  /// Starts no worker, `runAll` starts them as tests come. Exits the workers
+  /// beyond [count] that declared a share of the files.
   Future<void> grow(int count) async {
     slots = count;
     // More workers declared a share of the files than this pool gets.

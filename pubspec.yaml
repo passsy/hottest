@@ -1,5 +1,5 @@
 name: hottest
-description: Runs Flutter tests in warm flutter_tester workers, with incremental compiles, hot reload, failed-first ordering and a shared state check.
+description: Runs Flutter tests in warm flutter_tester workers, with incremental compiles, hot reload, failed-first ordering and an isolate per test file.
 version: 0.2.0
 repository: https://github.com/passsy/hottest
 issue_tracker: https://github.com/passsy/hottest/issues
