@@ -1,19 +1,28 @@
-import 'package:hottest/src/analysis.dart';
 import 'package:test/test.dart';
 
 import '../tool/analysis_helper.dart' as helper;
 
-List<SharedTestVariable> findSharedTestVariables(String source, {required String path}) {
-  return [for (final it in helper.sharedTestVariables(source, path: path)) SharedTestVariable.fromJson(path, it)];
+typedef _Variable = ({String name, String reason, int declarationLine, int line});
+
+List<_Variable> _findSharedTestVariables(String source, {required String path}) {
+  return [
+    for (final it in helper.sharedTestVariables(source, path: path))
+      (
+        name: it['name']! as String,
+        reason: it['reason']! as String,
+        declarationLine: it['declarationLine']! as int,
+        line: it['line']! as int,
+      ),
+  ];
 }
 
 List<String> _find(String source) {
-  return findSharedTestVariables(source, path: 'a_test.dart').map((it) => '${it.name} ${it.reason.name}').toList();
+  return _findSharedTestVariables(source, path: 'a_test.dart').map((it) => '${it.name} ${it.reason}').toList();
 }
 
 void main() {
   test('a variable assigned in setUpAll is shared by the group', () {
-    final findings = findSharedTestVariables('''
+    final findings = _findSharedTestVariables('''
 void main() {
   late App app;
   setUpAll(() {
@@ -25,10 +34,9 @@ void main() {
     expect(findings, hasLength(1));
     final finding = findings.single;
     expect(finding.name, 'app');
-    expect(finding.reason, SharedTestVariableReason.assignedInSetUpAll);
+    expect(finding.reason, 'assignedInSetUpAll');
     expect(finding.declarationLine, 2);
     expect(finding.line, 4);
-    expect(finding.toString(), startsWith('a_test.dart:2 app is assigned in setUpAll (line 4)'));
   });
 
   test('a variable assigned in setUp is fresh for every test', () {
@@ -155,7 +163,7 @@ void main() {
   });
 
   test('groups declare variables for their own tests', () {
-    final findings = findSharedTestVariables('''
+    final findings = _findSharedTestVariables('''
 void main() {
   group('outer', () {
     late Server server;
@@ -168,8 +176,8 @@ void main() {
 }
 ''', path: 'a_test.dart');
     expect(findings.map((it) => (it.name, it.reason, it.declarationLine)), [
-      ('server', SharedTestVariableReason.assignedInSetUpAll, 3),
-      ('calls', SharedTestVariableReason.mutatedWithoutReset, 6),
+      ('server', 'assignedInSetUpAll', 3),
+      ('calls', 'mutatedWithoutReset', 6),
     ]);
   });
 

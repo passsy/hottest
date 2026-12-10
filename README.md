@@ -148,8 +148,7 @@ Keep `hottest --watch` running while you code. Both the compiler and the workers
 
 By default, `hottest` runs every test file in its own lightweight Flutter engine (`Spawn`) or Dart isolate (`Isolate.spawn`) inside warm workers, resetting `Directory.current` between files. Each file starts with fresh Dart statics, singletons (like `GetIt`), and test bindings—just like `flutter test` and `dart test`—while sharing the compiled kernel and warm JIT (~2 ms per file instead of ~1.3 s per process).
 
-- **Per-test isolation:** Pass `--isolate-tests` to run every individual test in a fresh isolate/engine of its own (strict mode, catching tests that accidentally rely on state left behind by earlier tests in the same file).
-- **Find static leaks proactively:** Run `hottest --check-static-state` to report static fields and shared test variables mutated across your suite. To inspect your tests accurately, `hottest` uses whatever `analyzer` (5+) your project already depends on, or fetches one once if your project doesn't have one.
+- **Per-test isolation:** Pass `--isolate-tests` to run every individual test in a fresh isolate/engine of its own (strict mode, catching tests that accidentally rely on state left behind by earlier tests in the same file, including changes deep inside shared objects).
 
 ### Compatibility
 

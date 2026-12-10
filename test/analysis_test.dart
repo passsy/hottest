@@ -50,10 +50,6 @@ void main() {
     expect(initializers.changed, ['a']);
     expect(initializers.parses, isTrue);
     expect((await analysis.changedInitializers(before: null, after: 'final a = ;')).parses, isFalse);
-
-    final (:found, :unread) = await analysis.sharedTestVariables([shared, broken]);
-    expect(found.map((it) => it.name), ['events']);
-    expect(unread.keys, [broken]);
   });
 
   test('compiles the helper once, the next analysis starts from its kernel', () async {
@@ -71,14 +67,14 @@ void main() {
   test('a project without an analyzer gets one of its own', () async {
     final config = write('package_config.json', '{"configVersion": 2, "packages": []}');
     final analysis = analysisWith(config);
-    final file = write('a_test.dart', "void main() { var n = 0; test('a', () => n++); }");
+    final file = write('a_test.dart', "void main() { final calls = <int>[]; test('a', () => calls.add(1)); }");
 
-    final (:found, unread: _) = await analysis.sharedTestVariables([file]);
+    final setUps = await analysis.sharedSetUps([file]);
 
     expect(analysis.problem, isNull);
     expect(analysis.analyzer, startsWith('analyzer '));
     expect(analysis.analyzer, isNot(contains('of the project')));
-    expect(found.map((it) => it.reason), [SharedTestVariableReason.assignedInTest]);
+    expect(setUps[file]!.description, 'calls is created once and changed by the tests');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('without an analyzer every answer keeps the tests correct', () async {
@@ -87,7 +83,6 @@ void main() {
 
     expect(await analysis.sharedSetUps([file]), {file: null});
     expect((await analysis.changedInitializers(before: 'final a = 1;', after: 'final a = 1;')).parses, isNull);
-    expect((await analysis.sharedTestVariables([file])).unread.keys, [file]);
     expect(analysis.problem, isNotNull);
   });
 }

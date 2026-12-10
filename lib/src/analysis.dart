@@ -13,51 +13,6 @@ import 'dart:io';
 
 import 'package:hottest/src/package_kernels.dart';
 
-/// A variable that leaks from one test of a file into the next.
-class SharedTestVariable {
-  const SharedTestVariable({
-    required this.path,
-    required this.name,
-    required this.declarationLine,
-    required this.reason,
-    required this.line,
-  });
-
-  factory SharedTestVariable.fromJson(String path, Map<String, Object?> json) {
-    return SharedTestVariable(
-      path: path,
-      name: json['name']! as String,
-      declarationLine: json['declarationLine']! as int,
-      reason: SharedTestVariableReason.values.byName(json['reason']! as String),
-      line: json['line']! as int,
-    );
-  }
-
-  final String path;
-  final String name;
-  final int declarationLine;
-  final SharedTestVariableReason reason;
-
-  /// Where the variable is assigned or changed.
-  final int line;
-
-  String get description {
-    return switch (reason) {
-      SharedTestVariableReason.assignedInSetUpAll =>
-        '$name is assigned in setUpAll (line $line), every test of the group shares it',
-      SharedTestVariableReason.assignedInTest =>
-        '$name is assigned in a test (line $line) and never reset, the next test sees the value',
-      SharedTestVariableReason.mutatedWithoutReset =>
-        '$name is created once and changed by a test or setUp (line $line), the change stays for the next test',
-    };
-  }
-
-  @override
-  String toString() => '$path:$declarationLine $description';
-}
-
-enum SharedTestVariableReason { assignedInSetUpAll, assignedInTest, mutatedWithoutReset }
-
 /// What the tests of a file share, and where the file declares it.
 class SharedSetUp {
   const SharedSetUp({required this.path, required this.line, required this.description});
@@ -185,26 +140,6 @@ class Analysis {
           _ => null,
         },
     };
-  }
-
-  /// The variables the tests of [paths] share, with the files the analyzer
-  /// can't read and why, all of them when there is no analyzer.
-  Future<({List<SharedTestVariable> found, Map<String, String> unread})> sharedTestVariables(List<String> paths) async {
-    final answer = await _ask({'op': 'sharedTestVariables', 'paths': paths});
-    if (answer is! Map) {
-      return (found: const <SharedTestVariable>[], unread: {for (final path in paths) path: _problem ?? 'no analyzer'});
-    }
-    final found = <SharedTestVariable>[];
-    final unread = <String, String>{};
-    for (final path in paths) {
-      switch (answer[path]) {
-        case {'error': final String error}:
-          unread[path] = error;
-        case final List<Object?> variables:
-          found.addAll(variables.cast<Map<String, Object?>>().map((it) => SharedTestVariable.fromJson(path, it)));
-      }
-    }
-    return (found: found, unread: unread);
   }
 
   /// Names of the top-level and static variables whose initializer differs

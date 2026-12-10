@@ -14,7 +14,6 @@ import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
-import 'package:hottest/src/static_state.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
 /// Worker slots a pool of one binding is done with, for the pools of other
@@ -428,10 +427,6 @@ class Pools {
 
   Future<List<vm.SourceReport>> coverage(String package) async {
     return [for (final reports in await Future.wait(_pools.map((it) => it.coverage(package)))) ...reports];
-  }
-
-  Future<List<StaticChange>> staticStateChanges() async {
-    return [for (final changes in await Future.wait(_pools.map((it) => it.staticStateChanges()))) ...changes];
   }
 
   Future<void> exit() => Future.wait(_pools.map((it) => it.exit()));

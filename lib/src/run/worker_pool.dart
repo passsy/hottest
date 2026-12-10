@@ -18,7 +18,6 @@ import 'package:hottest/src/run/run_limited.dart';
 import 'package:hottest/src/run/shared_set_ups.dart';
 import 'package:hottest/src/run/timeouts.dart';
 import 'package:hottest/src/run/worker_process.dart';
-import 'package:hottest/src/static_state.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
@@ -336,8 +335,10 @@ class WorkerPool {
   /// How many tests or files run at the same time.
   int slots = 1;
 
-  /// Starts more workers until there are [count]. With isolated files, a
-  /// worker starts per file instead.
+  /// Lets [count] tests or files run at the same time, see [slots].
+  ///
+  /// Starts no worker, `runAll` starts them as tests come. Exits the workers
+  /// beyond [count] that declared a share of the files.
   Future<void> grow(int count) async {
     slots = count;
     // More workers declared a share of the files than this pool gets.
@@ -346,16 +347,6 @@ class WorkerPool {
       _workers.removeRange(max(1, count), _workers.length);
       _shards.removeRange(max(1, count), _shards.length);
       await Future.wait(extra.map((it) => it.exit()));
-    }
-    // Without the static state check, runAll ramps the workers up one by one.
-    if (_options.checkStaticState) {
-      final added = await Future.wait([for (var i = _workers.length; i < count; i++) _spawn()]);
-      _workers.addAll(added);
-      _shards.addAll([for (final _ in added) const <String>{}]);
-      await Future.wait(added.map((w) => w.ready));
-      final index = await _staticFields(_workers.first);
-      final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(index)));
-      _baselines.addAll({for (var i = 0; i < _workers.length; i++) _workers[i]: snapshots[i]});
     }
   }
 
@@ -571,8 +562,8 @@ class WorkerPool {
       }
     }
 
-    // Watch mode and the static state check keep their workers.
-    final keepsWorkers = _options.watch || _options.checkStaticState;
+    // Watch mode keeps its workers.
+    final keepsWorkers = _options.watch;
 
     // A warm worker of a pool without a binding that got this pool's one,
     // with its slot, see [FreeSlots.donate].
@@ -1409,33 +1400,6 @@ class WorkerPool {
       (w) => w.isReady && !w.hasExited && !_retired.contains(w) && !_coverageCollected.contains(w),
     );
     return [..._finishedCoverage, ...await Future.wait(ran.map((w) => w.coverage(package)))];
-  }
-
-  final LibraryScope _scope = LibraryScope.project();
-  Future<StaticFieldIndex>? _staticFieldIndex;
-  final Map<Worker, StaticStateSnapshot> _baselines = {};
-
-  /// Built once from any worker, because field ids only depend on the program.
-  Future<StaticFieldIndex> _staticFields(Worker worker) {
-    return _staticFieldIndex ??= worker.indexStaticFields(_scope);
-  }
-
-  /// Static fields that changed in any worker since it became ready.
-  ///
-  /// Workers that replaced a crashed one have no baseline and are skipped.
-  Future<List<StaticChange>> staticStateChanges() async {
-    final byField = <StaticField, StaticChange>{};
-    for (final worker in _workers) {
-      final baseline = _baselines[worker];
-      if (baseline == null) {
-        continue;
-      }
-      final now = await worker.captureStaticState(await _staticFields(worker));
-      for (final change in now.diff(baseline)) {
-        byField.putIfAbsent(change.field, () => change);
-      }
-    }
-    return byField.values.toList()..sort((a, b) => a.field.qualifiedName.compareTo(b.field.qualifiedName));
   }
 
   /// Kills the workers that never got ready, they ran nothing.
