@@ -215,6 +215,9 @@ void recordRun(String name) {
       ['--packages=$_hottestPackages', hottest, '--file-reporter=json:${report.path}', ...args],
       workingDirectory: root,
       environment: environment,
+      // hottest prints UTF-8, like ⚠, which the code page of Windows garbles.
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
     );
     final outcomes = <String, ({String result, bool skipped})>{};
     final namesById = <int, String>{};
