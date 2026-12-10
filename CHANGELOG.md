@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Runs the build hooks before it bundles the assets, not at the same time ([#18](https://github.com/passsy/hottest/issues/18)).
+  `flutter test` runs the hooks again for the bundle, so a hook that writes into its package directory, like `liquid_glass_renderer`'s shader bundle, failed when both wrote the same file.
+  The bundle still builds while the tests compile.
 - `--watch` compiles again once a compile error is fixed. It stopped reacting to saves, and `q` no longer quit.
 - `--watch` ends a compile that fails on a package pub get has not added yet with "Run pub get".
 - **Breaking** `--check-static-state` is gone.

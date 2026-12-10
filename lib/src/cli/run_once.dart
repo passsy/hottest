@@ -42,26 +42,21 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final isCachePersisted = ['kernel', 'packages'].any((it) => Directory('$cacheRoot/$it').existsSync());
   final sdk = Sdk.locate(options.sdk);
   final phases = <String, int>{};
-  // The bundle is only read by the workers, so it builds while the build
-  // hooks run and the tests compile. flutter test runs the hooks for it in
-  // a configuration of its own, a single core each for a C library.
-  final assetsPhase = Stopwatch()..start();
-  final assetsRebuilt = ensureTestAssets(sdk).whenComplete(assetsPhase.stop);
-  // Not awaited before the hooks are built.
-  unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
-
   final hooks = Stopwatch()..start();
   status.show('running build hooks');
-  try {
-    await runBuildHooks(sdk);
-  } catch (_) {
-    // The bundling puts back the project's analysis_options.yaml when done.
-    await assetsRebuilt.then((_) {}, onError: (_) {});
-    rethrow;
-  }
+  await runBuildHooks(sdk);
   if (nativeAssetsFile != null) {
     phases['build hooks'] = hooks.elapsedMilliseconds;
   }
+
+  // The bundle is only read by the workers, so it builds while the tests
+  // compile. Not while the build hooks run: flutter test runs them again for
+  // the bundle, in a configuration of its own, and a hook that writes into
+  // its package directory would race with itself (#18).
+  final assetsPhase = Stopwatch()..start();
+  final assetsRebuilt = ensureTestAssets(sdk).whenComplete(assetsPhase.stop);
+  // Not awaited before the tests compile.
+  unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
