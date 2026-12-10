@@ -36,6 +36,36 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: hottest
+      # Git for Windows 2.56+ removed unzip from Git Bash, which
+      # subosito/flutter-action@v2 still invokes to unpack the SDK archive.
+      - name: Ensure unzip on Windows
+        if: runner.os == 'Windows'
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/bin"
+            cat > "$RUNNER_TEMP/bin/unzip" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          dest="."
+          archive=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest="$2"; shift 2 ;;
+              -*) shift ;;
+              *) archive="$1"; shift ;;
+            esac
+          done
+          dest_w="$(cygpath -w "$dest")"
+          archive_w="$(cygpath -w "$archive")"
+          if command -v 7z >/dev/null 2>&1; then
+            exec 7z x -y -bso0 -bsp0 "-o$dest_w" "$archive_w"
+          else
+            exec /c/Windows/System32/tar.exe -xf "$archive_w" -C "$dest_w"
+          fi
+          EOF
+            chmod +x "$RUNNER_TEMP/bin/unzip"
+            cygpath -w "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -55,12 +85,78 @@ jobs:
           # Compiled, the second run starts from the cached kernel.
           dart ../hottest/bin/hottest.dart
 
+      - name: Run each file of a Flutter app in an engine of its own
+        working-directory: app
+        run: |
+          # Two files that each expect a static at its start value, in one
+          # worker: only a fresh engine per file passes both without a retry.
+          echo 'int count = 0;' > lib/counter.dart
+          for name in a b; do
+            cat > "test/${name}_static_test.dart" <<'EOF'
+          import 'package:app/counter.dart';
+          import 'package:flutter_test/flutter_test.dart';
+
+          void main() {
+            test('starts with the statics of a fresh process', () {
+              expect(count, 0);
+              count++;
+            });
+          }
+          EOF
+          done
+          cat > test/route_test.dart <<'EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter_test/flutter_test.dart';
+
+          void main() {
+            testWidgets('keeps defaultRouteName at / so initialRoute works', (tester) async {
+              await tester.pumpWidget(
+                MaterialApp(
+                  initialRoute: '/b',
+                  routes: {
+                    '/': (_) => const Text('home'),
+                    '/b': (_) => const Text('route-b'),
+                  },
+                ),
+              );
+              expect(find.text('route-b'), findsOneWidget);
+            });
+          }
+          EOF
+          dart ../hottest/bin/hottest.dart --workers=1 | tee hottest.log
+          ! grep -q flaky hottest.log
+
       - name: Run a Dart package's tests
         run: |
           dart create --no-pub --template=package package
           cd package
           dart pub get
           dart ../hottest/bin/hottest.dart
+
+      - name: Run each file of a Dart package in an isolate of its own
+        working-directory: package
+        run: |
+          # Two files that each expect a static at its start value and the
+          # original working directory, in one worker.
+          echo 'int count = 0;' > lib/counter.dart
+          for name in a b; do
+            cat > "test/${name}_static_test.dart" <<'EOF'
+          import 'dart:io';
+          import 'package:package/counter.dart';
+          import 'package:test/test.dart';
+
+          void main() {
+            test('starts with the statics and cwd of a fresh process', () {
+              expect(count, 0);
+              count++;
+              expect(File('pubspec.yaml').existsSync(), isTrue);
+              Directory.current = Directory.systemTemp;
+            });
+          }
+          EOF
+          done
+          dart ../hottest/bin/hottest.dart --workers=1 | tee hottest.log
+          ! grep -q flaky hottest.log
 
   # The oldest Flutter that hottest runs the tests of, see the README. hottest
   # itself runs on the newest Dart.

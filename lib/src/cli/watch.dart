@@ -156,7 +156,7 @@ Future<({String? filter, bool restart})> _watchSession(
   Future<void> runSelected() async {
     final stopwatch = Stopwatch()..start();
     final results = await pool.runAll(names, filter);
-    reportFailures(names, results);
+    reportFailures(names, results, flutter: sdk.isFlutter);
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;

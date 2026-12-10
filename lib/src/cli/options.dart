@@ -27,8 +27,7 @@ const valueOptions = {
 /// The options without a value, `--no-<name>` turns one off.
 const flagOptions = {
   'watch',
-  'isolate-files',
-  'fresh-worker-per-test',
+  'isolate-tests',
   'allow-network',
   'check-static-state',
   'force-compile',
@@ -58,6 +57,14 @@ class UsageException implements Exception {
   final String message;
 }
 
+/// How strictly workers isolate test state:
+/// - [file]: each file runs in a fresh lightweight engine or Dart isolate
+///   inside a warm worker, like `flutter test` / `dart test` (default).
+/// - [test]: each test runs in a fresh lightweight engine or Dart isolate of
+///   its own.
+/// - [shared]: warm workers share one isolate across files.
+enum Isolation { shared, file, test }
+
 class Options {
   Options({
     required this.workers,
@@ -70,7 +77,7 @@ class Options {
     required this.watch,
     required this.excludes,
     required this.paths,
-    required this.freshWorkerPerTest,
+    required this.isolation,
     required this.checkStaticState,
     required this.verbose,
     required this.totalShards,
@@ -78,7 +85,6 @@ class Options {
     required this.seed,
     required this.fileReporters,
     required this.coveragePath,
-    required this.isolateFiles,
     required this.allowNetwork,
     required this.sdk,
     this.fillPackageKernelsAfter,
@@ -121,6 +127,12 @@ class Options {
           _ => throw UsageException('--file-reporter takes json:<path> or junit:<path>, got $reporter'),
         },
     ];
+    final checkStaticState = args.flag('check-static-state');
+    final isolateTests = args.flag('isolate-tests');
+    if (checkStaticState && isolateTests) {
+      throw UsageException('--check-static-state cannot be used with --isolate-tests');
+    }
+    final isolation = isolateTests ? Isolation.test : (checkStaticState ? Isolation.shared : Isolation.file);
     return Options(
       workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
       dartDefines: args.all('dart-define'),
@@ -130,17 +142,15 @@ class Options {
       excludeTags: args.all('exclude-tags'),
       forceCompile: args.flag('force-compile'),
       watch: watch,
-      freshWorkerPerTest: args.flag('fresh-worker-per-test'),
+      isolation: isolation,
       allowNetwork: args.flag('allow-network'),
-      checkStaticState: args.flag('check-static-state'),
+      checkStaticState: checkStaticState,
       verbose: args.flag('verbose'),
       totalShards: totalShards,
       shardIndex: shardIndex,
       seed: seed,
       fileReporters: fileReporters,
       coveragePath: value('coverage-path') ?? (args.flag('coverage') ? 'coverage/lcov.info' : null),
-      // Hot reload needs warm workers that outlive a file.
-      isolateFiles: args.flag('isolate-files') && !watch,
       sdk: () {
         final requested = [
           for (final flag in sdkFlags)
@@ -192,9 +202,11 @@ class Options {
   /// Test files and directories to run, `test` without any.
   final List<String> paths;
 
-  /// Experiment: a new flutter_tester per test, isolated like a fresh
-  /// isolate per test would be.
-  final bool freshWorkerPerTest;
+  /// How strictly workers isolate test state, see [Isolation].
+  final Isolation isolation;
+
+  bool get isolatePerFile => isolation != Isolation.shared;
+  bool get isolatePerTest => isolation == Isolation.test;
 
   final bool checkStaticState;
 
@@ -212,11 +224,6 @@ class Options {
 
   /// Where lcov coverage goes, null without `--coverage`.
   final String? coveragePath;
-
-  /// Each test file in a worker of its own, like `flutter test`, instead of
-  /// warm workers that run the tests of all files. Slower, for projects
-  /// whose tests rely on a fresh isolate per file.
-  final bool isolateFiles;
 
   /// Tests may reach the network, see `_NoNetwork` in the worker.
   final bool allowNetwork;

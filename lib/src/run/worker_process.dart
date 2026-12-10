@@ -26,11 +26,15 @@ class Worker {
     _process.stderr.transform(utf8.decoder).listen(_log.write);
     _process.exitCode.then((code) {
       _exited = true;
+      _engineClosed?.complete();
+      _engineClosed = null;
       if (!_ready.isCompleted) {
         _ready.completeError(StateError('worker $id exited with $code before ready:\n$_log'));
       }
       while (_pending.isNotEmpty) {
-        _pending.removeFirst().complete(TestResult(0, ['worker $id exited with $code'], _log.toString()));
+        _pending.removeFirst().complete(
+          TestResult(0, ['worker $id exited with $code'], _log.toString(), infraFailure: true),
+        );
       }
       if (!_bye.isCompleted) {
         _bye.complete();
@@ -53,6 +57,7 @@ class Worker {
         [
           '--enable-vm-service=0',
           '--disable-service-auth-codes',
+          '--no-dds',
           '--enable-asserts',
           ...?options.dartFlags?.split(' ').where((it) => it.isNotEmpty),
           '--packages=$packageConfigPath',
@@ -63,6 +68,7 @@ class Worker {
           if (files != null) 'HOTTEST_FILES': files.join('\n'),
           if (!locate) 'HOTTEST_LOCATE': 'false',
           if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
+          if (options.isolatePerFile) 'HOTTEST_ISOLATION': options.isolation.name,
         },
       );
       return Worker._(id, process);
@@ -101,6 +107,7 @@ class Worker {
         if (files != null) 'HOTTEST_FILES': files.join('\n'),
         if (!locate) 'HOTTEST_LOCATE': 'false',
         if (defaultBinding) 'HOTTEST_DEFAULT_BINDING': 'true',
+        if (options.isolatePerFile) 'HOTTEST_ISOLATION': options.isolation.name,
         if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
         if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
       },
@@ -116,6 +123,31 @@ class Worker {
   /// Results of the tests sent to the worker, in the order it runs them.
   final Queue<Completer<TestResult>> _pending = Queue();
   final _bye = Completer<void>();
+  Completer<void>? _engineClosed;
+
+  /// Closes the worker's current file engine or isolate so its tearDownAll
+  /// runs and releases any resources before another engine starts.
+  ///
+  /// Returns `true` when closed cleanly, or `false` if closing timed out (in
+  /// which case the worker process is killed and awaited).
+  Future<bool> closeEngine({Duration timeout = const Duration(seconds: 60)}) async {
+    if (_exited) {
+      return false;
+    }
+    final closed = _engineClosed = Completer<void>();
+    _process.stdin.writeln('CLOSE_ENGINE');
+    var timedOut = false;
+    await closed.future.timeout(
+      timeout,
+      onTimeout: () async {
+        timedOut = true;
+        _engineClosed = null;
+        await kill();
+      },
+    );
+    return !timedOut;
+  }
+
   final _log = StringBuffer();
   final _vmServiceUri = Completer<Uri>();
   vm.VmService? _service;
@@ -139,6 +171,10 @@ class Worker {
   /// Whether a file installed [binding] while the worker declared it, before
   /// any of its tests ran.
   bool bindingWhileDeclaring = false;
+
+  /// True when `flutter_tester` lacked `Spawn` and the worker fell back from
+  /// file isolation to shared isolates.
+  bool spawnFallback = false;
 
   bool get hasExited => _exited;
 
@@ -200,6 +236,7 @@ class Worker {
         } else if (!_ready.isCompleted) {
           _isReady = true;
           binding = declared.binding;
+          spawnFallback = map['spawnFallback'] == true;
           _ready.complete(declared);
           if (profileDirectory != null) {
             _profiler = _connect().then((service) async => CpuProfiler.start(service, await _isolateId()));
@@ -220,6 +257,9 @@ class Worker {
             (map['errors'] as List).cast<String>(),
             map['output'] as String?,
             skipped: map['skipped'] == true,
+            ranAlone: map['ranAlone'] == true,
+            ranInOrder: map['ranInOrder'] == true,
+            infraFailure: map['infraFailure'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
             tearsDown: map['tearsDown'] == true,
             cpuMs: map['cpuMs'] as int?,
@@ -229,6 +269,9 @@ class Worker {
             seq: resultSeq++,
           ),
         );
+      case 'ENGINE_CLOSED':
+        _engineClosed?.complete();
+        _engineClosed = null;
       case 'BYE':
         if (!_bye.isCompleted) {
           _bye.complete();
@@ -329,7 +372,19 @@ class Worker {
     return completer.future;
   }
 
-  void kill() => _process.kill(ProcessSignal.sigkill);
+  Future<void> _disposeService() async {
+    final service = _service;
+    _service = null;
+    await service?.dispose();
+  }
+
+  Future<void> kill() async {
+    if (!_exited) {
+      _process.kill(ProcessSignal.sigkill);
+    }
+    await _process.exitCode;
+    await _disposeService();
+  }
 
   // A pool exits idle workers early and all of them again at the end, by
   // then the first EXIT may have closed the worker's stdin.
@@ -338,12 +393,22 @@ class Worker {
 
   Future<void> _exit() async {
     if (_exited) {
+      await _disposeService();
       return;
     }
     await (await _profiler)?.stop('$profileDirectory/worker_$id.json');
     _process.stdin.writeln('EXIT');
     await _bye.future.timeout(const Duration(seconds: 10), onTimeout: kill);
-    await _service?.dispose();
+    await _disposeService();
+    // Wait for the OS process to finish exiting so open file and cwd handles
+    // are released before hottest returns (matters on Windows).
+    await _process.exitCode.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () async {
+        await kill();
+        return -1;
+      },
+    );
   }
 }
 

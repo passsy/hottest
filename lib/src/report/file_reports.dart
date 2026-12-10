@@ -9,8 +9,9 @@ void writeFileReports(
   Options options,
   List<Declaration> declarations,
   Map<int, TestResult> results,
-  Map<String, String> broken,
-) {
+  Map<String, String> broken, {
+  required bool flutter,
+}) {
   if (options.fileReporters.isEmpty) {
     return;
   }
@@ -30,7 +31,7 @@ void writeFileReports(
           column: declaration.column,
           errors: result.errors,
           output: result.output,
-          flakyStatement: result.outcome == TestOutcome.flaky ? flakyStatement(names, result) : null,
+          flakyStatement: result.outcome == TestOutcome.flaky ? flakyStatement(names, result, flutter: flutter) : null,
         );
       }(),
     for (final MapEntry(key: file, value: output) in broken.entries)

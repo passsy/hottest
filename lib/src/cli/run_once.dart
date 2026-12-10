@@ -32,6 +32,7 @@ Future<int> runOnce(Options options) async {
     // An error that ends the run gets a line of its own, and the line's
     // timer no longer keeps the process alive.
     status.clear();
+    await projectAnalysis?.close();
   }
 }
 
@@ -211,9 +212,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     status.clear();
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
-  reportFailures(names, results);
+  reportFailures(names, results, flutter: sdk.isFlutter);
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
-  writeFileReports(options, await pool.locatedDeclarations, results, broken);
+  writeFileReports(options, await pool.locatedDeclarations, results, broken, flutter: sdk.isFlutter);
   final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
   final skipped = results.values.where((r) => r.skipped).length;
@@ -247,11 +248,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       stdout.writeln('  $reason');
     }
   }
-  if (flaky > 0 && !options.isolateFiles) {
-    stdout.writeln(
-      '\n--isolate-files runs every file in a worker of its own, like flutter test. '
-      '--check-static-state looks for static state that tests change.',
-    );
+  if (flaky > 0 && options.isolation == Isolation.shared) {
+    stdout.writeln('\n--check-static-state looks for static state that tests change.');
   }
   // A flaky test passed in a fresh worker, the warning above says why.
   return failed == 0 ? 0 : 1;

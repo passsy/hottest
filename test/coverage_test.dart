@@ -29,4 +29,13 @@ void main() {
     final coverage = LineCoverage()..add(_report('package:flutter/a.dart', hits: [1]), (uri) => null);
     expect(coverage.toLcov(), isEmpty);
   });
+
+  test('coverageDiff keeps only lines newly hit after a snapshot', () {
+    final before = _report('package:app/a.dart', hits: [1], misses: [2, 3]);
+    final after = _report('package:app/a.dart', hits: [1, 2], misses: [3]);
+    final coverage = LineCoverage()
+      ..add(before, (uri) => 'lib/a.dart')
+      ..add(coverageDiff(before, after), (uri) => 'lib/a.dart');
+    expect(coverage.toLcov(), 'SF:lib/a.dart\nDA:1,1\nDA:2,1\nDA:3,0\nLF:3\nLH:2\nend_of_record\n');
+  });
 }

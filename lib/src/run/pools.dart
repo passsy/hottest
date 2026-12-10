@@ -94,7 +94,7 @@ class Pools {
   /// worker processes start over a run, as a pool that runs out of tests
   /// hands its slot to another one.
   int get workersUsed {
-    final started = _pools.fold(0, (sum, it) => sum + (_options.isolateFiles ? it.slots : it.workerCount));
+    final started = _pools.fold(0, (sum, it) => sum + it.workerCount);
     return min(_options.workers, started);
   }
 
@@ -189,7 +189,7 @@ class Pools {
   /// Only when the workers know the type of their binding, which only
   /// asserts record, see [_bindingFreeFiles]. Isolated files run without a
   /// binding anyway.
-  bool get _runsWithoutBinding => _sdk.isFlutter && !_options.isolateFiles;
+  bool get _runsWithoutBinding => _sdk.isFlutter;
 
   WorkerPool _bindingFreePool() {
     return WorkerPool(

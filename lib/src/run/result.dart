@@ -37,6 +37,10 @@ class TestResult {
     this.setUpAllMs = 0,
     this.tearsDown = false,
     this.reliesOnEarlierTests = false,
+    this.ranAlone = false,
+    this.passedAlone = false,
+    this.ranInOrder = false,
+    this.infraFailure = false,
     this.cpuMs,
     this.processCpuMs,
     this.worker,
@@ -81,7 +85,28 @@ class TestResult {
   /// them, which `dart test` and `flutter test` always run first.
   final bool reliesOnEarlierTests;
 
+  /// Under file/test isolation: this test ran as the first test of its
+  /// engine or isolate, so no earlier test in the same engine could have
+  /// affected it.
+  final bool ranAlone;
+
+  /// Under file isolation: it failed after earlier tests of its file in
+  /// order and passed when rerun alone in a fresh engine or isolate.
+  final bool passedAlone;
+
+  /// Under file isolation: its engine or isolate ran its file's tests from
+  /// the first one in order, as flutter test / dart test does.
+  final bool ranInOrder;
+
+  /// Failed because the worker/engine hung, exited, or failed to start (rather
+  /// than a test assertion). Never classified as relying on earlier tests.
+  final bool infraFailure;
+
   bool get passed => errors.isEmpty;
+
+  /// A failure the run has not yet told from a flaky test, which a fresh
+  /// worker replays (used under shared isolation).
+  bool get needsReplay => !passed && !isolationDependent;
 
   TestOutcome get outcome {
     if (skipped) {

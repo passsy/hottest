@@ -28,7 +28,20 @@ void reportOrdered(String file, String test, String? reliesOn, {required bool is
 
 /// What happened to a flaky test, only what the run saw: the test it ran
 /// after, and that it passed alone.
-String flakyStatement(List<String> names, TestResult result) {
+String flakyStatement(List<String> names, TestResult result, {bool flutter = true}) {
+  final unit = flutter ? 'engine' : 'isolate';
+  if (result.infraFailure) {
+    return 'It failed because its worker or $unit hung or exited, and passed on a rerun in a fresh $unit.\n'
+        'It may be flaky.';
+  }
+  if (result.ranAlone) {
+    return 'It failed as the first test of its file, and passed on a rerun in a fresh $unit.\n'
+        'It may be flaky.';
+  }
+  if (result.ranInOrder) {
+    return 'It failed in file order, and passed on an in-order rerun in a fresh $unit.\n'
+        'It may be flaky.';
+  }
   final after = result.after;
   if (after == null) {
     return 'It failed as the first test of a shared worker, and passed alone in a fresh worker.\n'
@@ -45,13 +58,19 @@ String flakyStatement(List<String> names, TestResult result) {
 
 /// Prints the output and errors of failed and flaky tests, flaky ones as
 /// they failed in the shared worker.
-void reportFailures(List<String> names, Map<int, TestResult> results) {
+void reportFailures(List<String> names, Map<int, TestResult> results, {bool flutter = true}) {
+  final unit = flutter ? 'engine' : 'isolate';
   for (final MapEntry(key: index, value: result) in results.entries) {
     final header = switch (result.outcome) {
-      TestOutcome.failed => '✗ ${testLabel(names[index])}',
+      TestOutcome.failed =>
+        result.passedAlone
+            ? '✗ ${testLabel(names[index])}\n'
+                  '  It failed after earlier tests of its file, and passed alone in a fresh $unit.\n'
+                  '  It may depend on state an earlier test of its file left behind, or be flaky itself.'
+            : '✗ ${testLabel(names[index])}',
       TestOutcome.flaky =>
         '⚠ flaky: ${testLabel(names[index])}\n'
-            '${flakyStatement(names, result).split('\n').map((line) => '  $line').join('\n')}',
+            '${flakyStatement(names, result, flutter: flutter).split('\n').map((line) => '  $line').join('\n')}',
       TestOutcome.passed || TestOutcome.skipped => null,
     };
     if (header == null) {

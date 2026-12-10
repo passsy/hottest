@@ -36,8 +36,7 @@ Run
   --watch                       Keep running: hot reload saved files and rerun.
   -j, --workers=<n>             Workers to start, by default 3 per 4 cores.
                                 Also --concurrency, like flutter test.
-  --isolate-files               A fresh worker per file, like flutter test.
-  --fresh-worker-per-test       A fresh worker per test.
+  --isolate-tests               Run every test in a fresh isolate of its own.
   --allow-network               Let tests reach the network, which they can't
                                 by default. Widget tests keep Flutter's mock.
   --check-static-state          Report static state that tests leave behind.

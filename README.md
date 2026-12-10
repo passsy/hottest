@@ -117,7 +117,7 @@ By default, `flutter test` uses half your logical CPUs while `hottest` uses 3 wo
 - **hottest commits:** `48268b6` (same parallelism), `7390b4e` (defaults), `1811d4b` (`lotti` on M1 Max), `3964555` (`mhabit` on CI, after fixing a native-library rebuild on Linux).
 - **Apps & Flutter versions:** `lotti@f2218ea` on 3.47.9 (with `--exclude-tags=eval-live`, matching its CI), `plezy@b3d4e66` on 3.47.1, `zulip@c0bbf76` on its pinned commit `a29b620`, `mhabit@d54493c` on 3.47.9, `wger@6fc0158` on 3.50.1, installed via [puro2](https://puro2.phntm.xyz).
 - **Method:** [benchmark/run.dart](benchmark/run.dart), following [benchmark/README.md](benchmark/README.md). Runners alternate with nothing else running, and `hottest` starts from an empty cache directory.
-- **Not included:** apps whose tests already flake under `flutter test` itself, and apps whose suites require `--isolate-files`.
+- **Not included:** apps whose tests already flake under `flutter test` itself.
 
 </details>
 
@@ -144,15 +144,12 @@ Keep `hottest --watch` running while you code. Both the compiler and the workers
 
 ---
 
-## Honest about shared state
+## Isolation and shared state
 
-Reusing warm workers across files comes with one real trade-off: a test can see globals or singletons left behind by an earlier file. `flutter test` hides that because every file gets a fresh process.
+By default, `hottest` runs every test file in its own lightweight Flutter engine (`Spawn`) or Dart isolate (`Isolate.spawn`) inside warm workers, resetting `Directory.current` between files. Each file starts with fresh Dart statics, singletons (like `GetIt`), and test bindings—just like `flutter test` and `dart test`—while sharing the compiled kernel and warm JIT (~2 ms per file instead of ~1.3 s per process).
 
-`hottest` handles it without making you rewrite your suite first:
-
-- **Automatic isolated replay:** Whenever a test fails, `hottest` replays it in a fresh worker. If it passes there, your run still passes, `hottest` marks it flaky and names the test that ran right before it, and that file gets its own dedicated worker from then on. *(A cold first run hasn't learned those files yet, which is another reason cold runs gain less.)*
-- **Find leaks proactively:** Run `hottest --check-static-state` to report static fields and shared test variables mutated across your suite. To inspect your tests accurately, `hottest` uses whatever `analyzer` (5+) your project already depends on, or fetches one once if your project doesn't have one.
-- **Strict isolation anytime:** Pass `--isolate-files` to give every file a fresh worker like `flutter test` while still keeping `hottest`'s kernel caches. Suites built around app-wide singletons (like `GetIt` registered in a test's `main()`) will want this until those tests clean up after themselves.
+- **Per-test isolation:** Pass `--isolate-tests` to run every individual test in a fresh isolate/engine of its own (strict mode, catching tests that accidentally rely on state left behind by earlier tests in the same file).
+- **Find static leaks proactively:** Run `hottest --check-static-state` to report static fields and shared test variables mutated across your suite. To inspect your tests accurately, `hottest` uses whatever `analyzer` (5+) your project already depends on, or fetches one once if your project doesn't have one.
 
 ### Compatibility
 
