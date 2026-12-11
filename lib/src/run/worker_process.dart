@@ -182,8 +182,12 @@ class Worker {
   /// runs and releases any resources before another engine starts.
   ///
   /// Returns `true` when closed cleanly, or `false` if closing timed out (in
-  /// which case the worker process is killed and awaited).
-  Future<bool> closeEngine({Duration timeout = const Duration(seconds: 60)}) async {
+  /// which case [beforeKill] runs, then the worker process is killed and
+  /// awaited).
+  Future<bool> closeEngine({
+    Duration timeout = const Duration(seconds: 60),
+    Future<void> Function()? beforeKill,
+  }) async {
     if (_exited) {
       return false;
     }
@@ -195,6 +199,7 @@ class Worker {
       onTimeout: () async {
         timedOut = true;
         _engineClosed = null;
+        await beforeKill?.call();
         await kill();
       },
     );
@@ -226,6 +231,14 @@ class Worker {
   bool get isIdle => _pending.isEmpty && !_exited;
 
   bool get hasExited => _exited;
+
+  /// The last coverage snapshot, for when the worker crashes before its
+  /// coverage is collected. Kept with the worker, which can move to another
+  /// pool, see `WorkerPool._snapshotCoverage`.
+  vm.SourceReport? coverageSnapshot;
+
+  /// The coverage snapshot underway.
+  Future<void>? snapshotting;
 
   String get log => _log.toString();
 
@@ -481,13 +494,17 @@ class Worker {
     return true;
   }
 
-  Future<vm.SourceReport> coverage(String package) async {
+  /// Line coverage of the libraries of [package] so far.
+  ///
+  /// Without [forceCompile] it is cheaper but has no misses for functions
+  /// that never ran, see [WorkerPool] for the snapshots that use it.
+  Future<vm.SourceReport> coverage(String package, {bool forceCompile = true}) async {
     final service = await _connect();
     return await service.getSourceReport(
       await _isolateId(),
       [vm.SourceReportKind.kCoverage],
       reportLines: true,
-      forceCompile: true,
+      forceCompile: forceCompile,
       libraryFilters: ['package:$package/'],
     );
   }

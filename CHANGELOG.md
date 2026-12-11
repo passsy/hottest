@@ -17,6 +17,8 @@
 - A Flutter test that fails only without the tests before it, or only after them, says which of Flutter's settings differed at its start, like `view.devicePixelRatio: 3.0 alone, 1.0 after the tests before it`.
   It covers the sizes, paddings and pixel ratios of the views, a surface size, locale, text scale, brightness and the other platform values, the platform override and the time dilation.
   The advice for such a test no longer suggests `setUp`: each test creates what it needs and cleans it up with `addTearDown`.
+- `--coverage` keeps the lines of tests that ran in a worker before it hung or crashed.
+  They were missing from `lcov.info`, as the coverage of a worker was read only at its end.
 
 ## 0.2.0
 

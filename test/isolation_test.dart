@@ -287,6 +287,41 @@ void main() {
   test('runs after the other file crashed in tearDownAll', () => expect(true, isTrue));
 }
 ''');
+    // 13. A file that passes, then one that crashes the worker process.
+    File('$projectRoot/lib/before_crash.dart').writeAsStringSync('''
+int ranBeforeCrash() {
+  return 4;
+}
+''');
+    writeTest('crash_cov_a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/before_crash.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('passes before the crash', () {
+    File('.crash_cov_a_pid').writeAsStringSync('\$pid');
+    expect(ranBeforeCrash(), 4);
+  });
+}
+''');
+    writeTest('crash_cov_b_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  test('crashes its worker', () async {
+    // The worker it crashed first, not the one of the retry.
+    final marker = File('.crash_cov_b_pid');
+    if (!marker.existsSync()) {
+      marker.writeAsStringSync('\$pid');
+    }
+    // Time for the coverage snapshot after the file before.
+    await Future<void>.delayed(const Duration(seconds: 2));
+    exit(3);
+  });
+}
+''');
   });
 
   Future<RunOutcome> runHottest(List<String> args) => fixture.run(args);
@@ -488,5 +523,32 @@ void main() {
     expect(run.stdout, isNot(contains('flaky')));
     expect(run.stdout, isNot(contains('after_teardown_crash_test.dart')));
     expect(run.stdout, contains('tearDownAll of test/teardown_crash_test.dart crashed'));
+  });
+
+  test('coverage keeps the lines of tests that passed in a worker before it crashed', () async {
+    final covFile = File('$projectRoot/coverage/lcov.info');
+    final pidOfA = File('$projectRoot/.crash_cov_a_pid');
+    final pidOfB = File('$projectRoot/.crash_cov_b_pid');
+    for (final file in [covFile, pidOfA, pidOfB]) {
+      if (file.existsSync()) {
+        file.deleteSync();
+      }
+    }
+    final run = await runHottest([
+      '--coverage',
+      '--workers=1',
+      'test/crash_cov_a_test.dart',
+      'test/crash_cov_b_test.dart',
+    ]);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.tests['passes before the crash'], (result: 'success', skipped: false));
+    expect(run.tests['crashes its worker'], (result: 'failure', skipped: false));
+    // Otherwise the crash proves nothing, a fresh worker would run it.
+    expect(pidOfA.readAsStringSync(), pidOfB.readAsStringSync(), reason: 'passed in the worker that crashed');
+
+    final lcov = covFile.readAsStringSync();
+    final section = lcov.split('end_of_record').firstWhere((s) => s.contains('SF:lib/before_crash.dart'));
+    // ranBeforeCrash ran only in the worker that crashed.
+    expect(section, contains('DA:1,1'));
   });
 }
