@@ -662,6 +662,10 @@ class WorkerPool {
                       const [],
                       shared.output,
                       reliesOnEarlierTests: true,
+                      differingSettings: differingSettings(
+                        alone: shared.flutterSettings,
+                        inOrder: retry.flutterSettings,
+                      ),
                       setUpAllMs: shared.setUpAllMs,
                       tearsDown: shared.tearsDown,
                       cpuMs: shared.cpuMs,
@@ -699,7 +703,8 @@ class WorkerPool {
                 if (reliant.isNotEmpty) {
                   final name = splitTestName(names[reliant.first]).$2;
                   _history.markOrdered(file, test: name, reliesOn: null);
-                  reports.add(() => reportOrdered(file, name, null, isNew: true));
+                  final settings = results[reliant.first]!.differingSettings;
+                  reports.add(() => reportOrdered(file, name, null, isNew: true, settings: settings));
                 }
                 return anyPassed;
               }),
@@ -796,6 +801,7 @@ class WorkerPool {
                     // intra-file leak (which flutter test fails too), so keep
                     // it failed with a diagnostic and do not add its coverage.
                     passedAlone: true,
+                    differingSettings: differingSettings(alone: retry.flutterSettings, inOrder: shared.flutterSettings),
                     ranInOrder: shared.ranInOrder,
                     setUpAllMs: shared.setUpAllMs,
                     tearsDown: shared.tearsDown,

@@ -14,6 +14,9 @@
   `--isolate-tests` finds state that leaks between the tests of a file, also changes deep inside objects that the static field check missed.
 - A test file that installs another test binding, or whose main only throws after other files declared, shares the warm workers with the other files.
   It declares alone in a fresh engine or isolate instead of in a worker process of its own, and no longer leaves `own_worker.json`, `other_binding.json` or `declares_binding.json` behind.
+- A Flutter test that fails only without the tests before it, or only after them, says which of Flutter's settings differed at its start, like `view.devicePixelRatio: 3.0 alone, 1.0 after the tests before it`.
+  It covers the sizes, paddings and pixel ratios of the views, a surface size, locale, text scale, brightness and the other platform values, the platform override and the time dilation.
+  The advice for such a test no longer suggests `setUp`: each test creates what it needs and cleans it up with `addTearDown`.
 
 ## 0.2.0
 
