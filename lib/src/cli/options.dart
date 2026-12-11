@@ -61,8 +61,7 @@ class UsageException implements Exception {
 ///   inside a warm worker, like `flutter test` / `dart test` (default).
 /// - [test]: each test runs in a fresh lightweight engine or Dart isolate of
 ///   its own.
-/// - [shared]: warm workers share one isolate across files.
-enum Isolation { shared, file, test }
+enum Isolation { file, test }
 
 class Options {
   Options({
@@ -197,7 +196,6 @@ class Options {
   /// How strictly workers isolate test state, see [Isolation].
   final Isolation isolation;
 
-  bool get isolatePerFile => isolation != Isolation.shared;
   bool get isolatePerTest => isolation == Isolation.test;
 
   final bool verbose;

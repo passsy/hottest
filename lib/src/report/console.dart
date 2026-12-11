@@ -38,26 +38,13 @@ String flakyStatement(List<String> names, TestResult result, {bool flutter = tru
     return 'It failed as the first test of its file, and passed on a rerun in a fresh $unit.\n'
         'It may be flaky.';
   }
-  if (result.ranInOrder) {
-    return 'It failed in file order, and passed on an in-order rerun in a fresh $unit.\n'
-        'It may be flaky.';
-  }
-  final after = result.after;
-  if (after == null) {
-    return 'It failed as the first test of a shared worker, and passed alone in a fresh worker.\n'
-        'It may be flaky.';
-  }
-  final more = switch (result.ranAfter - 1) {
-    <= 0 => '',
-    1 => ' and 1 other test',
-    final n => ' and $n other tests',
-  };
-  return 'It failed in a shared worker after ${testLabel(names[after])}$more, and passed alone in a fresh worker.\n'
-      'It may depend on state an earlier test left behind, or be flaky itself.';
+  // Only a test that ran in file order gets the in-order rerun.
+  return 'It failed in file order, and passed on an in-order rerun in a fresh $unit.\n'
+      'It may be flaky.';
 }
 
 /// Prints the output and errors of failed and flaky tests, flaky ones as
-/// they failed in the shared worker.
+/// they failed first.
 void reportFailures(List<String> names, Map<int, TestResult> results, {bool flutter = true}) {
   final unit = flutter ? 'engine' : 'isolate';
   for (final MapEntry(key: index, value: result) in results.entries) {

@@ -23,9 +23,6 @@ class History {
     if (_setUpFile.existsSync()) {
       setUpMs = (jsonDecode(_setUpFile.readAsStringSync()) as Map).cast<String, int>();
     }
-    ownWorkerHashes = _unchanged(_ownWorkerFile);
-    otherBindingHashes = _unchanged(_otherBindingFile);
-    declaresBindingHashes = _unchanged(_declaresBindingFile);
     if (_orderedFile.existsSync()) {
       final all = (jsonDecode(_orderedFile.readAsStringSync()) as Map).cast<String, Map<String, dynamic>>();
       // A changed file may no longer rely on its order, it runs in parallel
@@ -35,19 +32,6 @@ class History {
           if (entry['hash'] == hashOfTestFile(file)) file: OrderedFile.fromJson(entry),
       };
     }
-  }
-
-  /// The test files in [json], a map of file to the hash of its content,
-  /// that did not change since.
-  static Map<String, String?> _unchanged(File json) {
-    if (!json.existsSync()) {
-      return {};
-    }
-    final all = (jsonDecode(json.readAsStringSync()) as Map).cast<String, String?>();
-    return {
-      for (final MapEntry(key: file, value: hash) in all.entries)
-        if (hash == hashOfTestFile(file)) file: hash,
-    };
   }
 
   Map<String, int> timings = {};
@@ -72,39 +56,6 @@ class History {
   Map<String, OrderedFile> ordered = {};
   static File get _orderedFile => File('$outDir/ordered.json');
 
-  /// Files that only pass in a fresh worker of their own, like `flutter
-  /// test` runs every file: they install a test binding while they run, or
-  /// rely on what a fresh isolate has, like no binding at all. By file, with
-  /// the hash of its content, so a changed file shares workers again.
-  Map<String, String?> ownWorkerHashes = {};
-  Set<String> get ownWorker => ownWorkerHashes.keys.toSet();
-
-  void markOwnWorker(String file) => ownWorkerHashes[file] = hashOfTestFile(file);
-  static File get _ownWorkerFile => File('$outDir/own_worker.json');
-
-  /// Files that wanted another test binding than the default one, by file,
-  /// with the hash of its content.
-  Map<String, String?> otherBindingHashes = {};
-  Set<String> get otherBinding => otherBindingHashes.keys.toSet();
-
-  void markOtherBinding(Iterable<String> files) {
-    otherBindingHashes = {for (final file in files) file: hashOfTestFile(file)};
-  }
-
-  static File get _otherBindingFile => File('$outDir/other_binding.json');
-
-  /// Files without a `testWidgets` that install a test binding while they
-  /// declare their tests, like with `TestWidgetsFlutterBinding
-  /// .ensureInitialized()` in their main, by file, with the hash of its
-  /// content. Their tests always see a binding, so they run in the workers
-  /// with the default one, not in those without, see
-  /// `WorkerPool.bindingFree`.
-  Map<String, String?> declaresBindingHashes = {};
-  Set<String> get declaresBinding => declaresBindingHashes.keys.toSet();
-
-  void markDeclaresBinding(String file) => declaresBindingHashes[file] = hashOfTestFile(file);
-  static File get _declaresBindingFile => File('$outDir/declares_binding.json');
-
   void markOrdered(String file, {required String test, required String? reliesOn}) {
     ordered[file] = OrderedFile(hash: hashOfTestFile(file), test: test, reliesOn: reliesOn);
   }
@@ -117,9 +68,6 @@ class History {
     );
     _setUpFile.writeAsStringSync(jsonEncode(setUpMs));
     _tearingDownFile.writeAsStringSync(jsonEncode(tearingDown.toList()..sort()));
-    _ownWorkerFile.writeAsStringSync(jsonEncode(ownWorkerHashes));
-    _otherBindingFile.writeAsStringSync(jsonEncode(otherBindingHashes));
-    _declaresBindingFile.writeAsStringSync(jsonEncode(declaresBindingHashes));
   }
 }
 

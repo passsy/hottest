@@ -103,8 +103,8 @@ On a machine without the cache, the first reference run takes longer while it fi
 
 ## Known limits
 
-- hottest runs the files of a worker in one isolate, `flutter test` gives every file its own.
-  A file that needs its own binding, or that fails after other files and passes alone, runs in a fresh worker, and hottest remembers that for the next run.
+- hottest runs every file in a fresh engine of its own inside a warm worker, `flutter test` in a process of its own.
 - `cold` is slower with hottest: it compiles one entrypoint with every test file and caches the package kernels, which pays off from the second run on.
-- hottest declares some files more often than `flutter test`: once to learn their binding, and again in their own fresh worker.
+- hottest declares every file more often than `flutter test`: once in the worker to learn its tests, and again in the engine that runs them.
+  A file that installs another binding than the default one declares a third time, alone in a fresh engine.
   With the Gold cache that costs a request on the loopback, against Gold itself it would cost time.

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
-import 'package:hottest/src/flutter_reset.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/test_config.dart';
@@ -38,10 +37,9 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
     ..writeln("import 'package:test_api/scaffolding.dart' show Skip, Tags, Timeout;");
   if (flutter) {
     buffer
-      ..writeln("import 'dart:io' show Directory, Platform;")
+      ..writeln("import 'dart:io' show Directory;")
       ..writeln("import 'dart:ui' as ui;")
-      ..writeln("import 'package:flutter_test/flutter_test.dart';")
-      ..write(flutterResetImports);
+      ..writeln("import 'package:flutter_test/flutter_test.dart';");
   }
   for (final MapEntry(key: config, value: alias) in configAliases.entries) {
     buffer.writeln("import '../../$config' as $alias;");
@@ -53,9 +51,7 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   // comparator relative to the file, then the config, which may replace
   // the comparator, around the file's tests.
   if (flutter) {
-    buffer
-      ..writeln('final _projectDirectory = Directory.current.uri;')
-      ..write(flutterResetSource);
+    buffer.writeln('final _projectDirectory = Directory.current.uri;');
   }
   buffer.writeln('Future<void> _main() async {');
   for (var i = 0; i < testFiles.length; i++) {
@@ -67,12 +63,6 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
     // applies to this file, as in its own isolate.
     buffer.writeln("  await declareFile('$name', () async {");
     if (flutter) {
-      // First in the file, so they run before its own setUpAll and setUp,
-      // and after its own tearDown.
-      buffer
-        ..writeln('    setUpAll(_resetFlutterState);')
-        ..writeln("    setUp(() => _enterFile('$name'));")
-        ..writeln("    tearDown(() => _leaveFile('$name'));");
       // Relative, so the entry is the same in every checkout.
       buffer.writeln("    goldenFileComparator = LocalFileComparator(_projectDirectory.resolve('${Uri.file(file)}'));");
     }
@@ -105,18 +95,16 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
     ..writeln('  startNetwork();');
   if (flutter) {
     // Files that are fine with the default binding declare on it, a file
-    // that wants another one fails to install it, see declareFile.
+    // that wants another one fails to install it and declares in an engine
+    // of its own, see declareFile.
     buffer
-      ..writeln('  bindingType = () => flutter_foundation.BindingBase.debugBindingType()?.toString();')
       // For the lightweight engine of each file/test.
       ..writeln('  registerPort = (name, port) {')
       ..writeln('    ui.IsolateNameServer.removePortNameMapping(name);')
       ..writeln('    ui.IsolateNameServer.registerPortWithName(port, name);')
       ..writeln('  };')
       ..writeln('  lookupPort = ui.IsolateNameServer.lookupPortByName;')
-      ..writeln("  if (Platform.environment['HOTTEST_DEFAULT_BINDING'] == 'true') {")
-      ..writeln('    TestWidgetsFlutterBinding.ensureInitialized();')
-      ..writeln('  }');
+      ..writeln('  TestWidgetsFlutterBinding.ensureInitialized();');
   }
   buffer
     ..writeln('  return runWorker(_main, (main) => main());')
@@ -129,7 +117,6 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
       ..writeln("@pragma('vm:entry-point')")
       ..writeln('Future<void> hottestEngineMain() {')
       ..writeln('  startNetwork();')
-      ..writeln('  bindingType = () => flutter_foundation.BindingBase.debugBindingType()?.toString();')
       ..writeln('  lookupPort = ui.IsolateNameServer.lookupPortByName;')
       ..writeln('  return runFileEngine(_main, (main) => main());')
       ..writeln('}');

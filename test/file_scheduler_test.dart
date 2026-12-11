@@ -217,31 +217,6 @@ void main() {
     expect(scheduler.nextBatch(1), [1, 2]);
   });
 
-  test('tells the file a worker claimed while it has tests left', () {
-    final scheduler = FileScheduler({
-      'a_test.dart': [0, 1],
-    }, expectedMs: (_) => 100);
-    expect(scheduler.claimedBy(1), isNull);
-    expect(scheduler.next(1), 0);
-    expect(scheduler.claimedBy(1), 'a_test.dart');
-    expect(scheduler.next(1), 1);
-    expect(scheduler.claimedBy(1), isNull);
-  });
-
-  test('a worker that leaves hands the rest of its file to the next one', () {
-    final scheduler = FileScheduler({
-      'a_test.dart': [0, 1, 2],
-      'b_test.dart': [3],
-    }, expectedMs: (_) => 100);
-    expect(scheduler.next(1), 0);
-    scheduler.leave(1);
-    expect(scheduler.claimedBy(1), isNull);
-    expect(scheduler.next(2), 1);
-    expect(scheduler.next(2), 2);
-    expect(scheduler.next(2), 3);
-    expect(scheduler.isDrained, isTrue);
-  });
-
   test('reports changes', () async {
     final scheduler = FileScheduler({
       'a_test.dart': [0],

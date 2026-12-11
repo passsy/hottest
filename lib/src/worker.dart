@@ -37,8 +37,7 @@ const String protocolPrefix = '\u0001HOTTEST ';
 /// - stdin: `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
 ///   or `EXIT`
 /// - stdout: `READY <json>` with name and declaration of each test and the
-///   files that need another binding, `RESULT <json>`, with the test
-///   binding when a test or the declaration before it installed one
+///   files whose main threw, `RESULT <json>`
 ///
 /// Output a test prints is captured and only reported when the test fails.
 /// The network of the worker, first thing in the entry's main, before a
@@ -108,15 +107,19 @@ List<String>? _currentErrors;
 /// file a worker declares when it gets its first test of it.
 Set<String>? _declaring = Platform.environment['HOTTEST_FILES']?.split('\n').where((it) => it.isNotEmpty).toSet();
 
-/// Files whose tests need another test binding than the one an earlier file
-/// installed. Their tests run in other workers.
-final Set<String> _otherBinding = {};
+/// The files whose main threw while this isolate declared them, with the
+/// error, like one that installs another test binding than the one an
+/// earlier file installed. The worker's own isolate declares each of them
+/// again alone in a fresh engine or isolate, where nothing another file
+/// left behind can break it, see `declareInEngines`.
+final Map<String, String> _notDeclared = {};
 
-/// The files whose main threw while this worker declared them, with the
-/// error. Like those of [_otherBinding], they are left out here: the host
-/// declares them alone in a fresh worker, where state another file left
-/// behind can't break them, and reports them as failed when they throw
-/// there too.
+/// The files of [_notDeclared] that declared alone in a fresh engine or
+/// isolate, with the tests it declared. Their tests always run in one.
+final Map<String, List<Object?>> _engineTests = {};
+
+/// The files whose main threw alone in a fresh engine or isolate too, with
+/// the error. Like `flutter test`, the host reports each as a failed test.
 final Map<String, String> _undeclarable = {};
 
 /// No test reaches the network, also one without the Flutter binding,
@@ -147,10 +150,6 @@ class _NoNetwork extends HttpOverrides {
   }
 }
 
-/// The type of the test binding installed so far, set by the entry of a
-/// Flutter project, which reports it so files of one binding share workers.
-String? Function()? bindingType;
-
 /// dart:ui's IsolateNameServer, which this file can't import, set by the
 /// entry of a Flutter project. A spawned engine finds the port of its worker
 /// through it.
@@ -160,12 +159,10 @@ SendPort? Function(String name)? lookupPort;
 /// Isolation mode from `HOTTEST_ISOLATION`: `file` (default, a lightweight
 /// Flutter engine or Dart isolate per file inside the warm worker), `test`
 /// (`--isolate-tests`, one per test, running the file's main and setUpAll
-/// before each test), or `shared` (used internally when `flutter_tester`
-/// lacks `Spawn`). The spawned isolate joins the
+/// before each test). The spawned isolate joins the
 /// worker's isolate group, so it shares the compiled code and a hot reload,
 /// and starts with the statics and the binding of a fresh process.
-final String _isolation = Platform.environment['HOTTEST_ISOLATION'] ?? 'shared';
-final bool _isolatePerFile = _isolation == 'file' || _isolation == 'test';
+final String _isolation = Platform.environment['HOTTEST_ISOLATION'] ?? 'file';
 final bool _isolatePerTest = _isolation == 'test';
 
 /// Working directory the worker started in, restored between test files and
@@ -210,12 +207,13 @@ Future<void> runFileEngine(
       Isolate.current.kill();
       return;
     }
-    final file = iterator.current! as String;
+    final [file as String, locate as bool] = iterator.current! as List<Object?>;
     await _runInZone(
       () => _runWorker(
         testMain,
         testExecutable,
         engineFile: file,
+        engineLocate: locate,
         engineReplies: replies,
         engineCommands: commands,
         engineCommandIterator: iterator,
@@ -230,6 +228,7 @@ Future<void> runFileEngine(
 
 typedef _DartEngineStart = ({
   String file,
+  bool locate,
   SendPort replies,
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable,
@@ -245,6 +244,7 @@ void _startDartEngine(_DartEngineStart start) {
         start.testMain,
         start.testExecutable,
         engineFile: start.file,
+        engineLocate: start.locate,
         engineReplies: start.replies,
         engineCommands: commands,
       ),
@@ -283,18 +283,18 @@ final Pointer<Void> Function(int size) _malloc = DynamicLibrary.process()
 final void Function(Pointer<Void> pointer) _free = DynamicLibrary.process()
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('free');
 
-/// The engine or isolate of one file in a worker with [_isolatePerFile], seen
-/// from the worker.
+/// The engine or isolate of one file, seen from the worker.
 class _FileEngine {
   _FileEngine._(this.file, this._replies, this._iterator, this._commands, this._isolate, this._onExit, this._exited);
 
   /// Spawns the engine or isolate for [file] and waits until it declared the
-  /// file.
+  /// file, with where each test is declared when [locate].
   static Future<_FileEngine> spawn(
     String file,
     Future<void> Function() testMain,
-    Future<void> Function(Future<void> Function() testMain) testExecutable,
-  ) async {
+    Future<void> Function(Future<void> Function() testMain) testExecutable, {
+    bool locate = false,
+  }) async {
     final replies = ReceivePort();
     Isolate? isolate;
     final onExit = ReceivePort();
@@ -320,7 +320,7 @@ class _FileEngine {
     } else {
       isolate = await Isolate.spawn<_DartEngineStart>(
         _startDartEngine,
-        (file: file, replies: replies.sendPort, testMain: testMain, testExecutable: testExecutable),
+        (file: file, locate: locate, replies: replies.sendPort, testMain: testMain, testExecutable: testExecutable),
         onExit: onExit.sendPort,
         errorsAreFatal: false,
       );
@@ -348,10 +348,10 @@ class _FileEngine {
       }
       if (isFlutter) {
         // Tell the spawned Flutter engine which file to declare and run.
-        commands.send(file);
+        commands.send([file, locate]);
       }
       final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited);
-      await engine._next('READY');
+      engine.declared = await engine._next('READY');
       return engine;
     } catch (_) {
       onExit.close();
@@ -362,6 +362,10 @@ class _FileEngine {
   }
 
   final String file;
+
+  /// The READY of the engine: the tests it declared, or why it could not.
+  Map<String, Object?> declared = const {};
+
   final ReceivePort _replies;
   final StreamIterator<Object?> _iterator;
   final SendPort _commands;
@@ -435,11 +439,6 @@ final bool _allowNetwork = Platform.environment['HOTTEST_ALLOW_NETWORK'] == 'tru
 /// Real HTTP clients, as without an override.
 class _Network extends HttpOverrides {}
 
-/// The files that declared a test through `testWidgets`, which installs the
-/// test binding. The others may run without any binding, as in `flutter
-/// test`, see `HOTTEST_DEFAULT_BINDING`.
-final Set<String> _widgetFiles = {};
-
 /// Whether this worker declares the test file at [path].
 bool ownsFile(String path) => _declaring?.contains(path) ?? true;
 
@@ -511,12 +510,9 @@ final Metadata _projectConfig = () {
 /// be async and declare tests after an await, and a flutter_test_config's
 /// setUp only applies to the file it wraps.
 ///
-/// A worker has one test binding, the first file that installs one decides.
-/// A file that installs another one is left out and reported to the runner.
-/// The worker that finds out installs the default binding first, see
-/// `HOTTEST_DEFAULT_BINDING`, as a file that asks for the default one gets any
-/// installed binding without complaint, so only a file that wants another one
-/// can tell.
+/// The worker's own isolate of a Flutter project has the default test
+/// binding. A file that installs another one fails to and is left out, see
+/// [_notDeclared].
 ///
 /// [testOn], [timeout], [skip] and [tags] come from the file's library
 /// annotations, the project's dart_test.yaml applies below them.
@@ -551,10 +547,7 @@ Future<void> declareFile(
       _allowNetwork ? _Network() : _NoNetwork(),
     );
   } on Object catch (error, stack) {
-    if (!'$error'.contains('Binding is already initialized')) {
-      _undeclarable[path] = '$error\n$stack';
-    }
-    _otherBinding.add(path);
+    _notDeclared[path] = '$error\n$stack';
     return;
   } finally {
     _resetDirectory();
@@ -588,18 +581,6 @@ class _RecordingDeclarer implements Declarer {
     };
   }
 
-  /// Records [_file] in [_widgetFiles] when `testWidgets` declares this
-  /// test. In a worker with the default binding a file can't tell by the
-  /// binding whether it installs one, its declaring stack can.
-  void _recordWidgetTest() {
-    if (bindingType == null || _widgetFiles.contains(_file)) {
-      return;
-    }
-    if (StackTrace.current.toString().contains('package:flutter_test/src/widget_tester.dart')) {
-      _widgetFiles.add(_file);
-    }
-  }
-
   @override
   dynamic noSuchMethod(Invocation invocation) {
     final arguments = [...invocation.positionalArguments];
@@ -607,7 +588,6 @@ class _RecordingDeclarer implements Declarer {
     switch (invocation.memberName) {
       case #test:
         member = _declarer.test;
-        _recordWidgetTest();
       case #group:
         member = _declarer.group;
         // The group declares into a declarer of its own.
@@ -637,6 +617,7 @@ Future<void> _runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable, {
   String? engineFile,
+  bool engineLocate = false,
   SendPort? engineReplies,
   ReceivePort? engineCommands,
   StreamIterator<Object?>? engineCommandIterator,
@@ -647,28 +628,20 @@ Future<void> _runWorker(
   final SendPort? worker = engineReplies;
   if (engineFile != null) {
     _declaring = {engineFile};
-    _locate = false;
+    _locate = engineLocate;
   } else {
     _initialDirectory = Directory.current.path;
-  }
-  // The worker's own isolate passes each file's tests on to its engine or
-  // isolate.
-  var relaying = engineFile == null && _isolatePerFile;
-  var spawnFallback = false;
-  if (relaying && registerPort != null) {
-    // An older or future flutter_tester without Spawn cannot spawn engines.
-    if (!DynamicLibrary.process().providesSymbol('Spawn')) {
-      if (_isolatePerTest) {
-        stderr.writeln(
-          "--isolate-tests: this Flutter's flutter_tester can't spawn engines, "
-          'a Flutter with flutter test --experimental-faster-testing can',
-        );
-        exit(1);
-      }
-      relaying = false;
-      spawnFallback = true;
+    // Every supported Flutter has it, since 3.19.
+    if (registerPort != null && !DynamicLibrary.process().providesSymbol('Spawn')) {
+      stderr.writeln("This Flutter's flutter_tester can't spawn engines, which hottest runs each test file in.");
+      exit(1);
     }
   }
+
+  // The worker's own isolate passes each file's tests on to an engine or
+  // isolate of the file, which runs them.
+  final relays = engineFile == null;
+
   _FileEngine? engine;
   Future<void> closeEngine() async {
     final current = engine;
@@ -677,6 +650,37 @@ Future<void> _runWorker(
       await current?.close();
     } finally {
       _resetDirectory();
+    }
+  }
+
+  // Declares each file this isolate could not declare alone in a fresh
+  // engine or isolate, one at a time, as each worker has one engine at a
+  // time. A file that can't declare there either is undeclarable.
+  Future<void> declareInEngines() async {
+    if (engineFile != null) {
+      // The engine is the fresh one.
+      _undeclarable.addAll(_notDeclared);
+      return;
+    }
+    for (final MapEntry(key: file, value: error) in _notDeclared.entries) {
+      if (_engineTests.containsKey(file) || _undeclarable.containsKey(file)) {
+        continue;
+      }
+      _FileEngine? declaring;
+      try {
+        declaring = await _FileEngine.spawn(file, testMain, testExecutable, locate: _locate);
+        final threw = (declaring.declared['undeclarable'] as Map?)?[file] as String?;
+        if (threw != null) {
+          _undeclarable[file] = threw;
+        } else {
+          _engineTests[file] = declaring.declared['tests']! as List<Object?>;
+        }
+      } on Object catch (engineError, stack) {
+        _undeclarable[file] = '$error\nand alone in a fresh engine: $engineError\n$stack';
+      } finally {
+        await declaring?.close();
+        _resetDirectory();
+      }
     }
   }
 
@@ -704,9 +708,6 @@ Future<void> _runWorker(
         }
         // groups[1] is the group of the file, see declareFile.
         final file = _fileOf(groups);
-        if (_otherBinding.contains(file)) {
-          continue;
-        }
         if (!entry.metadata.testOn.evaluate(_platform)) {
           continue;
         }
@@ -729,16 +730,17 @@ Future<void> _runWorker(
   // Called again after a hot reload, so the tests run the reloaded code.
   Future<Suite> declare() async {
     if (_declaring != null) {
-      // The files declared so far, and those that wanted another binding,
-      // which may want this one now.
-      _declaring = {..._filePaths, ..._otherBinding, ...?_declaring};
+      // The files declared so far, also those this isolate could not.
+      _declaring = {..._filePaths, ..._notDeclared.keys, ...?_declaring};
     }
-    _otherBinding.clear();
+    _notDeclared.clear();
+    _engineTests.clear();
     _undeclarable.clear();
     _fileGroups.clear();
     _filePaths.clear();
     rootOf.clear();
     await testExecutable(testMain);
+    await declareInEngines();
     return build();
   }
 
@@ -754,6 +756,7 @@ Future<void> _runWorker(
       // A worker that declares all files keeps doing so.
       _declaring = before == null ? null : {...before, ...files};
     }
+    await declareInEngines();
     return build();
   }
 
@@ -786,10 +789,6 @@ Future<void> _runWorker(
     return runZoned(() => runLiveTest(test, groups, output), zoneValues: {#test.runner.test_channel: hybridChannel});
   }
 
-  // What the coordinator knows about this worker's binding. A RESULT tells
-  // when it changed, as a test of a worker without one can install one.
-  var reportedBinding = bindingType?.call();
-
   void send(String type, Object payload) {
     if (worker != null) {
       worker.send([type, payload]);
@@ -798,17 +797,20 @@ Future<void> _runWorker(
     stdout.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
   }
 
-  send('READY', {
-    'tests': [
-      for (final t in tests)
-        if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},
-    ],
-    'otherBinding': _otherBinding.toList(),
-    'undeclarable': _undeclarable,
-    'binding': reportedBinding,
-    if (bindingType != null) 'widgetFree': _widgetFree(),
-    if (spawnFallback) 'spawnFallback': true,
-  });
+  // The tests of this isolate, then those of the files declared in an
+  // engine.
+  void sendReady() {
+    send('READY', {
+      'tests': [
+        for (final t in tests)
+          if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},
+        for (final tests in _engineTests.values) ...tests,
+      ],
+      'undeclarable': _undeclarable,
+    });
+  }
+
+  sendReady();
 
   Stream<String> commandStream() async* {
     if (engineCommandIterator != null) {
@@ -826,9 +828,6 @@ Future<void> _runWorker(
     }
   }
 
-  // File of the last test that ran in this worker, to reset Directory.current
-  // when switching between files in shared-worker mode.
-  String? lastTestFile;
   await for (final line in commandStream()) {
     if (line == 'EXIT') {
       break;
@@ -840,26 +839,20 @@ Future<void> _runWorker(
     if (line == 'REDECLARE') {
       // Any worker can be the first after a replacement.
       _locate = true;
-      lastTestFile = null;
       _resetDirectory();
       suite = await declare();
       setUpAllDone.clear();
-      send('READY', {
-        'tests': [for (final t in tests) _describe(t.test, t.name)],
-        'otherBinding': _otherBinding.toList(),
-        'undeclarable': _undeclarable,
-      });
+      sendReady();
       continue;
     }
     if (line.startsWith('DECLARE ')) {
       // Files no other worker declared, after a hot reload.
-      final files = line.substring('DECLARE '.length).split('\t').toSet().difference({..._filePaths, ..._otherBinding});
-      suite = await declareAlso(files);
-      send('READY', {
-        'tests': [for (final t in tests) _describe(t.test, t.name)],
-        'otherBinding': _otherBinding.toList(),
-        'undeclarable': _undeclarable,
+      final files = line.substring('DECLARE '.length).split('\t').toSet().difference({
+        ..._filePaths,
+        ..._notDeclared.keys,
       });
+      suite = await declareAlso(files);
+      sendReady();
       continue;
     }
     if (line == 'CLOSE_ENGINE') {
@@ -870,38 +863,23 @@ Future<void> _runWorker(
     if (!line.startsWith('RUN ')) {
       continue;
     }
-    if (relaying) {
-      final body = line.substring(4);
-      final tab = body.indexOf('\t');
-      final header = tab < 0 ? body : body.substring(0, tab);
-      final expectedName = tab < 0 ? null : jsonDecode(body.substring(tab + 1)) as String;
-      final parts = header.split(' ');
-      final index = int.parse(parts[0]);
-      final String file;
-      final int position;
-      if (parts.length > 2) {
-        position = int.parse(parts[1]);
-        file = parts.sublist(2).join(' ');
-      } else {
-        file = _fileOf(tests[index].groups) ?? '';
-        position = testsOfFile[file]!.indexOf(index);
-      }
+    // `RUN <index> <position> <file>[\t<jsonName>]`: the test at that
+    // position of the file, which its engine or isolate declares.
+    final body = line.substring(4);
+    final tab = body.indexOf('\t');
+    final header = tab < 0 ? body : body.substring(0, tab);
+    final expectedName = tab < 0 ? null : jsonDecode(body.substring(tab + 1)) as String;
+    final parts = header.split(' ');
+    final index = int.parse(parts[0]);
+    final position = int.parse(parts[1]);
+    final file = parts.sublist(2).join(' ');
+    if (relays) {
       try {
         if (engine?.file != file) {
           await closeEngine();
           engine = await _FileEngine.spawn(file, testMain, testExecutable);
         }
-        // The engine's binding is its own, the worker's stays as it reported.
-        final result =
-            {
-                ...await engine!.run(
-                  index,
-                  position,
-                  expectedName: expectedName ?? (parts.length <= 2 ? tests[index].name : null),
-                ),
-              }
-              ..remove('binding')
-              ..remove('bindingWhileDeclaring');
+        final result = await engine!.run(index, position, expectedName: expectedName);
         final failed = (result['errors']! as List).isNotEmpty && result['skipped'] != true;
         if (failed) {
           result['ranAlone'] = engine!.positions.length == 1;
@@ -927,87 +905,45 @@ Future<void> _runWorker(
       }
       continue;
     }
-    var bindingWhileDeclaring = false;
-
-    // The binding when the file or this test installed one since the last
-    // report, so a worker that started without one stops taking files that
-    // need none.
-    Map<String, Object?> bindingChange() {
-      final binding = bindingType?.call();
-      if (binding == reportedBinding) {
-        return const {};
-      }
-      reportedBinding = binding;
-      return {'binding': binding, if (bindingWhileDeclaring) 'bindingWhileDeclaring': true};
+    final ofFile = testsOfFile[file];
+    if (ofFile == null) {
+      final reason = switch (_undeclarable[file]) {
+        final String error => 'its main threw: $error',
+        null => 'it declared no tests',
+      };
+      send('RESULT', {
+        'index': index,
+        'ms': 0,
+        'errors': ['$file could not be declared in worker $pid: $reason'],
+      });
+      continue;
     }
-
-    // `RUN <index>`, or `RUN <index> <position> <file>[\t<jsonName>]`: the
-    // test at that position of the file, which the worker declares first if
-    // it has not.
-    final body = line.substring(4);
-    final tab = body.indexOf('\t');
-    final header = tab < 0 ? body : body.substring(0, tab);
-    final expectedName = tab < 0 ? null : jsonDecode(body.substring(tab + 1)) as String;
-    final parts = header.split(' ');
-    final index = int.parse(parts[0]);
-    var local = index;
-    if (parts.length > 2) {
-      final position = int.parse(parts[1]);
-      final file = parts.sublist(2).join(' ');
-      final isNewFile = !_filePaths.contains(file) && !_otherBinding.contains(file);
-      if (isNewFile) {
-        _resetDirectory();
-        suite = await declareAlso({file});
-        bindingWhileDeclaring = bindingType?.call() != reportedBinding;
-      }
-      final ofFile = testsOfFile[file];
-      if (ofFile == null) {
-        final reason = switch (_undeclarable[file]) {
-          final String error => 'its main threw: $error',
-          null when _otherBinding.contains(file) => 'it needs another test binding',
-          null => 'it declared no tests',
-        };
+    final int local;
+    if (position < ofFile.length && (expectedName == null || tests[ofFile[position]].name == expectedName)) {
+      local = ofFile[position];
+    } else if (expectedName != null) {
+      final byName = ofFile.where((i) => tests[i].name == expectedName).firstOrNull;
+      if (byName == null) {
         send('RESULT', {
           'index': index,
           'ms': 0,
-          'errors': ['$file could not be declared in worker $pid: $reason'],
-          ...bindingChange(),
+          'errors': ['$file did not declare "$expectedName" in this isolate'],
         });
         continue;
       }
-      if (position < ofFile.length && (expectedName == null || tests[ofFile[position]].name == expectedName)) {
-        local = ofFile[position];
-      } else if (expectedName != null) {
-        final byName = ofFile.where((i) => tests[i].name == expectedName).firstOrNull;
-        if (byName == null) {
-          send('RESULT', {
-            'index': index,
-            'ms': 0,
-            'errors': ['$file did not declare "$expectedName" in this isolate'],
-            ...bindingChange(),
-          });
-          continue;
-        }
-        local = byName;
-      } else {
-        send('RESULT', {
-          'index': index,
-          'ms': 0,
-          'errors': ['$file could not be declared in worker $pid: it declared fewer tests'],
-          ...bindingChange(),
-        });
-        continue;
-      }
+      local = byName;
+    } else {
+      send('RESULT', {
+        'index': index,
+        'ms': 0,
+        'errors': ['$file could not be declared in worker $pid: it declared fewer tests'],
+      });
+      continue;
     }
     final (:test, :groups, name: _) = tests[local];
     if (test.metadata.skip) {
-      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true, ...bindingChange()});
+      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
       continue;
-    }
-    final testFile = _fileOf(groups);
-    if (testFile != lastTestFile) {
-      _resetDirectory();
-      lastTestFile = testFile;
     }
     final output = StringBuffer();
     final cpuStart = _threadCpuMicros();
@@ -1044,11 +980,10 @@ Future<void> _runWorker(
       if (_profiling) 'processCpuMs': _processCpuMicros() ~/ 1000,
       if (_profiling) 'at': DateTime.now().millisecondsSinceEpoch,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
-      if (_tearingDown.contains(_fileOf(groups))) 'tearsDown': true,
+      if (_tearingDown.contains(file)) 'tearsDown': true,
       'errors': errors,
       if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
-      ...bindingChange(),
     });
   }
 
@@ -1066,12 +1001,6 @@ Future<void> _runWorker(
   }
   exit(0);
 }
-
-/// The declared files without a `testWidgets`, see [_widgetFiles].
-List<String> _widgetFree() => [
-  for (final file in _filePaths)
-    if (!_widgetFiles.contains(file)) file,
-];
 
 /// The [name] of [test] and where its file declares it.
 ///

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
@@ -18,8 +19,8 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/file_reports.dart';
-import 'package:hottest/src/run/pools.dart';
 import 'package:hottest/src/run/shared_set_ups.dart';
+import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
@@ -73,7 +74,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     return 1;
   }
   // The analyzer reads the tests while they compile.
-  if (mayShareFiles(options, sdk)) {
+  if (mayShareFiles(options)) {
     unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
   }
   await writeEntry(testFiles, sdk: sdk);
@@ -151,10 +152,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
 
   phase = Stopwatch()..start();
   status.show('starting workers');
-  final pool = Pools(sdk, dill, options, testFiles);
+  final pool = WorkerPool(sdk, dill, options, testFiles);
   final names = await pool.start();
   status.clear();
-  pool.reportBindings();
   broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
 

@@ -7,6 +7,8 @@
 - **Breaking** `--check-static-state` is gone.
   Every test file runs in an engine or isolate of its own, so no state leaks from one file into the next.
   `--isolate-tests` finds state that leaks between the tests of a file, also changes deep inside objects that the static field check missed.
+- A test file that installs another test binding, or whose main only throws after other files declared, shares the warm workers with the other files.
+  It declares alone in a fresh engine or isolate instead of in a worker process of its own, and no longer leaves `own_worker.json`, `other_binding.json` or `declares_binding.json` behind.
 
 ## 0.2.0
 

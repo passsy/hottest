@@ -6,21 +6,11 @@ import 'package:hottest/src/test_report.dart';
 /// [timeoutMs] is when the test's own timeout fails it, null without one.
 typedef Declaration = ({String name, String? url, int? line, int? column, int? timeoutMs});
 
-/// The tests a worker declared, and the files it left out for their binding.
+/// The tests a worker declared.
 ///
-/// [binding] is the type of the test binding the worker has after declaring,
-/// null without one or outside Flutter.
-/// [undeclarable] are the files of [otherBinding] whose main threw, with the
-/// error, see worker.dart.
-/// [widgetFree] are the declared files without a `testWidgets`, which may
-/// run without a binding, empty outside Flutter.
-typedef Declared = ({
-  List<Declaration> tests,
-  List<String> otherBinding,
-  Map<String, String> undeclarable,
-  String? binding,
-  List<String> widgetFree,
-});
+/// [undeclarable] are the files whose main threw, also alone in a fresh
+/// engine or isolate, with the error, see worker.dart.
+typedef Declared = ({List<Declaration> tests, Map<String, String> undeclarable});
 
 /// Counts the results of all workers, see [TestResult.seq].
 int resultSeq = 0;
@@ -31,8 +21,6 @@ class TestResult {
     this.errors,
     this.output, {
     this.isolationDependent = false,
-    this.after,
-    this.ranAfter = 0,
     this.skipped = false,
     this.setUpAllMs = 0,
     this.tearsDown = false,
@@ -73,13 +61,9 @@ class TestResult {
   final String? output;
   final bool skipped;
 
-  /// Failed in a shared worker, passed alone in a fresh one.
+  /// Failed, then passed on a rerun in a fresh engine or isolate, see
+  /// [ranAlone], [ranInOrder] and [infraFailure] for how it first ran.
   final bool isolationDependent;
-
-  /// The test that ran right before it in the shared worker it failed in,
-  /// null when it ran first there, and how many tests ran there before it.
-  final int? after;
-  final int ranAfter;
 
   /// Failed without the tests its file declares before it, passed after
   /// them, which `dart test` and `flutter test` always run first.
@@ -103,10 +87,6 @@ class TestResult {
   final bool infraFailure;
 
   bool get passed => errors.isEmpty;
-
-  /// A failure the run has not yet told from a flaky test, which a fresh
-  /// worker replays (used under shared isolation).
-  bool get needsReplay => !passed && !isolationDependent;
 
   TestOutcome get outcome {
     if (skipped) {
