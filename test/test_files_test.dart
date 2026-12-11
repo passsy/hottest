@@ -91,26 +91,23 @@ void main() {
   });
 
   test('configOf returns canonical project-relative paths, including for root-level tests', () {
-    final previous = Directory.current;
     final temp = Directory.systemTemp.createTempSync('hottest_config_of_');
-    try {
-      File('${temp.path}/flutter_test_config.dart').writeAsStringSync('');
-      File('${temp.path}/e2e/flutter_test_config.dart')
-        ..createSync(recursive: true)
-        ..writeAsStringSync('');
-      File('${temp.path}/test/flutter_test_config.dart')
-        ..createSync(recursive: true)
-        ..writeAsStringSync('');
-      Directory.current = temp;
+    addTearDown(() => temp.deleteSync(recursive: true));
+    File('${temp.path}/flutter_test_config.dart').writeAsStringSync('');
+    File('${temp.path}/e2e/flutter_test_config.dart')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('');
+    File('${temp.path}/test/flutter_test_config.dart')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('');
+    final previous = Directory.current;
+    Directory.current = temp;
+    addTearDown(() => Directory.current = previous);
 
-      expect(configOf('a_test.dart'), 'flutter_test_config.dart');
-      expect(configOf('other/b_test.dart'), 'flutter_test_config.dart');
-      expect(configOf('e2e/flows/c_test.dart'), 'e2e/flutter_test_config.dart');
-      expect(configOf('test/d_test.dart'), 'test/flutter_test_config.dart');
-    } finally {
-      Directory.current = previous;
-      temp.deleteSync(recursive: true);
-    }
+    expect(configOf('a_test.dart'), 'flutter_test_config.dart');
+    expect(configOf('other/b_test.dart'), 'flutter_test_config.dart');
+    expect(configOf('e2e/flows/c_test.dart'), 'e2e/flutter_test_config.dart');
+    expect(configOf('test/d_test.dart'), 'test/flutter_test_config.dart');
   });
 
   test('Dart: runs tests outside test/ with reports, excludes, and failure labels', () async {
