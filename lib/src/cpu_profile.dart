@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:vm_service/vm_service.dart';
 
 /// Microseconds between profiler samples, overridable via
-/// `HOTTEST_PROFILE_PERIOD`: a single short test needs more than the VM
-/// default gives.
-String get profilePeriod => Platform.environment['HOTTEST_PROFILE_PERIOD'] ?? '4000';
+/// `HOTTEST_PROFILE_PERIOD`. Defaults to 250 us (4 kHz, matching DevTools'
+/// medium rate) so short tests and files produce usable flame charts.
+String get profilePeriod => Platform.environment['HOTTEST_PROFILE_PERIOD'] ?? '250';
 
 /// Samples the CPU of a worker across all of its isolates through its VM
 /// service, for `HOTTEST_PROFILE`.
@@ -19,24 +20,49 @@ String get profilePeriod => Platform.environment['HOTTEST_PROFILE_PERIOD'] ?? '4
 /// spawned Flutter lightweight engine is killed, and any remaining live
 /// isolates (including the main isolate) are drained in [stop].
 class CpuProfiler {
-  CpuProfiler._(this._service);
+  CpuProfiler._(this._service, {required this.workerId, required this.pid});
 
   final VmService _service;
+  final int workerId;
+  final int pid;
 
   /// The samples of each function, by its name.
   final Map<String, _FunctionCost> _costs = {};
   int total = 0;
 
+  /// Decoded Perfetto samples for this worker, deduplicated across drains.
+  final List<PerfettoSample> _samples = [];
+  final Set<(int pid, int tid, int timestampNs)> _seenSamples = {};
+
+  /// Timeline slices (declare, test files, individual tests) for this worker.
+  final List<PerfettoSlice> _slices = [];
+
   StreamSubscription<Event>? _debugSubscription;
   final Map<String, Future<void>> _draining = {};
   final Set<Future<void>> _inFlight = {};
-  final Map<String, int> _lastSampleTimestamp = {};
+  final Map<String, int> _lastSampleTimestampUs = {};
   bool _stopped = false;
   bool _closed = false;
 
   bool get isStopped => _stopped;
 
-  static Future<CpuProfiler> start(VmService service, {String? period, bool setPeriod = true}) async {
+  /// Adds a timeline [slice] to this worker's Perfetto `"Tests"` track.
+  void addSlice(PerfettoSlice slice) {
+    _slices.add(slice);
+  }
+
+  /// All samples and timeline slices collected for this worker, for merging
+  /// into `profile.perfetto-trace`.
+  PerfettoWorkerTrace get workerTrace =>
+      (workerId: workerId, pid: pid, samples: List.unmodifiable(_samples), slices: List.unmodifiable(_slices));
+
+  static Future<CpuProfiler> start(
+    VmService service, {
+    required int workerId,
+    required int pid,
+    String? period,
+    bool setPeriod = true,
+  }) async {
     if (setPeriod) {
       try {
         await service.setFlag('profile_period', period ?? profilePeriod);
@@ -56,7 +82,7 @@ class CpuProfiler {
         rethrow;
       }
     }
-    final profiler = CpuProfiler._(service);
+    final profiler = CpuProfiler._(service, workerId: workerId, pid: pid);
     profiler._debugSubscription = service.onDebugEvent.listen(profiler._onDebugEvent);
     // Catch any isolate that already paused on exit before the Debug stream
     // listener attached.
@@ -129,17 +155,24 @@ class CpuProfiler {
 
   Future<void> _doDrain(String isolateId) async {
     try {
-      final lastTimestamp = _lastSampleTimestamp[isolateId];
-      final origin = lastTimestamp == null ? 0 : lastTimestamp + 1;
-      final samples = await _service.getCpuSamples(isolateId, origin, 1 << 62);
+      final lastTimestampUs = _lastSampleTimestampUs[isolateId];
+      final origin = lastTimestampUs == null ? 0 : lastTimestampUs + 1;
+      final perfetto = await _service.getPerfettoCpuSamples(
+        isolateId,
+        timeOriginMicros: origin,
+        timeExtentMicros: 1 << 62,
+      );
       try {
         await _service.clearCpuSamples(isolateId);
       } on SentinelException {
-        // Isolate exited between getCpuSamples and clearCpuSamples.
+        // Isolate exited between getPerfettoCpuSamples and clearCpuSamples.
       } on RPCError {
         // Isolate exited or service closed.
       }
-      _record(isolateId, samples, lastTimestamp: lastTimestamp);
+      final trace = perfetto.samples;
+      if (trace != null) {
+        _recordSamples(isolateId, decodePerfettoSamples(base64Decode(trace)), lastTimestampUs: lastTimestampUs);
+      }
     } on SentinelException {
       // Isolate already exited.
     } on RPCError catch (e) {
@@ -153,36 +186,38 @@ class CpuProfiler {
     }
   }
 
-  void _record(String isolateId, CpuSamples samples, {int? lastTimestamp}) {
-    final functions = samples.functions ?? const [];
-    final names = [for (final f in functions) _name(f)];
-    var maxTimestamp = lastTimestamp;
-    for (final sample in samples.samples ?? const <CpuSample>[]) {
-      final timestamp = sample.timestamp;
-      if (timestamp != null) {
-        if (lastTimestamp != null && timestamp <= lastTimestamp) {
-          continue;
-        }
-        if (maxTimestamp == null || timestamp > maxTimestamp) {
-          maxTimestamp = timestamp;
-        }
+  void _recordSamples(String isolateId, List<PerfettoSample> samples, {int? lastTimestampUs}) {
+    var maxTimestampUs = lastTimestampUs;
+    for (final sample in samples) {
+      final timestampUs = sample.timestampNs ~/ 1000;
+      if (lastTimestampUs != null && timestampUs <= lastTimestampUs) {
+        continue;
       }
-      final stack = sample.stack ?? const [];
+      if (maxTimestampUs == null || timestampUs > maxTimestampUs) {
+        maxTimestampUs = timestampUs;
+      }
+      if (!_seenSamples.add((sample.pid, sample.tid, sample.timestampNs))) {
+        continue;
+      }
+      _samples.add(sample);
       total++;
+      final stack = sample.stack;
       if (stack.isEmpty) {
         continue;
       }
-      for (final name in {for (final i in stack) names[i]}) {
+      // Perfetto callstacks are ordered root-to-leaf (stack.last is self).
+      final names = [for (final frame in stack) frame.toProfileName()];
+      for (final name in names.toSet()) {
         _costs.putIfAbsent(name, _FunctionCost.new).inclusive++;
       }
-      _costs[names[stack.first]]!.self++;
-      for (var k = 0; k + 1 < stack.length; k++) {
-        final callers = _costs[names[stack[k]]]!.callers;
-        callers.update(names[stack[k + 1]], (v) => v + 1, ifAbsent: () => 1);
+      _costs[names.last]!.self++;
+      for (var k = 1; k < names.length; k++) {
+        final callers = _costs[names[k]]!.callers;
+        callers.update(names[k - 1], (v) => v + 1, ifAbsent: () => 1);
       }
     }
-    if (maxTimestamp != null) {
-      _lastSampleTimestamp[isolateId] = maxTimestamp;
+    if (maxTimestampUs != null) {
+      _lastSampleTimestampUs[isolateId] = maxTimestampUs;
     }
   }
 
@@ -198,9 +233,9 @@ class CpuProfiler {
     }
   }
 
-  /// Drains any remaining live isolates, writes the profile JSON to [path],
-  /// and stops accumulating new samples while keeping `PauseExit` resume active
-  /// until [close] is called.
+  /// Drains any remaining live isolates, writes the profile JSON and compact
+  /// Perfetto trace to [path], and stops accumulating new samples while
+  /// keeping `PauseExit` resume active until [close] is called.
   Future<void> stop(String path, {bool drainLive = true}) async {
     if (_stopped) {
       return;
@@ -256,6 +291,8 @@ class CpuProfiler {
           },
         }),
       );
+    final perfettoBytes = encodePerfettoTrace(workers: [workerTrace]);
+    File(path.replaceFirst(RegExp(r'\.json$'), '.perfetto-trace')).writeAsBytesSync(perfettoBytes);
   }
 
   /// Cancels the debug event subscription once the worker has finished exiting.
@@ -284,24 +321,4 @@ class _FunctionCost {
 
   /// The functions that called it, with how many samples saw each call.
   final Map<String, int> callers = {};
-}
-
-String _name(ProfileFunction function) {
-  final f = function.function;
-  if (f is FuncRef) {
-    final owner = f.owner;
-    var prefix = '';
-    if (owner is ClassRef) {
-      prefix = '${owner.name}.';
-    } else if (owner is FuncRef) {
-      prefix = '${owner.name}.';
-    }
-    final library = function.resolvedUrl ?? '';
-    final file = library.split('/').last;
-    return '$prefix${f.name} ($file)';
-  }
-  if (f is NativeFunction) {
-    return 'native ${f.name}';
-  }
-  return '$f';
 }
