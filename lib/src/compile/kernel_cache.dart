@@ -5,6 +5,7 @@ import 'package:hottest/src/cli/cache.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
+import 'package:hottest/src/compile/virtual_packages.dart';
 import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
@@ -15,16 +16,20 @@ import 'package:hottest/src/project/sdk.dart';
 /// worktree, in a fresh clone.
 ///
 /// The frontend server starts from it and compiles the sources whose content
-/// changed, usually a few of the project's. The kernel names the files by
-/// their paths, as `flutter test` does: a test that reads its own file from a
-/// stack frame or `Platform.script` finds it. So each checkout has its own.
+/// changed, usually a few of the project's. The project's packages have the
+/// same names in every checkout, see [VirtualPackages], so all checkouts of
+/// the project share one kernel per SDK, flags and lockfile.
 /// After a change of the dependencies the compile starts from the package
 /// kernels instead, see [PackageKernels]. Caching `~/.cache/hottest` on CI,
 /// next to the pub cache, keeps both there.
+///
+/// The test timings of the last run are kept per project instead, so a run
+/// whose kernel misses still starts the longest tests first.
 class KernelCache {
-  KernelCache(Sdk sdk, Options options) : _file = File(kernelCachePath(sdk, options));
+  KernelCache(Sdk sdk, Options options) : _file = File(kernelCachePath(sdk, options)), _timings = timingsCachePath();
 
   final File _file;
+  final String _timings;
 
   /// Copies the cached kernel to [dill], false when there is none.
   bool restore(File dill) {
@@ -46,7 +51,7 @@ class KernelCache {
 
   void restoreTimings() {
     for (final name in _timingFiles) {
-      final cached = File('${_file.path}.$name');
+      final cached = File('$_timings.$name');
       final own = File('$outDir/$name');
       if (own.existsSync() || !cached.existsSync()) {
         continue;
@@ -79,10 +84,10 @@ class KernelCache {
         continue;
       }
       try {
-        final temporary = File('${_file.path}.$name.$pid');
+        final temporary = File('$_timings.$name.$pid');
         temporary.parent.createSync(recursive: true);
         own.copySync(temporary.path);
-        temporary.renameSync('${_file.path}.$name');
+        temporary.renameSync('$_timings.$name');
       } on FileSystemException {
         // The next cold run orders the tests by declaration instead.
       }
@@ -121,19 +126,37 @@ void keepNewestKernels(Directory directory, int count) {
 }
 
 /// One kernel per SDK, compile options and lockfile.
-
 String kernelCachePath(Sdk sdk, Options options) {
   final lockfile = File(lockfilePath);
   final key = stableHash([
-    // The kernel names the project's files by their paths.
-    Directory.current.path,
+    // The kernel names the project's test files by their paths below the
+    // repository, its packages the same in every checkout.
+    _projectDirectory(),
+    // The path, not the version: a kernel from another copy of the SDK
+    // recompiles Flutter's packages, slower than a cold compile.
     sdk.frontendServer,
     // The defines among them change constants, which a compile from the
     // kernel keeps.
     ...compileFlags(sdk, options),
+    // After a change of the dependencies, the package kernels are faster than
+    // an older kernel of the project, which recompiles about everything.
     if (lockfile.existsSync()) lockfile.readAsStringSync(),
   ]);
   return '$cacheRoot/kernel/$key.dill';
+}
+
+/// The prefix of the test timings of this project, in every checkout, with
+/// any SDK, flags and dependencies: they only order the tests.
+String timingsCachePath() {
+  return '$cacheRoot/kernel/project-${stableHash([_projectDirectory(), packageName()])}';
+}
+
+/// Where the tests run, the same in every checkout, see [VirtualPackages].
+String _projectDirectory() {
+  if (Platform.environment.containsKey('HOTTEST_REAL_PATHS')) {
+    return Directory.current.path;
+  }
+  return VirtualPackages.current.currentDirectory;
 }
 
 /// Copies [from] to [to], which must not exist yet. On APFS the copy shares

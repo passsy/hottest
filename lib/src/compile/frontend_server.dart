@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
+import 'package:hottest/src/compile/virtual_packages.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -103,7 +104,7 @@ List<String> flutterVersionDefines(String flutterRoot) {
 /// The incremental frontend server, kept alive across recompiles.
 
 class FrontendServer {
-  FrontendServer._(this._process) {
+  FrontendServer._(this._process, this._virtual) {
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_output.write);
     // Without this, a compiler that crashed left the compile waiting with
@@ -120,6 +121,9 @@ class FrontendServer {
 
   static Future<FrontendServer> start(Sdk sdk, File dill, Options options) async {
     final nativeAssets = nativeAssetsFile;
+    // Hot reload and the watcher go by the real paths of the files.
+    final realPaths = options.watch || Platform.environment.containsKey('HOTTEST_REAL_PATHS');
+    final virtual = realPaths ? null : VirtualPackages.current;
     final process = await Process.start(sdk.aotRuntime, [
       sdk.frontendServer,
       ...compileFlags(sdk, options),
@@ -127,16 +131,18 @@ class FrontendServer {
       // Lists every source it reads, so the runner can watch them.
       '--print-incremental-dependencies',
       if (nativeAssets != null) ...['--native-assets', nativeAssets.uri.toString()],
+      if (virtual != null) ...['--filesystem-root', virtual.root, '--filesystem-scheme', VirtualPackages.scheme],
       '--packages',
-      packageConfigPath,
+      virtual?.writeConfig() ?? packageConfigPath,
       '--output-dill',
       dill.path,
       if (dill.existsSync()) ...['--initialize-from-dill', dill.path],
     ]);
-    return FrontendServer._(process);
+    return FrontendServer._(process, virtual);
   }
 
   /// Null when the compiler knows the files by their real paths.
+  final VirtualPackages? _virtual;
 
   final Process _process;
   final _output = StringBuffer();
@@ -168,7 +174,7 @@ class FrontendServer {
   List<String> get sourcePaths {
     return [
       for (final uri in sources)
-        if (uri.scheme == 'file') uri.toFilePath(),
+        if (uri.scheme == 'file') uri.toFilePath() else ?_virtual?.fileOf(uri),
     ]..sort();
   }
 
@@ -212,7 +218,7 @@ class FrontendServer {
       _result?.complete(errors == 0 ? parts[1] : null);
       return;
     }
-    _output.writeln(line);
+    _output.writeln(_virtual?.inPaths(line) ?? line);
   }
 
   /// Full compile, returns the written dill.

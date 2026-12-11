@@ -32,4 +32,74 @@ void main() {
 
     expect(copy.readAsStringSync(), 'kernel');
   });
+
+  test('another checkout starts from the kernel of the first', () async {
+    final temp = tempDir().absolute;
+    final cache = Directory('${temp.path}/cache');
+    final first = await _package('${temp.path}/first');
+    final second = await _package('${temp.path}/second');
+
+    await _hottest(first, cache);
+
+    expect(await _hottest(second, cache), contains('compile (from ~/.cache)'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a checkout with other dependencies gets the timings, not the kernel', () async {
+    final temp = tempDir().absolute;
+    final cache = Directory('${temp.path}/cache');
+    final first = await _package('${temp.path}/first', tests: ['a', 'b', 'c']);
+    final second = await _package('${temp.path}/second', dependencies: ['path']);
+
+    await _hottest(first, cache);
+    final output = await _hottest(second, cache);
+
+    expect(output, isNot(contains('compile (from ~/.cache)')));
+    // Kept from the first checkout, the second has no c_test.dart.
+    expect(File('${second.path}/build/hottest/timings.json').readAsStringSync(), contains('c_test.dart'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
+}
+
+/// Runs hottest from source in [project], with its cache in [cache].
+Future<String> _hottest(Directory project, Directory cache, [List<String> arguments = const []]) async {
+  final result = await Process.run(
+    Platform.resolvedExecutable,
+    ['run', '${Directory.current.path}/bin/hottest.dart', ...arguments],
+    workingDirectory: project.path,
+    environment: {'XDG_CACHE_HOME': cache.path},
+  );
+  final output = '${result.stdout}${result.stderr}';
+  expect(result.exitCode, 0, reason: output);
+  return output;
+}
+
+/// A package with a test file for each of [tests], at [path].
+Future<Directory> _package(
+  String path, {
+  List<String> tests = const ['a', 'b'],
+  List<String> dependencies = const [],
+}) async {
+  final package = Directory(path)..createSync(recursive: true);
+  File('${package.path}/pubspec.yaml').writeAsStringSync(
+    'name: shared\nenvironment:\n  sdk: ^3.12.0\n'
+    'dependencies:\n${dependencies.map((it) => '  $it: any\n').join()}'
+    'dev_dependencies:\n  test: any\n',
+  );
+  File('${package.path}/lib/shared.dart')
+    ..createSync(recursive: true)
+    ..writeAsStringSync('int answer() => 42;\n');
+  for (final name in tests) {
+    File('${package.path}/test/${name}_test.dart')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(
+        "import 'package:shared/shared.dart';\nimport 'package:test/test.dart';\n\n"
+        "void main() => test('$name', () => expect(answer(), 42));\n",
+      );
+  }
+  final pubGet = await Process.run(Platform.resolvedExecutable, [
+    'pub',
+    'get',
+    '--offline',
+  ], workingDirectory: package.path);
+  expect(pubGet.exitCode, 0, reason: '${pubGet.stdout}${pubGet.stderr}');
+  return package;
 }

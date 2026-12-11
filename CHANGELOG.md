@@ -22,6 +22,10 @@
   hottest restored the file's comparator after the file's `setUp`, so the file's one was never used ([#10](https://github.com/passsy/hottest/issues/10)).
 - Says what it does until the first test runs: building, compiling, bundling assets, starting workers, analyzing the test files.
   A terminal shows it on one line that updates in place. A log gets a line for each step that takes longer than 2 seconds.
+- All checkouts of a project share its compiled kernel: a new worktree, a fresh clone or a CI job starts from the one another checkout compiled.
+  The compiler knows the project's own packages by their place in the repository, so their kernel holds no path of the checkout.
+  On lichess a new worktree's first run compiles in 3.3 s instead of 7.0 s.
+- The test timings are kept per project, so a run whose kernel misses, after a dependency bump or a Flutter upgrade, still starts the longest tests first.
 
 ## 0.1.0
 
