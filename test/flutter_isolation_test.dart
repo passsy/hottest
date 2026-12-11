@@ -1,0 +1,491 @@
+// A cold compile of a Flutter test takes longer than the default 30s on CI.
+@Timeout.factor(4)
+@Tags(['flutter'])
+library;
+
+import 'dart:io';
+
+import 'package:test/test.dart';
+
+import 'src/e2e.dart';
+
+/// End-to-end tests of the Flutter path, where each file runs in a
+/// lightweight engine that flutter_tester's `Spawn` starts: hottest never
+/// reports a failing, hanging, crashed or skipped test as passed, never
+/// drops a result, tells flaky tests from failures, and keeps coverage
+/// accurate across retries. The Dart counterpart is isolation_test.dart.
+/// No test was reported flaky, in a `⚠ flaky:` header or the summary.
+final _noFlaky = isNot(matches(RegExp(r'flaky:|\d+ flaky')));
+
+void main() {
+  group('Flutter', skip: skipWithoutFlutter, () {
+    late Fixture fixture;
+
+    setUpAll(() async {
+      fixture = await Fixture.flutter('hottest_flutter_isolation_');
+      // In setUpAll, it runs after the last test of the group.
+      addTearDown(fixture.dispose);
+      _writeTests(fixture);
+    });
+
+    /// Per-file isolation, the default, and `--isolate-tests`.
+    const modes = {
+      'file isolation': <String>[],
+      '--isolate-tests': ['--isolate-tests'],
+    };
+
+    for (final MapEntry(key: mode, value: modeArgs) in modes.entries) {
+      group(mode, () {
+        Future<RunOutcome> run(List<String> args) => fixture.run([...modeArgs, '--workers=1', ...args]);
+
+        test('a failing test fails with exit 1, the passing test of its file passes', () async {
+          final run_ = await run(['test/failing_test.dart']);
+          expect(run_.exitCode, 1, reason: run_.combined);
+          expect(run_.tests, {'passes': passed, 'widget test fails': failed});
+        });
+
+        test('a failing test whose retry calls markTestSkipped stays failed', () async {
+          fixture
+            ..delete('.fail_then_skip_marker')
+            ..runCounts();
+          final run_ = await run(['test/fail_then_skip_test.dart']);
+          expect(run_.exitCode, 1, reason: run_.combined);
+          expect(run_.tests, {'fails then skips on retry': failed});
+          // File isolation reruns the failure, which then skips itself.
+          // --isolate-tests runs every test once.
+          expect(fixture.runCounts(), {'failed': 1, if (modeArgs.isEmpty) 'skipped': 1});
+        });
+
+        test('skip: and markTestSkipped are skipped, never passed or dropped', () async {
+          final run_ = await run(['test/skipped_test.dart']);
+          expect(run_.exitCode, 0, reason: run_.combined);
+          expect(run_.tests, {
+            'passing test': passed,
+            'statically skipped': skipped,
+            'statically skipped widget test': skipped,
+            'runtime skipped': skipped,
+            'runtime skipped widget test': skipped,
+          });
+        });
+
+        test('a hanging test times out and fails', () async {
+          final run_ = await run(['test/timeout_test.dart']);
+          expect(run_.exitCode, 1, reason: run_.combined);
+          expect(run_.tests, {'fast pass': passed, 'stalls forever': failed});
+        });
+
+        test('a test that kills its engine fails fast, the next test of its file still runs', () async {
+          final run_ = await run(['test/kill_engine_test.dart']);
+          expect(run_.exitCode, 1, reason: run_.combined);
+          // The test waits 10 minutes after the kill. Had hottest missed
+          // that the engine ended, it would have waited for its hang limit.
+          // The test's own time leaves out compiles and startup.
+          expect(run_.durations['kills its own engine'], lessThan(const Duration(seconds: 10)), reason: run_.combined);
+          expect(run_.tests, {'kills its own engine': failed, 'subsequent test still runs': passed});
+        });
+
+        test('MaterialApp initialRoute and the default route do not leak between files', () async {
+          final run_ = await run(['test/initial_route_test.dart', 'test/default_route_test.dart']);
+          expect(run_.exitCode, 0, reason: run_.combined);
+          expect(run_.stdout, _noFlaky);
+          expect(run_.tests, {
+            'shows the initialRoute': passed,
+            'starts at / and pushes a named route': passed,
+            'starts at the home route': passed,
+          });
+        });
+
+        test('statics and Directory.current start fresh in every file', () async {
+          final run_ = await run(['test/statics_a_test.dart', 'test/statics_b_test.dart']);
+          expect(run_.exitCode, 0, reason: run_.combined);
+          expect(run_.stdout, _noFlaky);
+          expect(run_.tests, {'a sees fresh statics': passed, 'b sees fresh statics': passed});
+        });
+      });
+    }
+
+    group('flaky check', () {
+      test('a first test that fails once and passes on its rerun is flaky, and passes', () async {
+        fixture
+          ..delete('.flaky_first_marker')
+          ..runCounts();
+        final run = await fixture.run(['--workers=1', 'test/flaky_first_test.dart']);
+        expect(run.exitCode, 0, reason: run.combined);
+        expect(run.tests, {'fails once': passed, 'passes': passed});
+        expect(run.stdout, contains('flaky: test/flaky_first_test.dart "fails once"'));
+        expect(run.stdout, contains('passed on a rerun in a fresh engine'));
+        expect(run.stdout, contains('⚠ 1 flaky'));
+        expect(fixture.runCounts(), {'fails once': 2, 'passes': 1});
+      });
+
+      test('a test that fails after earlier tests of its file and passes alone still fails', () async {
+        fixture.runCounts();
+        final run = await fixture.run(['--workers=1', 'test/intra_file_test.dart']);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(run.tests, {'pollutes a static': passed, 'fails after it, passes alone': failed});
+        expect(run.stdout, _noFlaky);
+        expect(run.stdout, contains('passed alone in a fresh engine'));
+        expect(fixture.runCounts(), {'pollutes a static': 1, 'fails after it, passes alone': 2});
+      });
+
+      test('a test that fails alone too is a failure, every test runs at most twice', () async {
+        fixture.runCounts();
+        final run = await fixture.run(['--workers=1', 'test/broken_test.dart']);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(run.tests, {for (var i = 0; i < 4; i++) 'broken $i': failed});
+        expect(run.stdout, _noFlaky);
+        expect(run.stdout, isNot(contains('passed alone')));
+        expect(fixture.runCounts(), {for (var i = 0; i < 4; i++) 'broken $i': 2});
+      });
+
+      test('--isolate-tests runs every test once and reports a test that relies on an earlier one', () async {
+        fixture.runCounts();
+        final perFile = await fixture.run(['--workers=1', 'test/order_dependent_test.dart']);
+        expect(perFile.exitCode, 0, reason: perFile.combined);
+        expect(perFile.tests, {'sets state': passed, 'relies on state': passed});
+        expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
+
+        final perTest = await fixture.run(['--isolate-tests', '--workers=1', 'test/order_dependent_test.dart']);
+        expect(perTest.exitCode, 1, reason: perTest.combined);
+        expect(perTest.tests, {'sets state': passed, 'relies on state': failed});
+        expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
+
+        fixture.runCounts();
+        final broken = await fixture.run(['--isolate-tests', '--workers=1', 'test/broken_test.dart']);
+        expect(broken.exitCode, 1, reason: broken.combined);
+        expect(broken.tests, {for (var i = 0; i < 4; i++) 'broken $i': failed});
+        expect(fixture.runCounts(), {for (var i = 0; i < 4; i++) 'broken $i': 1});
+      });
+
+      test('reruns a file whose setUpAll binds a fixed port only after its engine released the port', () async {
+        // A port free right now, not one an engine or VM service of the tests
+        // before may have taken meanwhile.
+        _writePortTest(fixture, await _freePort());
+        fixture
+          ..delete('.port_flaky_marker')
+          ..runCounts();
+        // Alone, so the worker reruns the file on the engine that ran it,
+        // not on one that a switch to another file closed.
+        final run = await fixture.run(['--workers=1', 'test/port_test.dart']);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(run.tests, {'fails once': passed, 'pollutes a static': passed, 'fails after it, passes alone': failed});
+        // Both reruns bound the port in setUpAll, so they passed.
+        expect(run.stdout, contains('flaky: test/port_test.dart "fails once"'));
+        expect(run.stdout, contains('passed alone in a fresh engine'));
+        expect(run.stdout, isNot(contains('SocketException')));
+        // The file ran in order, then each failure alone: three engines,
+        // each closed through its tearDownAll.
+        expect(fixture.runCounts(), {'setUpAll': 3, 'tearDownAll': 3});
+      });
+    });
+
+    test('--coverage counts passing reruns and leaves out the alone-rechecks of failures', () async {
+      fixture.delete('.flaky_first_marker');
+      final lcov = File('${fixture.root}/coverage/lcov.info');
+      if (lcov.existsSync()) {
+        lcov.deleteSync();
+      }
+      final run = await fixture.run([
+        '--coverage',
+        '--workers=1',
+        'test/intra_file_test.dart',
+        'test/flaky_first_test.dart',
+      ]);
+      expect(run.exitCode, 1, reason: run.combined);
+      expect(run.tests['fails after it, passes alone'], failed);
+      expect(run.tests['fails once'], passed);
+
+      final state = lcov.readAsStringSync().split('end_of_record').firstWhere((it) => it.contains('SF:lib/state.dart'));
+      // Line 5 in alwaysHit, run once. Line 9 in onlyIfAlonePasses, run only
+      // by the alone-recheck, which must not count. Line 13 in
+      // onlyIfFlakyPasses, run only by the passing rerun, which counts.
+      expect(state, contains('DA:5,1'));
+      expect(state, contains('DA:9,0'));
+      expect(state, contains('DA:13,1'));
+    });
+  });
+}
+
+void _writeTests(Fixture fixture) {
+  fixture
+    ..write('lib/runs.dart', Fixture.runsLibrary)
+    ..write('lib/state.dart', '''
+int counter = 0;
+bool initialized = false;
+String? lastRoute;
+
+int alwaysHit() {
+  return 1;
+}
+
+int onlyIfAlonePasses() {
+  return 2;
+}
+
+int onlyIfFlakyPasses() {
+  return 3;
+}
+''')
+    ..write('test/failing_test.dart', '''
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('passes', () => expect(1, 1));
+  testWidgets('widget test fails', (tester) async => expect(1, 2));
+}
+''')
+    ..write('test/fail_then_skip_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('fails then skips on retry', () {
+    final marker = File('.fail_then_skip_marker');
+    if (!marker.existsSync()) {
+      marker.writeAsStringSync('1');
+      recordRun('failed');
+      fail('first run fails');
+    }
+    recordRun('skipped');
+    markTestSkipped('skipped on retry');
+  });
+}
+''')
+    ..write('test/skipped_test.dart', '''
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('passing test', () => expect(1, 1));
+  test('statically skipped', () => fail('must not run'), skip: true);
+  testWidgets('statically skipped widget test', (tester) async => fail('must not run'), skip: true);
+  test('runtime skipped', () {
+    markTestSkipped('runtime reason');
+  });
+  testWidgets('runtime skipped widget test', (tester) async {
+    markTestSkipped('runtime reason');
+  });
+}
+''')
+    ..write('test/timeout_test.dart', '''
+import 'dart:async';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('fast pass', () => expect(1, 1));
+  test(
+    'stalls forever',
+    () => Completer<void>().future,
+    timeout: const Timeout(Duration(milliseconds: 300)),
+  );
+}
+''')
+    ..write('test/kill_engine_test.dart', '''
+import 'dart:isolate';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('kills its own engine', () async {
+    Isolate.current.kill(priority: Isolate.immediate);
+    await Future<void>.delayed(const Duration(minutes: 10));
+  });
+  test('subsequent test still runs', () => expect(true, isTrue));
+}
+''')
+    ..write('test/initial_route_test.dart', '''
+import 'dart:ui' as ui;
+import 'package:fixture/state.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('shows the initialRoute', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        initialRoute: '/b',
+        routes: {
+          '/': (_) => const Text('home'),
+          '/b': (_) => const Text('route-b'),
+        },
+      ),
+    );
+    expect(find.text('route-b'), findsOneWidget);
+    expect(find.text('home'), findsNothing);
+  });
+
+  testWidgets('starts at / and pushes a named route', (tester) async {
+    expect(ui.PlatformDispatcher.instance.defaultRouteName, '/');
+    expect(tester.binding.platformDispatcher.defaultRouteName, '/');
+    await tester.pumpWidget(
+      MaterialApp(
+        routes: {
+          '/': (_) => const Text('home'),
+          '/c': (_) => const Text('route-c'),
+        },
+      ),
+    );
+    expect(find.text('home'), findsOneWidget);
+    tester.state<NavigatorState>(find.byType(Navigator)).pushNamed('/c');
+    await tester.pumpAndSettle();
+    expect(find.text('route-c'), findsOneWidget);
+    lastRoute = '/c';
+  });
+}
+''')
+    ..write('test/default_route_test.dart', '''
+import 'dart:ui' as ui;
+import 'package:fixture/state.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('starts at the home route', (tester) async {
+    expect(lastRoute, isNull);
+    // The test binding answers / on its own, the engine is what an app
+    // that reads the route before the binding exists sees.
+    expect(ui.PlatformDispatcher.instance.defaultRouteName, '/');
+    expect(tester.binding.platformDispatcher.defaultRouteName, '/');
+    await tester.pumpWidget(
+      MaterialApp(
+        routes: {
+          '/': (_) => const Text('home'),
+          '/b': (_) => const Text('route-b'),
+          '/c': (_) => const Text('route-c'),
+        },
+      ),
+    );
+    expect(find.text('home'), findsOneWidget);
+    expect(find.text('route-b'), findsNothing);
+    expect(find.text('route-c'), findsNothing);
+  });
+}
+''');
+  for (final name in ['a', 'b']) {
+    fixture.write('test/statics_${name}_test.dart', '''
+import 'dart:io';
+import 'package:fixture/state.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('$name sees fresh statics', () {
+    expect(counter, 0);
+    counter++;
+    expect(File('pubspec.yaml').existsSync(), isTrue);
+    Directory.current = Directory.systemTemp;
+  });
+}
+''');
+  }
+  fixture
+    ..write('test/flaky_first_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:fixture/state.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('fails once', (tester) async {
+    recordRun('fails once');
+    final marker = File('.flaky_first_marker');
+    if (!marker.existsSync()) {
+      marker.writeAsStringSync('1');
+      fail('fails the first time');
+    }
+    expect(onlyIfFlakyPasses(), 3);
+  });
+  test('passes', () => recordRun('passes'));
+}
+''')
+    ..write('test/intra_file_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/state.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('pollutes a static', () {
+    recordRun('pollutes a static');
+    expect(alwaysHit(), 1);
+    counter = 99;
+  });
+  testWidgets('fails after it, passes alone', (tester) async {
+    recordRun('fails after it, passes alone');
+    expect(counter, 0);
+    expect(onlyIfAlonePasses(), 2);
+  });
+}
+''')
+    ..write('test/broken_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  for (var i = 0; i < 4; i++) {
+    testWidgets('broken \$i', (tester) async {
+      recordRun('broken \$i');
+      fail('always fails \$i');
+    });
+  }
+}
+''')
+    ..write('test/order_dependent_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/state.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('sets state', () {
+    recordRun('sets state');
+    initialized = true;
+  });
+  test('relies on state', () {
+    recordRun('relies on state');
+    expect(initialized, isTrue);
+  });
+}
+''');
+}
+
+/// port_test.dart, whose setUpAll binds [port] by number.
+void _writePortTest(Fixture fixture, int port) {
+  fixture.write('test/port_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:fixture/state.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  late ServerSocket server;
+  setUpAll(() async {
+    recordRun('setUpAll');
+    // Throws while another engine of this file holds the port.
+    server = await ServerSocket.bind(InternetAddress.loopbackIPv4, $port);
+  });
+  tearDownAll(() async {
+    recordRun('tearDownAll');
+    await server.close();
+  });
+
+  test('fails once', () {
+    final marker = File('.port_flaky_marker');
+    if (!marker.existsSync()) {
+      marker.writeAsStringSync('1');
+      fail('fails the first time');
+    }
+  });
+  test('pollutes a static', () {
+    counter = 99;
+  });
+  test('fails after it, passes alone', () {
+    expect(counter, 0);
+  });
+}
+''');
+}
+
+/// A port no socket is bound to right now.
+Future<int> _freePort() async {
+  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final port = socket.port;
+  await socket.close();
+  return port;
+}

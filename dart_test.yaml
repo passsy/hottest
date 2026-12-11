@@ -1,2 +1,4 @@
 tags:
   analyzer-versions:
+  # Needs a Flutter SDK, skipped without one.
+  flutter:

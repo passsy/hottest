@@ -1,0 +1,75 @@
+// A cold compile of a Flutter test takes longer than the default 30s on CI.
+@Timeout.factor(4)
+library;
+
+import 'package:test/test.dart';
+
+import 'src/e2e.dart';
+
+/// End-to-end tests of `hottest --watch` under file isolation: a saved
+/// change hot reloads into the workers, the tests run again on the new code,
+/// and every rerun starts each file with fresh statics.
+void main() {
+  test('Dart: hot reloads a change and reruns the tests on it', () async {
+    final fixture = await Fixture.dart('hottest_watch_dart_');
+    addTearDown(fixture.dispose);
+    await _editReloadRerun(fixture, testImport: 'package:test/test.dart', testFunction: 'test');
+  });
+
+  test('Flutter: hot reloads a change and reruns the tests on it', tags: 'flutter', skip: skipWithoutFlutter, () async {
+    final fixture = await Fixture.flutter('hottest_watch_flutter_');
+    addTearDown(fixture.dispose);
+    await _editReloadRerun(fixture, testImport: 'package:flutter_test/flutter_test.dart', testFunction: 'testWidgets');
+  });
+}
+
+/// Edits a library under a running `hottest --watch` like a user, and reads
+/// the summary of every run it starts.
+Future<void> _editReloadRerun(Fixture fixture, {required String testImport, required String testFunction}) async {
+  // testWidgets passes a tester, test nothing.
+  final parameters = testFunction == 'testWidgets' ? '(tester)' : '()';
+  fixture
+    ..write('lib/answer.dart', 'int answer() {\n  return 1;\n}\n')
+    ..write('test/answer_test.dart', '''
+import 'package:fixture/answer.dart';
+import '$testImport';
+
+int runs = 0;
+
+void main() {
+  $testFunction('answers 2', $parameters async {
+    expect(answer(), 2);
+  });
+  $testFunction('starts with fresh statics', $parameters async {
+    expect(runs, 0);
+    runs++;
+  });
+}
+''');
+
+  final watch = await fixture.watch(['--workers=1', 'test/answer_test.dart']);
+  await watch.nextSummary(failed: 1, passed: 1);
+  await watch.next('Watching ');
+
+  // Each edit hot reloads into the running workers, a restart of the watch
+  // session would run the new code too, without any reload.
+  fixture.write('lib/answer.dart', 'int answer() {\n  return 2;\n}\n');
+  await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+  await watch.nextSummary(passed: 2);
+
+  // A name filter typed in reruns, in fresh engines or isolates that see the
+  // reloaded code. The filter in the summary tells this run from a rerun of
+  // the save above.
+  watch.send('starts with fresh statics');
+  await watch.nextSummary(passed: 1, filter: 'starts with fresh statics');
+  watch.send('answers');
+  await watch.nextSummary(passed: 1, filter: 'answers');
+
+  fixture.write('lib/answer.dart', 'int answer() {\n  return 3;\n}\n');
+  await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+  await watch.nextSummary(failed: 1, passed: 0, filter: 'answers');
+  expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
+  expect(RegExp('Watching ').allMatches(watch.log), hasLength(1), reason: watch.log);
+
+  expect(await watch.quit(), 0, reason: watch.log);
+}
