@@ -405,6 +405,15 @@ class WorkerPool {
         }
         return;
       }
+      if (_workers[slot].hasExited) {
+        // Its tearDownAll crashed it, which the run reports at the end, see
+        // tearDownCrashes. The results of its tests stand.
+        if (keepsWorkers) {
+          final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
+          await replacement.ready;
+        }
+        return;
+      }
       final hasFailure = results.values.any((r) => !r.passed && !r.skipped);
       if (!keepsWorkers && !hasFailure) {
         await _retire(_workers[slot]);
@@ -449,6 +458,14 @@ class WorkerPool {
             hung = true;
             return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
           }, maxLimit: sharedLimit(_history.timings[names[index]]));
+          if (result.notRun) {
+            // The tearDownAll of the file before crashed the worker, see
+            // tearDownCrashes. This test and the rest of the batch run in
+            // its replacement, as if nothing happened.
+            progress.stopped(worker.id);
+            scheduler.giveBack(batch.sublist(i));
+            break;
+          }
           results[index] = result;
           lastIndexOnSlot[slot] = index;
           // The round trip, as thousands of tiny tests take mostly that.
