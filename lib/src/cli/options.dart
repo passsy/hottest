@@ -28,6 +28,7 @@ const valueOptions = {
 const flagOptions = {
   'watch',
   'isolate-tests',
+  'isolate-files',
   'allow-network',
   'force-compile',
   'verbose',
@@ -124,7 +125,9 @@ class Options {
           _ => throw UsageException('--file-reporter takes json:<path> or junit:<path>, got $reporter'),
         },
     ];
-    final isolation = args.flag('isolate-tests') ? Isolation.test : Isolation.file;
+    final isolation = args.flag('isolate-files') || !args.flag('isolate-tests', orElse: true)
+        ? Isolation.file
+        : Isolation.test;
     return Options(
       workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
       dartDefines: args.all('dart-define'),

@@ -1,0 +1,244 @@
+import 'dart:async';
+import 'dart:math';
+
+/// Schedules tests onto worker slots.
+abstract interface class Scheduler {
+  /// Whether every test was handed out.
+  bool get isDrained;
+
+  /// Completes when a test finished or the last one was handed out.
+  Future<void> get changed;
+
+  /// Completes once every test was handed out.
+  Future<void> get drained;
+
+  /// The estimated time left of all tests not yet handed out.
+  int get remainingMs;
+
+  /// Hands out one or more tests for [slot], empty when none is free right now.
+  List<int> nextBatch(int slot, {int budgetMs = 50, int maxCount = 100});
+
+  /// Returns [indices] from a worker that stopped before running them.
+  void giveBack(List<int> indices);
+
+  /// Records that test [index] finished in [ms] (of which [setUpAllMs] was
+  /// `setUpAll`).
+  void finished(int index, {required int ms, int setUpAllMs = 0});
+}
+
+/// Hands out tests for per-test isolation, where every test runs alone in its
+/// own fresh engine or isolate.
+///
+/// Keeps a file's tests on one worker while other files remain, so each worker
+/// process reuses its JIT-compiled code for that file's imports, and freely
+/// steals individual tests from the longest remaining file once workers go
+/// idle or a single file exceeds its share — with no ordering or setup limits.
+class TestScheduler implements Scheduler {
+  /// [testsByFile] in the order to claim files, each file's tests in the order
+  /// to run them (longest first, or shuffled). [expectedMs] is how long a test
+  /// took last time, null for a new one.
+  ///
+  /// [declared] are the files each slot declared at startup, which that worker
+  /// already loaded and JIT-compiled.
+  TestScheduler(
+    Map<String, List<int>> testsByFile, {
+    required this._expectedMs,
+    this.workers = 1,
+    Map<int, Set<String>> declared = const {},
+  }) : _declared = {...declared},
+       _files = {
+         for (final MapEntry(:key, :value) in testsByFile.entries) key: _FileQueue([...value]),
+       },
+       _unclaimed = testsByFile.keys.toList(),
+       _left = testsByFile.values.fold(0, (sum, tests) => sum + tests.length) {
+    for (final MapEntry(key: file, value: tests) in testsByFile.entries) {
+      for (final index in tests) {
+        _count(file, index, 1);
+      }
+    }
+  }
+
+  final Map<String, _FileQueue> _files;
+  final List<String> _unclaimed;
+  final int? Function(int index) _expectedMs;
+  final Map<int, Set<String>> _declared;
+  final Map<int, String?> _owned = {};
+  final Map<int, String> _fileOf = {};
+
+  /// How many workers share the tests.
+  int workers;
+  int _left;
+
+  var _finished = (ms: 0, count: 0);
+  var _changed = Completer<void>();
+  final _drained = Completer<void>();
+
+  @override
+  bool get isDrained => _left == 0;
+
+  @override
+  Future<void> get changed => _changed.future;
+
+  @override
+  Future<void> get drained {
+    if (isDrained && !_drained.isCompleted) {
+      _drained.complete();
+    }
+    return _drained.future;
+  }
+
+  @override
+  int get remainingMs {
+    final averageMs = _finished.count == 0 ? 0 : _finished.ms ~/ _finished.count;
+    var sum = 0;
+    for (final tests in _files.values) {
+      sum += tests.left.ms + tests.left.unknown * averageMs;
+    }
+    return sum;
+  }
+
+  /// The next test for [slot], or null when all tests were handed out.
+  int? next(int slot) {
+    final owned = _owned[slot];
+    if (owned != null && _files[owned]!.remaining.isNotEmpty) {
+      return _take(owned, _files[owned]!.remaining.removeAt(0));
+    }
+    if (_unclaimed.isNotEmpty) {
+      // Help a file whose remaining work already exceeds an even share across
+      // workers before claiming a tiny file.
+      final behind = _longestFile(minMs: remainingMs ~/ max(1, workers));
+      if (behind != null) {
+        return _take(behind, _files[behind]!.remaining.removeAt(0));
+      }
+      final declared = _declared[slot] ?? const {};
+      final ownAt = _unclaimed.indexWhere((file) => declared.contains(file) && _files[file]!.remaining.isNotEmpty);
+      if (ownAt >= 0) {
+        final file = _unclaimed.removeAt(ownAt);
+        _files[file]!.claimed = true;
+        _owned[slot] = file;
+        return _take(file, _files[file]!.remaining.removeAt(0));
+      }
+      while (_unclaimed.isNotEmpty) {
+        final file = _unclaimed.removeAt(0);
+        if (_files[file]!.remaining.isEmpty) {
+          continue;
+        }
+        _files[file]!.claimed = true;
+        _owned[slot] = file;
+        return _take(file, _files[file]!.remaining.removeAt(0));
+      }
+    }
+    final file = _longestFile();
+    if (file == null) {
+      return null;
+    }
+    return _take(file, _files[file]!.remaining.removeAt(0));
+  }
+
+  @override
+  List<int> nextBatch(int slot, {int budgetMs = 50, int maxCount = 100}) {
+    final first = next(slot);
+    if (first == null) {
+      return const [];
+    }
+    final file = _fileOf[first]!;
+    final batch = [first];
+    // Stolen tests go out one at a time; owned files batch tiny known tests.
+    if (_owned[slot] != file) {
+      return batch;
+    }
+    final firstEstimate = _expectedMs(first);
+    if (firstEstimate == null || firstEstimate >= budgetMs) {
+      return batch;
+    }
+    final remaining = _files[file]!.remaining;
+    final limit = min(maxCount, max(1, (_left + 1) ~/ max(1, workers)));
+    var budget = budgetMs - firstEstimate;
+    while (remaining.isNotEmpty && batch.length < limit) {
+      final estimate = _expectedMs(remaining.first);
+      if (estimate == null || estimate > budget) {
+        break;
+      }
+      budget -= estimate;
+      batch.add(_take(file, remaining.removeAt(0)));
+    }
+    return batch;
+  }
+
+  @override
+  void giveBack(List<int> indices) {
+    for (final index in indices.reversed) {
+      final file = _fileOf.remove(index);
+      if (file == null) {
+        continue;
+      }
+      _files[file]!.remaining.insert(0, index);
+      _count(file, index, 1);
+      _left++;
+    }
+    _notify();
+  }
+
+  @override
+  void finished(int index, {required int ms, int setUpAllMs = 0}) {
+    _finished = (ms: _finished.ms + ms, count: _finished.count + 1);
+    _notify();
+  }
+
+  int _take(String file, int index) {
+    _left--;
+    _count(file, index, -1);
+    _fileOf[index] = file;
+    if (isDrained) {
+      _notify();
+      drained;
+    }
+    return index;
+  }
+
+  String? _longestFile({int minMs = -1}) {
+    final averageMs = _finished.count == 0 ? 100 : max(1, _finished.ms ~/ _finished.count);
+    String? best;
+    var bestMs = minMs;
+    for (final MapEntry(key: file, value: tests) in _files.entries) {
+      if (tests.remaining.isEmpty) {
+        continue;
+      }
+      // When stealing early (minMs >= 0), only steal from already-claimed files
+      // with at least 2 tests left so workers claim unclaimed files normally.
+      if (minMs >= 0 && (!tests.claimed || tests.remaining.length < 2)) {
+        continue;
+      }
+      final leftMs = tests.left.ms + tests.left.unknown * averageMs;
+      if (leftMs > bestMs) {
+        best = file;
+        bestMs = leftMs;
+      }
+    }
+    return best;
+  }
+
+  void _count(String file, int index, int sign) {
+    final tests = _files[file]!;
+    final expected = _expectedMs(index);
+    if (expected == null) {
+      tests.left = (ms: tests.left.ms, unknown: tests.left.unknown + sign);
+      return;
+    }
+    tests.left = (ms: tests.left.ms + sign * expected, unknown: tests.left.unknown);
+  }
+
+  void _notify() {
+    final changed = _changed;
+    _changed = Completer<void>();
+    changed.complete();
+  }
+}
+
+class _FileQueue {
+  _FileQueue(this.remaining);
+
+  final List<int> remaining;
+  bool claimed = false;
+  ({int ms, int unknown}) left = (ms: 0, unknown: 0);
+}
