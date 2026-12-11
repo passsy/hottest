@@ -1,6 +1,7 @@
 // ignore_for_file: implementation_imports
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -404,11 +405,15 @@ class _FileEngine {
   }
 
   /// Runs the file's tearDownAlls and ends the engine or isolate.
-  Future<void> close() async {
+  Future<void> close({Future<void> Function(String isolateId)? drainIsolate}) async {
     try {
       if (!_exited.isCompleted) {
         _commands.send('EXIT');
-        await Future.any<void>([_next('BYE'), _exited.future]);
+        final bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
+        final isolateId = bye?['isolateId'] as String?;
+        if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
+          await drainIsolate(isolateId);
+        }
       }
     } finally {
       _onExit.close();
@@ -653,6 +658,21 @@ Future<void> _runWorker(
   // isolate of the file, which runs them.
   final relays = engineFile == null;
 
+  final pendingDrains = <String, Completer<void>>{};
+  // flutter_tester ends a spawned engine without pausing it at its exit, so
+  // when profiling, the host reads the engine's CPU samples before it ends.
+  final Future<void> Function(String isolateId)? drainIsolate = _profiling && registerPort != null
+      ? (isolateId) async {
+          final completer = pendingDrains[isolateId] = Completer<void>();
+          stdout.writeln('${protocolPrefix}DRAIN_ISOLATE ${jsonEncode({'id': isolateId})}');
+          await completer.future.timeout(
+            const Duration(seconds: 5),
+            onTimeout: () {
+              pendingDrains.remove(isolateId);
+            },
+          );
+        }
+      : null;
   _FileEngine? engine;
   Future<void> closeEngine() async {
     final current = engine;
@@ -661,7 +681,7 @@ Future<void> _runWorker(
       await _announceTearDown(current.file);
     }
     try {
-      await current?.close();
+      await current?.close(drainIsolate: drainIsolate);
     } finally {
       _resetDirectory();
       if (current != null) {
@@ -695,6 +715,7 @@ Future<void> _runWorker(
       } on Object catch (engineError, stack) {
         _undeclarable[file] = '$error\nand alone in a fresh engine: $engineError\n$stack';
       } finally {
+        // Not drained: stdin, which answers a drain, is read only after READY.
         await declaring?.close();
         _resetDirectory();
       }
@@ -839,9 +860,31 @@ Future<void> _runWorker(
         yield message as String;
       }
     } else {
-      await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
-        yield line;
-      }
+      final controller = StreamController<String>();
+      stdin
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(
+            (line) {
+              if (line.startsWith('DRAINED ')) {
+                final id = line.substring('DRAINED '.length);
+                pendingDrains.remove(id)?.complete();
+                return;
+              }
+              controller.add(line);
+            },
+            onError: controller.addError,
+            onDone: () {
+              for (final completer in pendingDrains.values) {
+                if (!completer.isCompleted) {
+                  completer.complete();
+                }
+              }
+              pendingDrains.clear();
+              controller.close();
+            },
+          );
+      yield* controller.stream;
     }
   }
 
@@ -990,11 +1033,12 @@ Future<void> _runWorker(
     // Failures the binding reports right after the test.
     await Future<void>.delayed(Duration.zero);
     _currentErrors = null;
+    final processCpuMicros = _profiling ? _processCpuMicros() : null;
     send('RESULT', {
       'index': index,
       'ms': stopwatch.elapsedMilliseconds,
       if (cpuStart != null) 'cpuMs': (_threadCpuMicros()! - cpuStart) ~/ 1000,
-      if (_profiling) 'processCpuMs': _processCpuMicros() ~/ 1000,
+      if (processCpuMicros != null) 'processCpuMs': processCpuMicros ~/ 1000,
       if (_profiling) 'at': DateTime.now().millisecondsSinceEpoch,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(file)) 'tearsDown': true,
@@ -1015,8 +1059,17 @@ Future<void> _runWorker(
       _announceTornDown();
     }
   }
-  send('BYE', const {});
+  final drainId = engineCommands != null && _profiling && lookupPort != null
+      ? developer.Service.getIsolateId(Isolate.current)
+      : null;
+  send('BYE', {if (drainId != null) 'isolateId': drainId});
   if (engineCommands != null) {
+    if (drainId != null) {
+      // Keep this Flutter engine isolate alive until the host drains its CPU
+      // samples and the parent worker kills it, because flutter_tester destroys
+      // spawned root isolates without emitting PauseExit.
+      await Completer<void>().future;
+    }
     // Only this engine ends, a timer or port a test left open keeps it
     // from ending by itself.
     engineCommands.close();
@@ -1066,8 +1119,14 @@ final int Function(int clock, Pointer<Int64> time)? _clockGettime = () {
       .lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('clock_gettime');
 }();
 
-final int Function(int who, Pointer<Int64> usage) _getrusage = DynamicLibrary.process()
-    .lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('getrusage');
+/// `getrusage`, which Windows lacks.
+final int Function(int who, Pointer<Int64> usage)? _getrusage = () {
+  if (Platform.isWindows) {
+    return null;
+  }
+  return DynamicLibrary.process()
+      .lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('getrusage');
+}();
 
 /// CPU time of the isolate's thread, which runs the tests, so a test that
 /// waits in real time shows less of it than its wall time.
@@ -1081,11 +1140,16 @@ int? _threadCpuMicros() {
   return _cpuTimeBuffer[0] * 1000000 + _cpuTimeBuffer[1] ~/ 1000;
 }
 
-/// CPU time of the whole process so far, all threads, for `HOTTEST_PROFILE`.
-int _processCpuMicros() {
+/// CPU time of the whole process so far, all threads, for `HOTTEST_PROFILE`,
+/// null on Windows.
+int? _processCpuMicros() {
+  final getrusage = _getrusage;
+  if (getrusage == null) {
+    return null;
+  }
   // RUSAGE_SELF. User and system time come first, as timevals of 64 bit
   // seconds and microseconds that take 32 bits on macOS.
-  _getrusage(0, _cpuTimeBuffer);
+  getrusage(0, _cpuTimeBuffer);
   final buffer = _cpuTimeBuffer;
   return buffer[0] * 1000000 + (buffer[1] & 0xFFFFFFFF) + buffer[2] * 1000000 + (buffer[3] & 0xFFFFFFFF);
 }
