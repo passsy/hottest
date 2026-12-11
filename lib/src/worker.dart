@@ -324,6 +324,7 @@ class _FileEngine {
         (file: file, locate: locate, replies: replies.sendPort, testMain: testMain, testExecutable: testExecutable),
         onExit: onExit.sendPort,
         errorsAreFatal: false,
+        debugName: file,
       );
     }
     final iterator = StreamIterator(replies);
@@ -677,6 +678,7 @@ Future<void> _runWorker(
   Future<void> closeEngine() async {
     final current = engine;
     engine = null;
+    final closeStartUs = _profiling && relays && current != null ? developer.Timeline.now : null;
     if (current != null) {
       await _announceTearDown(current.file);
     }
@@ -686,6 +688,11 @@ Future<void> _runWorker(
       _resetDirectory();
       if (current != null) {
         _announceTornDown();
+        if (closeStartUs != null) {
+          stdout.writeln(
+            '${protocolPrefix}FILE_CLOSE ${jsonEncode({'closeStartUs': closeStartUs, 'closeEndUs': developer.Timeline.now})}',
+          );
+        }
       }
     }
   }
@@ -798,7 +805,14 @@ Future<void> _runWorker(
     return build();
   }
 
+  final declareStartUs = _profiling && relays ? developer.Timeline.now : 0;
   var suite = await declare();
+  if (_profiling && relays) {
+    final count = _filePaths.length + _engineTests.length;
+    stdout.writeln(
+      '${protocolPrefix}SLICE ${jsonEncode({'name': count == 0 ? 'declare' : 'declare ($count files)', 'startUs': declareStartUs, 'endUs': developer.Timeline.now})}',
+    );
+  }
 
   final setUpAllDone = <Group>{};
   final tearDownAlls = <({Test test, List<Group> groups})>[];
@@ -900,7 +914,13 @@ Future<void> _runWorker(
       // Any worker can be the first after a replacement.
       _locate = true;
       _resetDirectory();
+      final redeclareStartUs = _profiling && relays ? developer.Timeline.now : 0;
       suite = await declare();
+      if (_profiling && relays) {
+        stdout.writeln(
+          '${protocolPrefix}SLICE ${jsonEncode({'name': 'redeclare', 'startUs': redeclareStartUs, 'endUs': developer.Timeline.now})}',
+        );
+      }
       setUpAllDone.clear();
       sendReady();
       continue;
@@ -911,7 +931,13 @@ Future<void> _runWorker(
         ..._filePaths,
         ..._notDeclared.keys,
       });
+      final declareMoreStartUs = _profiling && relays ? developer.Timeline.now : 0;
       suite = await declareAlso(files);
+      if (_profiling && relays) {
+        stdout.writeln(
+          '${protocolPrefix}SLICE ${jsonEncode({'name': 'declare (${files.length} files)', 'startUs': declareMoreStartUs, 'endUs': developer.Timeline.now})}',
+        );
+      }
       sendReady();
       continue;
     }
@@ -937,7 +963,11 @@ Future<void> _runWorker(
       try {
         if (engine?.file != file) {
           await closeEngine();
+          final fileStartUs = _profiling ? developer.Timeline.now : 0;
           engine = await _FileEngine.spawn(file, testMain, testExecutable);
+          if (_profiling) {
+            send('FILE_OPEN', {'file': file, 'startUs': fileStartUs, 'spawnEndUs': developer.Timeline.now});
+          }
         }
         final result = await engine!.run(index, position, expectedName: expectedName);
         final failed = (result['errors']! as List).isNotEmpty && result['skipped'] != true;
@@ -1006,10 +1036,13 @@ Future<void> _runWorker(
       continue;
     }
     final output = StringBuffer();
+    final testStartUs = _profiling ? developer.Timeline.now : null;
     final cpuStart = _threadCpuMicros();
     final stopwatch = Stopwatch()..start();
     final errors = _currentErrors = <String>[];
     final setUpAllWatch = Stopwatch();
+    int? setUpAllStartUs;
+    int? setUpAllEndUs;
     for (var i = 0; i < groups.length; i++) {
       final group = groups[i];
       if (!setUpAllDone.add(group)) {
@@ -1017,9 +1050,15 @@ Future<void> _runWorker(
       }
       final setUpAll = group.setUpAll;
       if (setUpAll != null) {
+        if (_profiling) {
+          setUpAllStartUs ??= developer.Timeline.now;
+        }
         setUpAllWatch.start();
         errors.addAll(await runLive(setUpAll, groups.sublist(0, i + 1), output));
         setUpAllWatch.stop();
+        if (_profiling) {
+          setUpAllEndUs = developer.Timeline.now;
+        }
       }
       final tearDownAll = group.tearDownAll;
       if (tearDownAll != null) {
@@ -1033,6 +1072,7 @@ Future<void> _runWorker(
     // Failures the binding reports right after the test.
     await Future<void>.delayed(Duration.zero);
     _currentErrors = null;
+    final testEndUs = _profiling ? developer.Timeline.now : null;
     final processCpuMicros = _profiling ? _processCpuMicros() : null;
     send('RESULT', {
       'index': index,
@@ -1040,6 +1080,15 @@ Future<void> _runWorker(
       if (cpuStart != null) 'cpuMs': (_threadCpuMicros()! - cpuStart) ~/ 1000,
       if (processCpuMicros != null) 'processCpuMs': processCpuMicros ~/ 1000,
       if (_profiling) 'at': DateTime.now().millisecondsSinceEpoch,
+      if (testStartUs != null && testEndUs != null) ...{
+        'testName': test.name,
+        'startUs': testStartUs,
+        'endUs': testEndUs,
+        if (setUpAllStartUs != null && setUpAllEndUs != null) ...{
+          'setUpAllStartUs': setUpAllStartUs,
+          'setUpAllEndUs': setUpAllEndUs,
+        },
+      },
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(file)) 'tearsDown': true,
       'errors': errors,

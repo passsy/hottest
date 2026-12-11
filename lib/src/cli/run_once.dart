@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:hottest/src/cli/hottest.dart';
@@ -11,6 +11,7 @@ import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
 import 'package:hottest/src/coverage.dart';
+import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/paths.dart';
@@ -43,11 +44,26 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final isCachePersisted = ['kernel', 'packages'].any((it) => Directory('$cacheRoot/$it').existsSync());
   final sdk = Sdk.locate(options.sdk);
   final phases = <String, int>{};
+  final profileDir = profileDirectory;
+  final phaseSlices = <PerfettoSlice>[];
+  int phaseStartNs = profileDir != null ? developer.Timeline.now * 1000 : 0;
+  void markPhase(String name) {
+    if (profileDir == null) {
+      return;
+    }
+    final nowNs = developer.Timeline.now * 1000;
+    phaseSlices.add(PerfettoSlice(name: name, startNs: phaseStartNs, endNs: nowNs));
+    phaseStartNs = nowNs;
+  }
+
   final hooks = Stopwatch()..start();
   status.show('running build hooks');
   await runBuildHooks(sdk);
   if (nativeAssetsFile != null) {
     phases['build hooks'] = hooks.elapsedMilliseconds;
+    markPhase('build hooks');
+  } else if (profileDir != null) {
+    phaseStartNs = developer.Timeline.now * 1000;
   }
 
   // The bundle is only read by the workers, so it builds while the tests
@@ -95,6 +111,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       fingerprintFile.existsSync() &&
       fingerprintFile.readAsStringSync() == fingerprint;
   phases['scan'] = phase.elapsedMilliseconds;
+  markPhase('scan');
 
   phase = Stopwatch()..start();
   var broken = const <String, String>{};
@@ -138,12 +155,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     }
   }
   phases[compileLabel] = phase.elapsedMilliseconds;
+  markPhase(compileLabel);
 
   phase = Stopwatch()..start();
   status.show('bundling assets');
   final bundled = await assetsRebuilt;
   phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
   phases['wait for assets'] = phase.elapsedMilliseconds;
+  markPhase(bundled ? 'assets' : 'wait for assets');
 
   phase = Stopwatch()..start();
   status.show('starting workers');
@@ -152,10 +171,12 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   status.clear();
   broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
+  markPhase('workers ready');
 
   phase = Stopwatch()..start();
   final results = await pool.runAll(names, options.name);
   phases['tests'] = phase.elapsedMilliseconds;
+  markPhase('tests');
   final coveragePath = options.coveragePath;
   if (coveragePath != null) {
     phase = Stopwatch()..start();
@@ -172,12 +193,18 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(coverage.toLcov());
     phases['coverage'] = phase.elapsedMilliseconds;
+    markPhase('coverage');
   }
   await pool.exit();
   kernelCache.storeTimings();
 
-  final profileDir = profileDirectory;
   if (profileDir != null) {
+    final workerTraces = pool.perfettoTraces;
+    if (workerTraces.isNotEmpty || phaseSlices.isNotEmpty) {
+      File('$profileDir/profile.perfetto-trace')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(encodePerfettoTrace(coordinatorSlices: phaseSlices, workers: workerTraces));
+    }
     File('$profileDir/tests.json')
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(

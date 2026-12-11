@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:test/test.dart';
 
@@ -161,6 +162,23 @@ void main() {
     expect(profile.selfMatching('secondFileWork (work.dart)'), greaterThan(0), reason: profile.describe());
     expect(profile.inclusiveMatching('spawnedIsolateWork (work.dart)'), greaterThan(0), reason: profile.describe());
     expect(profile.selfMatching('spawnedIsolateWork (work.dart)'), greaterThan(0), reason: profile.describe());
+
+    expect(profile.workerTraceFiles, isNotEmpty);
+    expect(profile.mergedTraceFile.existsSync(), isTrue);
+    final mergedBytes = profile.mergedTraceFile.readAsBytesSync();
+    final perfettoSamples = decodePerfettoSamples(mergedBytes);
+    expect(perfettoSamples.length, profile.total);
+    final sampledFunctions = {
+      for (final sample in perfettoSamples)
+        for (final frame in sample.stack) frame.name,
+    };
+    expect(sampledFunctions, containsAll(['firstFileWork', 'secondFileWork', 'spawnedIsolateWork']));
+    final mergedText = utf8.decode(mergedBytes, allowMalformed: true);
+    expect(mergedText, contains('Worker 0'));
+    expect(mergedText, contains('test/first_test.dart'));
+    expect(mergedText, contains('first cpu-heavy test'));
+    expect(mergedText, contains('test/second_test.dart'));
+    expect(mergedText, contains('second cpu-heavy test'));
   });
 
   test('pure Dart preserves startup and declaration samples before READY', () async {
@@ -298,6 +316,14 @@ void main() {
       expect(profile.selfMatching('flutterWidgetWork (work.dart)'), greaterThan(0), reason: profile.describe());
       expect(profile.inclusiveMatching('flutterSpawnedWork (work.dart)'), greaterThan(0), reason: profile.describe());
       expect(profile.selfMatching('flutterSpawnedWork (work.dart)'), greaterThan(0), reason: profile.describe());
+      expect(profile.mergedTraceFile.existsSync(), isTrue);
+      final flutterSamples = decodePerfettoSamples(profile.mergedTraceFile.readAsBytesSync());
+      expect(flutterSamples.length, profile.total);
+      final flutterFunctions = {
+        for (final sample in flutterSamples)
+          for (final frame in sample.stack) frame.name,
+      };
+      expect(flutterFunctions, containsAll(['flutterUnitWork', 'flutterWidgetWork', 'flutterSpawnedWork']));
 
       // Verify startup/declaration samples before READY are preserved on Flutter too.
       final startup = await runProfiled(flutterProjectRoot, [
@@ -332,6 +358,8 @@ String? _locateFlutterBinary() {
 class _ProfileSummary {
   _ProfileSummary({
     required this.workerFiles,
+    required this.workerTraceFiles,
+    required this.mergedTraceFile,
     required this.testsJsonExists,
     required this.total,
     required this.self,
@@ -343,6 +371,11 @@ class _ProfileSummary {
       for (final entity in dir.listSync().whereType<File>())
         if (entity.uri.pathSegments.last.startsWith('worker_') && entity.path.endsWith('.json')) entity,
     ];
+    final workerTraceFiles = [
+      for (final entity in dir.listSync().whereType<File>())
+        if (entity.uri.pathSegments.last.startsWith('worker_') && entity.path.endsWith('.perfetto-trace')) entity,
+    ];
+    final mergedTraceFile = File('${dir.path}/profile.perfetto-trace');
     final testsJsonExists = File('${dir.path}/tests.json').existsSync();
     var total = 0;
     final self = <String, int>{};
@@ -361,6 +394,8 @@ class _ProfileSummary {
     }
     return _ProfileSummary(
       workerFiles: workerFiles,
+      workerTraceFiles: workerTraceFiles,
+      mergedTraceFile: mergedTraceFile,
       testsJsonExists: testsJsonExists,
       total: total,
       self: self,
@@ -369,6 +404,8 @@ class _ProfileSummary {
   }
 
   final List<File> workerFiles;
+  final List<File> workerTraceFiles;
+  final File mergedTraceFile;
   final bool testsJsonExists;
   final int total;
   final Map<String, int> self;

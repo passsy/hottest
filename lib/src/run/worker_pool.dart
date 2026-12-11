@@ -7,6 +7,7 @@ import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/file_scheduler.dart';
+import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
@@ -46,7 +47,15 @@ class WorkerPool {
   final Options _options;
   final History _history = History();
   final List<Worker> _workers = [];
+  final List<Worker> _allWorkers = [];
   int _nextId = 0;
+
+  /// Perfetto CPU samples and timeline slices collected across every worker
+  /// started by this pool (available after [exit]).
+  List<PerfettoWorkerTrace> get perfettoTraces => [
+    for (final worker in _allWorkers)
+      if (worker.perfettoTrace case final trace?) trace,
+  ];
 
   /// The test files, like `test/a_test.dart`, whose main threw also alone in
   /// a fresh engine or isolate, with the error. Like `flutter test`, each
@@ -209,8 +218,10 @@ class WorkerPool {
 
   /// A worker starts with [shard] declared, by default with none, and
   /// declares a file when it gets its first test of it.
-  Future<Worker> _spawn({Set<String> shard = const {}}) {
-    return Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
+  Future<Worker> _spawn({Set<String> shard = const {}}) async {
+    final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
+    _allWorkers.add(worker);
+    return worker;
   }
 
   Future<Map<int, TestResult>> runAll(List<String> names, String? filter) async {

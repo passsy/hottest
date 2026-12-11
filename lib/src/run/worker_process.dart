@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/cpu_profile.dart';
+import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -205,8 +206,15 @@ class Worker {
   vm.VmService? _service;
   Future<vm.VmService>? _connecting;
   Future<CpuProfiler?>? _profiler;
+  final List<PerfettoSlice> _slices = [];
+  ({String file, int startNs, int spawnEndNs, List<PerfettoSlice> children})? _openFileSlice;
+  PerfettoWorkerTrace? _perfettoTrace;
   bool _exited = false;
   bool _disposed = false;
+
+  /// CPU samples and timeline slices collected for this worker when
+  /// `HOTTEST_PROFILE` is set, available after [exit] completes.
+  PerfettoWorkerTrace? get perfettoTrace => _perfettoTrace;
 
   Future<Declared> get ready => _ready.future;
 
@@ -280,6 +288,27 @@ class Worker {
         }
       case 'RESULT':
         final map = payload as Map;
+        if (profileDirectory != null && map['startUs'] is int && map['endUs'] is int) {
+          final startNs = (map['startUs']! as int) * 1000;
+          final endNs = (map['endUs']! as int) * 1000;
+          final setUpStart = map['setUpAllStartUs'] is int ? (map['setUpAllStartUs']! as int) * 1000 : null;
+          final setUpEnd = map['setUpAllEndUs'] is int ? (map['setUpAllEndUs']! as int) * 1000 : null;
+          final testSlice = PerfettoSlice(
+            name: (map['testName'] as String?) ?? 'test',
+            startNs: startNs,
+            endNs: endNs,
+            children: [
+              if (setUpStart != null && setUpEnd != null)
+                PerfettoSlice(name: 'setUpAll', startNs: setUpStart, endNs: setUpEnd),
+            ],
+          );
+          final open = _openFileSlice;
+          if (open != null) {
+            open.children.add(testSlice);
+          } else {
+            _slices.add(testSlice);
+          }
+        }
         if (_pending.isEmpty) {
           break;
         }
@@ -301,6 +330,35 @@ class Worker {
             seq: resultSeq++,
           ),
         );
+      case 'SLICE':
+        final map = payload as Map;
+        if (map['startUs'] is int && map['endUs'] is int) {
+          _slices.add(
+            PerfettoSlice(
+              name: map['name'] as String,
+              startNs: (map['startUs']! as int) * 1000,
+              endNs: (map['endUs']! as int) * 1000,
+            ),
+          );
+        }
+      case 'FILE_OPEN':
+        final map = payload as Map;
+        _closeOpenFileSlice();
+        if (map['file'] is String && map['startUs'] is int && map['spawnEndUs'] is int) {
+          final startNs = (map['startUs']! as int) * 1000;
+          final spawnEndNs = (map['spawnEndUs']! as int) * 1000;
+          _openFileSlice = (
+            file: map['file']! as String,
+            startNs: startNs,
+            spawnEndNs: spawnEndNs,
+            children: [PerfettoSlice(name: 'spawn & declare', startNs: startNs, endNs: spawnEndNs)],
+          );
+        }
+      case 'FILE_CLOSE':
+        final map = payload as Map;
+        final closeStartNs = map['closeStartUs'] is int ? (map['closeStartUs']! as int) * 1000 : null;
+        final closeEndNs = map['closeEndUs'] is int ? (map['closeEndUs']! as int) * 1000 : null;
+        _closeOpenFileSlice(closeStartNs: closeStartNs, closeEndNs: closeEndNs);
       case 'TEARING_DOWN':
         _tearingDown = (payload as Map)['file'] as String;
       case 'TORN_DOWN':
@@ -343,10 +401,41 @@ class Worker {
     return _service = service;
   }
 
+  void _closeOpenFileSlice({int? closeStartNs, int? closeEndNs}) {
+    final open = _openFileSlice;
+    if (open == null) {
+      return;
+    }
+    _openFileSlice = null;
+    if (closeStartNs != null && closeEndNs != null && closeEndNs > closeStartNs) {
+      open.children.add(PerfettoSlice(name: 'tearDownAll & close', startNs: closeStartNs, endNs: closeEndNs));
+    }
+    var endNs = closeEndNs ?? open.spawnEndNs;
+    for (final child in open.children) {
+      if (child.endNs > endNs) {
+        endNs = child.endNs;
+      }
+    }
+    _slices.add(PerfettoSlice(name: 'test/${open.file}', startNs: open.startNs, endNs: endNs, children: open.children));
+  }
+
+  void _attachSlices(CpuProfiler profiler) {
+    _closeOpenFileSlice();
+    for (final slice in _slices) {
+      profiler.addSlice(slice);
+    }
+    _slices.clear();
+  }
+
   Future<CpuProfiler?> _startProfiler() async {
     try {
       final service = await _connect();
-      return await CpuProfiler.start(service, setPeriod: !_hasCustomProfilePeriod);
+      return await CpuProfiler.start(
+        service,
+        workerId: id.value,
+        pid: _process.pid,
+        setPeriod: !_hasCustomProfilePeriod,
+      );
     } on Object catch (error, stack) {
       if (!_exited && !_disposed) {
         warn('CPU profiler failed to attach to worker $id: $error\n$stack');
@@ -460,14 +549,20 @@ class Worker {
   Future<void> _exit() async {
     final profiler = await _profiler;
     if (_exited) {
-      if (profiler != null && profiler.total > 0) {
+      if (profiler != null && (profiler.total > 0 || _slices.isNotEmpty || _openFileSlice != null)) {
+        _attachSlices(profiler);
         await profiler.stop('$profileDirectory/worker_$id.json', drainLive: false);
+        _perfettoTrace = profiler.workerTrace;
       }
       await profiler?.close();
       await _disposeService();
       return;
     }
-    await profiler?.stop('$profileDirectory/worker_$id.json');
+    if (profiler != null) {
+      _attachSlices(profiler);
+      await profiler.stop('$profileDirectory/worker_$id.json');
+      _perfettoTrace = profiler.workerTrace;
+    }
     _process.stdin.writeln('EXIT');
     await _bye.future.timeout(const Duration(seconds: 10), onTimeout: kill);
     await profiler?.close();
