@@ -204,6 +204,7 @@ hottest                               # run all tests in test/
 hottest --watch                       # hot-reload on every save
 hottest --watch --name="checkout"     # only matching tests
 hottest test/widgets test/a_test.dart # specific paths
+hottest e2e                           # tests in another folder
 ```
 
 Standard flags match `flutter test` and `dart test`: `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage`, `--dart-define`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.

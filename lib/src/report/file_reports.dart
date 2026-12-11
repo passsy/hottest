@@ -22,7 +22,7 @@ void writeFileReports(
         final declaration = declarations[index];
         final [file, ...name] = declaration.name.split(' ');
         return TestRecord(
-          file: 'test/$file',
+          file: file,
           name: name.join(' '),
           outcome: result.outcome,
           duration: Duration(milliseconds: result.ms),

@@ -24,11 +24,11 @@ void reportOrdered(
 }) {
   final cause = reliesOn == null ? 'the tests before it' : '"$reliesOn"';
   if (!isNew) {
-    stdout.writeln('\n↪ test/$file runs in one worker in order, "$test" relies on $cause. Fix it for parallel speed.');
+    stdout.writeln('\n↪ $file runs in one worker in order, "$test" relies on $cause. Fix it for parallel speed.');
     return;
   }
   stdout
-    ..writeln('\n↪ relies on earlier tests: test/$file "$test"')
+    ..writeln('\n↪ relies on earlier tests: $file "$test"')
     ..writeln('  It fails without $cause and passes after, as dart test and flutter test always run them first.');
   _settingsLines(settings).forEach(stdout.writeln);
   stdout
@@ -117,7 +117,7 @@ void reportTearDownCrashes() {
     final crash = crashes.first;
     final times = crashes.length > 1 ? ', ${crashes.length} times' : '';
     stdout
-      ..writeln('\n⚠ tearDownAll of test/$file crashed its worker (exit code ${crash.exitCode}$times)')
+      ..writeln('\n⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)')
       ..writeln('  The results of its tests stand.');
     final log = crash.log.trim();
     if (log.isNotEmpty) {
@@ -134,7 +134,7 @@ void reportTearDownCrashes() {
 /// around it: `test/a_test.dart "group test"`.
 String testLabel(String fullName) {
   final (file, name) = splitTestName(fullName);
-  return 'test/$file "$name"';
+  return '$file "$name"';
 }
 
 (String, String) splitTestName(String name) {

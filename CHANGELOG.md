@@ -19,6 +19,10 @@
   The advice for such a test no longer suggests `setUp`: each test creates what it needs and cleans it up with `addTearDown`.
 - `--coverage` keeps the lines of tests that ran in a worker before it hung or crashed.
   They were missing from `lcov.info`, as the coverage of a worker was read only at its end.
+- Runs test files outside `test/`, like `flutter test` does: `hottest e2e` or `hottest tool/a_test.dart`.
+  It stopped with "is not in test/". Each file gets the `flutter_test_config.dart` closest to it, and reports name it by its path in the project.
+  A path outside the project stops with "is not in the project".
+  Timings and shared set-ups saved by an earlier version are learned again on the first run.
 
 ## 0.2.0
 

@@ -60,7 +60,9 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   buffer.writeln('Future<void> _main() async {');
   for (var i = 0; i < testFiles.length; i++) {
     final file = testFiles[i];
-    final name = file.substring('test/'.length);
+    // The file's path in the project names it everywhere: in the queue, the
+    // history and the reports.
+    final name = file;
     final config = configs[file];
     final execute = config == null ? '(main) async => main()' : '${configAliases[config]}.testExecutable';
     // The file's declarer wraps the config too, so the config's setUp only

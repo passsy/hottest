@@ -13,12 +13,13 @@ import 'package:hottest/src/project/sdk.dart';
 const usage = '''
 Runs the tests of a Flutter or Dart project in warm workers.
 
-Usage: hottest [options] [test/paths...]
+Usage: hottest [options] [paths...]
        hottest upgrade [version]    Install the latest release, or that one.
        hottest cache [clean | max-size [size]]
                                     Show, delete or limit the kernel cache.
 
-Run it in the project, after pub get. Without paths it runs test/.
+Run it in the project, after pub get. Without paths it runs test/, paths
+may name test files or folders anywhere in the project, like e2e/.
 Options take their value as --name=<value> or --name <value>, a flag turns
 off as --no-<flag>, and -- ends the options.
 

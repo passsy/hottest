@@ -31,13 +31,17 @@ class SharedSetUps {
       final json = jsonDecode(_file.readAsStringSync()) as Map<String, Object?>;
       if (json['analysis'] == _analysis.id) {
         for (final MapEntry(key: file, value: known) in (json['files']! as Map<String, Object?>).entries) {
+          // Gone, or kept by a version that named files relative to test/.
+          if (!File(file).existsSync()) {
+            continue;
+          }
           final entry = known! as Map<String, Object?>;
           final line = entry['line'] as int?;
           _known[file] = _KnownFile(
             hash: entry['hash']! as String,
             setUp: line == null
                 ? null
-                : SharedSetUp(path: 'test/$file', line: line, description: entry['description']! as String),
+                : SharedSetUp(path: file, line: line, description: entry['description']! as String),
           );
         }
       }
@@ -53,7 +57,7 @@ class SharedSetUps {
   var _reading = Future<void>.value();
   var _reportedProblem = false;
 
-  /// What [files] below `test/` share, for those that share something.
+  /// What test [files] share, for those that share something.
   ///
   /// [report] gets the warning when no analyzer reads the tests, once.
   Future<List<SharedSetUp>> of(List<String> files, {required void Function(String line) report}) async {
@@ -81,13 +85,13 @@ class SharedSetUps {
     if (stale.isEmpty) {
       return;
     }
-    final answers = await _analysis.sharedSetUps([for (final file in stale.keys) 'test/$file']);
+    final answers = await _analysis.sharedSetUps(stale.keys.toList());
     if (_analysis.problem != null) {
       // Not kept, a later run with an analyzer reads them.
       return;
     }
     for (final MapEntry(key: file, value: hash) in stale.entries) {
-      _known[file] = _KnownFile(hash: hash, setUp: answers['test/$file']);
+      _known[file] = _KnownFile(hash: hash, setUp: answers[file]);
     }
     try {
       _file
@@ -121,9 +125,9 @@ class _KnownFile {
   final SharedSetUp? setUp;
 }
 
-/// Where [file] below `test/` takes down what its tests share.
+/// Where test [file] takes down what its tests share.
 SharedSetUp tearDownOf(String file) {
-  final path = 'test/$file';
+  final path = file;
   final source = File(path);
   final lines = source.existsSync() ? source.readAsLinesSync() : const <String>[];
   // The line of a helper is not known, the file then counts from its top.
