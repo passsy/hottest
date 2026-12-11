@@ -389,7 +389,12 @@ class WorkerPool {
       }
       // Close the file engine so its tearDownAll releases resources before
       // any retry spawns another engine of the same file.
-      final closed = await _workers[slot].closeEngine();
+      final worker = _workers[slot];
+      final closed = await worker.closeEngine(beforeKill: () => _salvageCoverage(worker));
+      if (worker.hasExited) {
+        // Crashed in a tearDownAll: what ran before counts.
+        await _salvageCoverage(worker);
+      }
       if (!closed) {
         final lastIdx = lastIndexOnSlot[slot];
         if (lastIdx != null) {
@@ -503,9 +508,14 @@ class WorkerPool {
             break;
           }
         }
+        if (!hung && !worker.hasExited) {
+          _snapshotCoverage(worker);
+        }
         if (hung || worker.hasExited) {
           // Hung or crashed: replace the worker. The test already failed.
-          // An idle one exits, so its tearDownAll cleans up.
+          // An idle one exits, so its tearDownAll cleans up. The tests that
+          // passed in it before keep their coverage.
+          await _salvageCoverage(worker);
           await (worker.isIdle ? worker.exit() : worker.kill());
           final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
           await replacement.ready;
@@ -859,7 +869,99 @@ class WorkerPool {
     if (_options.coveragePath == null || !worker.isIdle || worker.hasExited || !_coverageCollected.add(worker)) {
       return;
     }
+    worker.coverageSnapshot = null;
     _finishedCoverage.add(await worker.coverage(packageName()));
+  }
+
+  /// Whether the first snapshot of this pool is underway, which tells what
+  /// one costs.
+  bool _measuringSnapshot = false;
+
+  /// When each worker may take its next snapshot, on [_clock].
+  final Map<Worker, Duration> _nextSnapshot = {};
+
+  /// How long the last snapshot took, null before the first one.
+  Duration? _snapshotCost;
+
+  final Stopwatch _clock = Stopwatch()..start();
+
+  /// Takes a coverage snapshot of [worker] in the background, so the tests
+  /// that ran in it keep their coverage when its process crashes before its
+  /// coverage is collected.
+  ///
+  /// A snapshot of a large package takes hundreds of milliseconds of the
+  /// worker's time, too much for every file. A worker takes one at most every
+  /// 50 times the last one took, about 2% of its time.
+  void _snapshotCoverage(Worker worker) {
+    if (_options.coveragePath == null) {
+      return;
+    }
+    if (_coverageCollected.contains(worker) || worker.snapshotting != null) {
+      return;
+    }
+    if (_measuringSnapshot) {
+      return;
+    }
+    final cost = _snapshotCost;
+    final now = _clock.elapsed;
+    final due = _nextSnapshot.putIfAbsent(worker, () => now + (cost ?? Duration.zero) * 50);
+    if (now < due) {
+      return;
+    }
+    final took = Stopwatch()..start();
+    final measuring = _measuringSnapshot = cost == null;
+    worker.snapshotting = worker
+        .coverage(packageName(), forceCompile: false)
+        .then(
+          (report) {
+            _snapshotCost = took.elapsed;
+            // Collected meanwhile, a later snapshot could have rechecks in it.
+            if (!_coverageCollected.contains(worker)) {
+              worker.coverageSnapshot = report;
+            }
+          },
+          // The worker crashed meanwhile, the snapshot before stays.
+          onError: (Object _) {},
+        )
+        .whenComplete(() {
+          if (measuring) {
+            _measuringSnapshot = false;
+          }
+          worker.snapshotting = null;
+          _nextSnapshot[worker] = _clock.elapsed + (_snapshotCost ?? Duration.zero) * 50;
+        });
+  }
+
+  /// Collects the coverage of [worker] before it is killed: from the worker
+  /// while it still answers, as when a test hung, otherwise from its last
+  /// snapshot, as when its process crashed.
+  ///
+  /// Only for workers whose coverage counts, like a worker of [_retire].
+  Future<void> _salvageCoverage(Worker worker) async {
+    if (_options.coveragePath == null || _coverageCollected.contains(worker)) {
+      return;
+    }
+    if (worker.hasExited) {
+      // One that crashed while its snapshot was underway may still deliver
+      // it, otherwise its connection closed and it fails right away.
+      await worker.snapshotting?.timeout(const Duration(seconds: 5), onTimeout: () {});
+    }
+    if (!_coverageCollected.add(worker)) {
+      return;
+    }
+    var report = worker.coverageSnapshot;
+    worker.coverageSnapshot = null;
+    if (!worker.hasExited) {
+      try {
+        report = await worker.coverage(packageName(), forceCompile: false).timeout(const Duration(seconds: 5));
+      } on Object {
+        // Stuck too deep to answer, or exited meanwhile. The kill that
+        // follows disposes the connection, which ends the request.
+      }
+    }
+    if (report != null) {
+      _finishedCoverage.add(report);
+    }
   }
 
   /// Exits [worker] after its coverage was collected.
@@ -868,12 +970,18 @@ class WorkerPool {
       return;
     }
     if (!worker.isIdle) {
+      await _salvageCoverage(worker);
       await worker.kill();
       return;
     }
     // Run any open file engine's tearDownAll before snapshotting coverage so
     // lines executed in tearDownAll are not missed.
-    await worker.closeEngine();
+    await worker.closeEngine(beforeKill: () => _salvageCoverage(worker));
+    if (worker.hasExited) {
+      // Crashed in a tearDownAll: what ran before counts.
+      await _salvageCoverage(worker);
+      return;
+    }
     if (worker.isIdle && !worker.hasExited) {
       await _collectCoverage(worker);
       await worker.exit();
@@ -929,8 +1037,8 @@ class WorkerPool {
 
   /// Line coverage of the libraries of [package] in every worker.
   ///
-  /// shortcut: misses tests that ran in workers replaced after a crash or
-  /// hang, upgrade by collecting before killing a worker.
+  /// A worker that crashed counts with its last snapshot, so tests that ran
+  /// in it after that snapshot miss, see [_snapshotCoverage].
   Future<List<vm.SourceReport>> coverage(String package) async {
     final ran = _workers.where(
       (w) => w.isReady && !w.hasExited && !_retired.contains(w) && !_coverageCollected.contains(w),
