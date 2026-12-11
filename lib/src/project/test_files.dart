@@ -45,9 +45,25 @@ List<String> selectTestFiles(Options options) {
 /// project's own, like e2e/. The path names the file in the queue, the
 /// history and the reports, so it has to stay inside the project.
 String projectPath(String path) {
-  final segments = path.split('/').where((it) => it.isNotEmpty && it != '.').toList();
-  if (path.startsWith('/') || segments.contains('..') || RegExp('^[A-Za-z]:').hasMatch(path)) {
+  if (path.isEmpty) {
+    throw UsageException('empty path, pass a test file or folder like test/');
+  }
+  if (path.startsWith('/') || RegExp('^[A-Za-z]:').hasMatch(path)) {
     throw UsageException('$path is not in the project, pass a path relative to it');
+  }
+  final segments = <String>[];
+  for (final segment in path.split('/')) {
+    if (segment.isEmpty || segment == '.') {
+      continue;
+    }
+    if (segment == '..') {
+      if (segments.isEmpty) {
+        throw UsageException('$path is not in the project, pass a path relative to it');
+      }
+      segments.removeLast();
+      continue;
+    }
+    segments.add(segment);
   }
   if (segments.isEmpty) {
     throw UsageException('$path is the whole project, pass a folder like test/');

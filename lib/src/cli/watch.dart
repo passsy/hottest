@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -297,11 +296,17 @@ Future<({String? filter, bool restart})> _watchSession(
 
   // Directories watched one by one, where a recursive watch can't be had.
   final watchedDirectories = <String>{};
+  final generatedDirectory = Directory.current.uri.resolve('$outDir/').toFilePath();
 
-  // Package roots of all compiled sources, and the test directory, which
-  // holds test files that are not part of a package.
+  // Package roots of all compiled sources, and the directories of compiled
+  // files outside any package (such as test files in test/, e2e/ or elsewhere).
   watchNewRoots = () {
-    final roots = {'${Directory.current.path}/test', ...compiler.sourcePaths.map(packages.rootOf).nonNulls};
+    final roots = watchRoots(
+      compiler.sourcePaths,
+      packageRootOf: packages.rootOf,
+      generatedDirectory: generatedDirectory,
+      extraDirectories: assetDirectories,
+    );
     watchedRoots.addAll(roots);
     // inotify watches no subdirectories, and Directory.watch on Linux then
     // only reports the files right in a root, none in lib. Each directory
@@ -311,8 +316,8 @@ Future<({String? filter, bool restart})> _watchSession(
     // a restart of the watcher watches it again.
     if (Platform.isLinux) {
       final directories = {
-        '${Directory.current.path}/test',
-        ...compiler.sourcePaths.map((path) => File(path).parent.path),
+        for (final path in compiler.sourcePaths)
+          if (!path.startsWith(generatedDirectory)) File(path).parent.path,
         ...assetDirectories,
       };
       for (final directory in directories.difference(watchedDirectories)) {
@@ -324,8 +329,10 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     for (final root in roots.difference(watchedDirectories)) {
-      watchedDirectories.add(root);
-      subscriptions.add(Directory(root).watch(recursive: true).listen(onChange));
+      if (Directory(root).existsSync()) {
+        watchedDirectories.add(root);
+        subscriptions.add(Directory(root).watch(recursive: true).listen(onChange));
+      }
     }
   };
 
@@ -391,4 +398,40 @@ Future<({String? filter, bool restart})> _watchSession(
   await pool.exit();
   await compiler.quit();
   return (filter: filter, restart: restart);
+}
+
+/// Directories to watch recursively for [sourcePaths]: each compiled package's
+/// root, the directory of each compiled file outside any package (such as test
+/// files anywhere in the project), and [extraDirectories] (such as assets),
+/// leaving out [generatedDirectory] (`build/hottest`) and any directory already
+/// inside another root.
+Set<String> watchRoots(
+  Iterable<String> sourcePaths, {
+  required String? Function(String path) packageRootOf,
+  required String generatedDirectory,
+  Iterable<String> extraDirectories = const [],
+}) {
+  final generated = withSeparator(generatedDirectory);
+  final candidates = <String>{for (final directory in extraDirectories) withoutSlash(directory)};
+  for (final path in sourcePaths) {
+    final packageRoot = packageRootOf(path);
+    if (packageRoot != null) {
+      candidates.add(withoutSlash(packageRoot));
+      continue;
+    }
+    if (path.startsWith(generated)) {
+      continue;
+    }
+    candidates.add(withoutSlash(File(path).parent.path));
+  }
+  // Shortest paths first so a parent root drops its subdirectories.
+  final sorted = candidates.toList()..sort((a, b) => a.length.compareTo(b.length));
+  final roots = <String>{};
+  for (final root in sorted) {
+    if (roots.any((parent) => root.startsWith(withSeparator(parent)))) {
+      continue;
+    }
+    roots.add(root);
+  }
+  return roots;
 }

@@ -143,16 +143,15 @@ String? testOnOf(String testFile) {
 /// or above, up to the project.
 String? configOf(String testFile) {
   var directory = File(testFile).parent.path;
-  while (true) {
+  while (directory != '.') {
     final config = '$directory/flutter_test_config.dart';
     if (File(config).existsSync()) {
       return config;
     }
-    if (directory == '.' || !directory.contains('/')) {
-      return File('flutter_test_config.dart').existsSync() ? 'flutter_test_config.dart' : null;
-    }
-    directory = directory.substring(0, directory.lastIndexOf('/'));
+    final slash = directory.lastIndexOf('/');
+    directory = slash < 0 ? '.' : directory.substring(0, slash);
   }
+  return File('flutter_test_config.dart').existsSync() ? 'flutter_test_config.dart' : null;
 }
 
 /// Keeps the modification time of unchanged files, which the compile
