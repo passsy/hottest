@@ -13,8 +13,15 @@ void reportSharedSetUps(List<SharedSetUp> sharedSetUps, {required bool verbose})
 }
 
 /// Says that [file] runs in one worker because [test] relies on [reliesOn],
-/// or on several tests before it when that is null.
-void reportOrdered(String file, String test, String? reliesOn, {required bool isNew}) {
+/// or on several tests before it when that is null. [settings] are the
+/// Flutter settings that differed at its start, see [differingSettings].
+void reportOrdered(
+  String file,
+  String test,
+  String? reliesOn, {
+  required bool isNew,
+  List<String> settings = const [],
+}) {
   final cause = reliesOn == null ? 'the tests before it' : '"$reliesOn"';
   if (!isNew) {
     stdout.writeln('\n↪ test/$file runs in one worker in order, "$test" relies on $cause. Fix it for parallel speed.');
@@ -22,10 +29,24 @@ void reportOrdered(String file, String test, String? reliesOn, {required bool is
   }
   stdout
     ..writeln('\n↪ relies on earlier tests: test/$file "$test"')
-    ..writeln('  It fails without $cause and passes after, as dart test and flutter test always run them first.')
+    ..writeln('  It fails without $cause and passes after, as dart test and flutter test always run them first.');
+  _settingsLines(settings).forEach(stdout.writeln);
+  stdout
     ..writeln('  The file now runs in one worker in order, until it changes, which costs the parallel speedup.')
-    ..writeln('  Let each test set up what it needs, in setUp or in the test, to run its tests in parallel again.');
+    ..writeln(
+      '  Let each test create what it needs itself and clean it up with addTearDown, to run its tests in parallel again.',
+    );
 }
+
+/// The Flutter settings that differed between a test's run alone and in
+/// order, and how a test puts them back.
+List<String> _settingsLines(List<String> settings) => [
+  if (settings.isNotEmpty) ...[
+    '  Flutter settings at its start:',
+    for (final setting in settings) '    $setting',
+    '  An earlier test changes them without putting them back, as addTearDown(tester.view.reset) would.',
+  ],
+];
 
 /// What happened to a flaky test, only what the run saw: the test it ran
 /// after, and that it passed alone.
@@ -55,6 +76,7 @@ void reportFailures(List<String> names, Map<int, TestResult> results, {bool flut
             ? '✗ ${testLabel(names[index])}\n'
                   '  It failed after earlier tests of its file, and passed alone in a fresh $unit.\n'
                   '  It may depend on state an earlier test of its file left behind, or be flaky itself.'
+                  '${_settingsLines(result.differingSettings).map((line) => '\n$line').join()}'
             : '✗ ${testLabel(names[index])}',
       TestOutcome.flaky =>
         '⚠ flaky: ${testLabel(names[index])}\n'

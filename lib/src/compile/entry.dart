@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'package:hottest/src/compile/flutter_settings.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/test_config.dart';
@@ -39,7 +40,8 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
     buffer
       ..writeln("import 'dart:io' show Directory;")
       ..writeln("import 'dart:ui' as ui;")
-      ..writeln("import 'package:flutter_test/flutter_test.dart';");
+      ..writeln("import 'package:flutter_test/flutter_test.dart';")
+      ..write(flutterSettingsImports);
   }
   for (final MapEntry(key: config, value: alias) in configAliases.entries) {
     buffer.writeln("import '../../$config' as $alias;");
@@ -51,7 +53,9 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   // comparator relative to the file, then the config, which may replace
   // the comparator, around the file's tests.
   if (flutter) {
-    buffer.writeln('final _projectDirectory = Directory.current.uri;');
+    buffer
+      ..writeln('final _projectDirectory = Directory.current.uri;')
+      ..write(flutterSettingsSource);
   }
   buffer.writeln('Future<void> _main() async {');
   for (var i = 0; i < testFiles.length; i++) {
@@ -118,6 +122,7 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
       ..writeln('Future<void> hottestEngineMain() {')
       ..writeln('  startNetwork();')
       ..writeln('  lookupPort = ui.IsolateNameServer.lookupPortByName;')
+      ..writeln('  flutterSettings = _flutterSettings;')
       ..writeln('  return runFileEngine(_main, (main) => main());')
       ..writeln('}');
   }

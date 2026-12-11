@@ -157,6 +157,35 @@ class _NoNetwork extends HttpOverrides {
 void Function(String name, SendPort port)? registerPort;
 SendPort? Function(String name)? lookupPort;
 
+/// Flutter's settings that a test can change and leave to the next one, by
+/// name, set by the entry of a Flutter project in each engine. Empty
+/// without a test binding.
+Map<String, String> Function()? flutterSettings;
+
+/// [flutterSettings] when this engine ran its first test, before the setUpAll
+/// of the file: what a fresh engine starts with.
+Map<String, String>? _initialSettings;
+
+/// The [flutterSettings] that differ from [_initialSettings], each with the
+/// initial value and the current one, to tell why a test fails only in or
+/// only out of order.
+Map<String, List<String?>> _changedSettings() {
+  final read = flutterSettings;
+  if (read == null) {
+    return const {};
+  }
+  final now = read();
+  var initial = _initialSettings;
+  // Without a binding before the first setUpAll, the first time there is one.
+  if (initial == null || initial.isEmpty) {
+    initial = _initialSettings = now;
+  }
+  return {
+    for (final MapEntry(:key, :value) in now.entries)
+      if (initial[key] != value) key: [initial[key], value],
+  };
+}
+
 /// Isolation mode from `HOTTEST_ISOLATION`: `file` (default, a lightweight
 /// Flutter engine or Dart isolate per file inside the warm worker), `test`
 /// (`--isolate-tests`, one per test, running the file's main and setUpAll
@@ -1040,6 +1069,7 @@ Future<void> _runWorker(
     final cpuStart = _threadCpuMicros();
     final stopwatch = Stopwatch()..start();
     final errors = _currentErrors = <String>[];
+    _initialSettings ??= flutterSettings?.call();
     final setUpAllWatch = Stopwatch();
     int? setUpAllStartUs;
     int? setUpAllEndUs;
@@ -1066,6 +1096,7 @@ Future<void> _runWorker(
       }
     }
     skippedWhileRunning = false;
+    final changedSettings = _changedSettings();
     if (errors.isEmpty) {
       errors.addAll(await runLive(test, groups, output));
     }
@@ -1091,6 +1122,7 @@ Future<void> _runWorker(
       },
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(file)) 'tearsDown': true,
+      if (changedSettings.isNotEmpty) 'flutterSettings': changedSettings,
       'errors': errors,
       if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),

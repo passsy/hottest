@@ -30,6 +30,8 @@ class TestResult {
     this.ranInOrder = false,
     this.infraFailure = false,
     this.notRun = false,
+    this.flutterSettings = const {},
+    this.differingSettings = const [],
     this.cpuMs,
     this.processCpuMs,
     this.worker,
@@ -91,6 +93,16 @@ class TestResult {
   /// file, see [TearDownCrash]. Also an [infraFailure], so it never passes.
   final bool notRun;
 
+  /// The Flutter settings that differed at the start of the test from those
+  /// its engine started with, each with the value it started with and the
+  /// one at the start of the test, see `_changedSettings` in `worker.dart`.
+  final Map<String, List<String?>> flutterSettings;
+
+  /// For [reliesOnEarlierTests] and [passedAlone]: how the Flutter settings
+  /// at the start of the test differed between its run alone and its run
+  /// after the earlier tests of its file, see [differingSettings].
+  final List<String> differingSettings;
+
   bool get passed => errors.isEmpty;
 
   TestOutcome get outcome {
@@ -105,4 +117,28 @@ class TestResult {
     }
     return passed ? TestOutcome.passed : TestOutcome.failed;
   }
+}
+
+/// One line per Flutter setting that differed at the start of a test between
+/// its run [alone] and its run [inOrder], after the earlier tests of its
+/// file, from the [TestResult.flutterSettings] of both runs.
+List<String> differingSettings({
+  required Map<String, List<String?>> alone,
+  required Map<String, List<String?>> inOrder,
+}) {
+  // A run that doesn't list a setting had the value its engine started with,
+  // which is the same in every fresh engine.
+  String? atStart(Map<String, List<String?>> run, String name) {
+    if (run.containsKey(name)) {
+      return run[name]!.last;
+    }
+    return alone[name]?.first ?? inOrder[name]?.first;
+  }
+
+  final names = {...alone.keys, ...inOrder.keys}.toList()..sort();
+  return [
+    for (final name in names)
+      if (atStart(alone, name) != atStart(inOrder, name))
+        '$name: ${atStart(alone, name) ?? 'not set'} alone, ${atStart(inOrder, name) ?? 'not set'} after the tests before it',
+  ];
 }
