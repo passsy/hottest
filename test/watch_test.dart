@@ -16,6 +16,38 @@ void main() {
     await _editReloadRerun(fixture, testImport: 'package:test/test.dart', testFunction: 'test');
   });
 
+  test('Dart: watches test files outside test/ with no test/ folder or lib/ import', () async {
+    final fixture = await Fixture.dart('hottest_watch_outside_test_');
+    addTearDown(fixture.dispose);
+    fixture.write('e2e/flow_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  test('e2e flow', () {
+    expect(1, 2);
+  });
+}
+''');
+
+    final watch = await fixture.watch(['--workers=1', 'e2e']);
+    await watch.nextSummary(failed: 1, passed: 0);
+    await watch.next('Watching ');
+
+    fixture.write('e2e/flow_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  test('e2e flow', () {
+    expect(2, 2);
+  });
+}
+''');
+    await watch.next(RegExp(r'^flow_test\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+    await watch.nextSummary(passed: 1);
+    expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('Flutter: hot reloads a change and reruns the tests on it', tags: 'flutter', skip: skipWithoutFlutter, () async {
     final fixture = await Fixture.flutter('hottest_watch_flutter_');
     addTearDown(fixture.dispose);

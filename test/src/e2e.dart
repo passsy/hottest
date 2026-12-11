@@ -233,6 +233,7 @@ void recordRun(String name) {
     );
     final outcomes = <String, ({String result, bool skipped})>{};
     final durations = <String, Duration>{};
+    final suites = <String>{};
     final namesById = <int, String>{};
     final startedAt = <int, int>{};
     if (report.existsSync()) {
@@ -242,6 +243,11 @@ void recordRun(String name) {
         }
         final event = jsonDecode(line) as Map<String, dynamic>;
         switch (event['type']) {
+          case 'suite':
+            final suite = event['suite'] as Map<String, dynamic>;
+            if (suite['path'] case final String path) {
+              suites.add(path);
+            }
           case 'testStart':
             final test = event['test'] as Map<String, dynamic>;
             namesById[test['id'] as int] = test['name'] as String;
@@ -263,6 +269,7 @@ void recordRun(String name) {
       stderr: '${result.stderr}',
       tests: outcomes,
       durations: durations,
+      suites: suites,
     );
   }
 
@@ -292,6 +299,7 @@ class RunOutcome {
     required this.stderr,
     required this.tests,
     required this.durations,
+    required this.suites,
   });
 
   final int exitCode;
@@ -301,6 +309,9 @@ class RunOutcome {
 
   /// How long each test took, as hottest measured it.
   final Map<String, Duration> durations;
+
+  /// Test file paths reported in JSON suite events.
+  final Set<String> suites;
 
   String get combined => 'exit=$exitCode\nstdout:\n$stdout\nstderr:\n$stderr';
 }
