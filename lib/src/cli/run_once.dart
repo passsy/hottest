@@ -278,6 +278,19 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       color: isInteractive,
     ),
   );
+  if (options.isolatePerTest) {
+    final hint = isolateFilesHint(
+      ranTests: results.length - skipped,
+      fileCount: testFiles.length,
+      testBodyMs: testMs,
+      testsPhaseMs: phases['tests'] ?? 0,
+      workers: pool.workersUsed,
+      flutter: sdk.isFlutter,
+    );
+    if (hint != null) {
+      stdout.writeln(hint);
+    }
+  }
   // Where the time went, for logs and for --verbose.
   if (!isInteractive || options.verbose) {
     for (final e in phases.entries) {
