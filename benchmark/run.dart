@@ -568,6 +568,11 @@ bool _sameCounts(Map<String, int>? a, Map<String, int>? b) {
   return a['passed'] == b['passed'] && a['skipped'] == b['skipped'] && a['failed'] == b['failed'];
 }
 
+/// A command line of a test process of either runner. The hottest executable
+/// is `<cache>/native/hottest-<cksum>`, not a checkout named like
+/// `hottest-0470542`.
+final _testProcess = RegExp(r'flutter_tester|frontend_server|/native/hottest-[0-9]+( |$)|flutter_tools\.snapshot');
+
 /// Waits until no test process of either runner is left, like the package
 /// kernels hottest compiles after it exited, so no run pays for another.
 Future<void> _waitIdle() async {
@@ -576,13 +581,13 @@ Future<void> _waitIdle() async {
   }
   final deadline = DateTime.now().add(const Duration(minutes: 10));
   while (DateTime.now().isBefore(deadline)) {
-    final result = await Process.run('pgrep', [
-      '-f',
-      // The hottest executable is `<cache>/native/hottest-<cksum>`, not a
-      // checkout named like `hottest-0470542`.
-      'flutter_tester|frontend_server|/native/hottest-[0-9]+( |\$)|flutter_tools.snapshot',
-    ]);
-    if ((result.stdout as String).trim().isEmpty) {
+    final result = await Process.run('ps', ['-axo', 'command=']);
+    final busy = (result.stdout as String)
+        .split('\n')
+        .where(_testProcess.hasMatch)
+        // An IDE's `flutter daemon` idles for days and runs no tests.
+        .where((command) => !command.contains('flutter_tools.snapshot daemon'));
+    if (busy.isEmpty) {
       return;
     }
     await Future<void>.delayed(const Duration(milliseconds: 200));
