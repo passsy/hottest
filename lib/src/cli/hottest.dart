@@ -41,6 +41,9 @@ Run
                                 file: a file's tests one after another in one, like
                                 flutter test. Faster for many tiny tests, but a test
                                 can see state the tests before it left behind.
+  --isolate-fonts               Recycle Flutter workers that loaded custom fonts
+                                (FontLoader / loadFontFromList) before the next
+                                test or file. Off by default for speed.
   --allow-network               Let tests reach the network, which they can't
                                 by default. Widget tests keep Flutter's mock.
   --dart-define=<KEY=value>     Like flutter test, repeatable.

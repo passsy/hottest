@@ -26,7 +26,16 @@ const valueOptions = {
 };
 
 /// The options without a value, `--no-<name>` turns one off.
-const flagOptions = {'watch', 'allow-network', 'force-compile', 'verbose', 'coverage', 'help', 'version'};
+const flagOptions = {
+  'watch',
+  'allow-network',
+  'force-compile',
+  'verbose',
+  'coverage',
+  'isolate-fonts',
+  'help',
+  'version',
+};
 
 const sdkFlags = ['flutter-sdk', 'flutter-binary', 'flutter-command', 'dart-sdk', 'dart-binary', 'dart-command'];
 
@@ -69,6 +78,7 @@ class Options {
     required this.excludes,
     required this.paths,
     required this.isolation,
+    this.isolateFonts = false,
     required this.verbose,
     required this.totalShards,
     required this.shardIndex,
@@ -135,6 +145,7 @@ class Options {
       forceCompile: args.flag('force-compile'),
       watch: watch,
       isolation: isolation,
+      isolateFonts: args.flag('isolate-fonts'),
       allowNetwork: args.flag('allow-network'),
       verbose: args.flag('verbose'),
       totalShards: totalShards,
@@ -202,6 +213,16 @@ class Options {
   final Isolation isolation;
 
   bool get isolatePerTest => isolation == Isolation.test;
+
+  /// Recycle Flutter workers that loaded custom fonts (`FontLoader` /
+  /// `loadFontFromList`) before running the next isolated unit (next test
+  /// under [Isolation.test], next file under [Isolation.file]).
+  ///
+  /// Off by default because `flutter_tester` shares its native `FontCollection`
+  /// across `Spawn()`ed engines with no unload API (flutter/flutter#78997,
+  /// flutter/flutter#186925; tracked in passsy/hottest#39), and recycling a
+  /// worker per font-loading test drops warm JIT.
+  final bool isolateFonts;
 
   final bool verbose;
 

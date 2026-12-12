@@ -170,6 +170,11 @@ SendPort? Function(String name)? lookupPort;
 /// without a test binding.
 Map<String, String> Function()? flutterSettings;
 
+/// Registers a callback invoked when `loadFontFromList` / `FontLoader.load`
+/// notifies `PaintingBinding.instance.systemFonts`. Returns whether a listener
+/// was attached. Set by the entry of a Flutter project.
+bool Function(void Function() onFontsLoaded)? watchSystemFonts;
+
 /// [flutterSettings] when this engine ran its first test, before the setUpAll
 /// of the file: what a fresh engine starts with.
 Map<String, String>? _initialSettings;
@@ -1080,6 +1085,17 @@ Future<void> _runWorker(
   // A test that skipped itself while it ran, with markTestSkipped, which
   // flutter test reports as skipped, not passed.
   var skippedWhileRunning = false;
+  // Whether this engine has attached a listener to PaintingBinding.systemFonts
+  // and whether any test/setUpAll in it loaded a custom font into the worker's
+  // process-global FontCollection.
+  var watchingFonts = false;
+  var fontsLoaded = false;
+
+  void ensureWatchingFonts() {
+    if (!watchingFonts && watchSystemFonts != null) {
+      watchingFonts = watchSystemFonts!(() => fontsLoaded = true);
+    }
+  }
 
   Future<List<String>> runLiveTest(Test test, List<Group> groups, StringBuffer output) async {
     final liveTest = test.load(suite, groups: groups);
@@ -1210,6 +1226,7 @@ Future<void> _runWorker(
     final stopwatch = Stopwatch()..start();
     final errors = _currentErrors = <String>[];
     _initialSettings ??= flutterSettings?.call();
+    ensureWatchingFonts();
     final setUpAllWatch = Stopwatch();
     int? setUpAllStartUs;
     int? setUpAllEndUs;
@@ -1237,6 +1254,7 @@ Future<void> _runWorker(
     }
     skippedWhileRunning = false;
     final changedSettings = _changedSettings();
+    ensureWatchingFonts();
     if (errors.isEmpty) {
       errors.addAll(await runLive(test, groups, output));
     }
@@ -1273,6 +1291,7 @@ Future<void> _runWorker(
       if (autoClose) 'autoClosing': true,
       if (replyCommands != null) 'commands': replyCommands,
       if (changedSettings.isNotEmpty) 'flutterSettings': changedSettings,
+      if (fontsLoaded) 'fontsLoaded': true,
       'errors': errors,
       if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
