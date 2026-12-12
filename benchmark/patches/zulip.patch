@@ -10,3 +10,62 @@ index da824f87..e1b2369b 100644
        await tester.pumpWidget(
          TestZulipApp(accountId: eg.selfAccount.id,
            navigatorObservers: [transitionDurationObserver],
+diff --git a/test/widgets/content_test.dart b/test/widgets/content_test.dart
+index af863c2c..db1c1a65 100644
+--- a/test/widgets/content_test.dart
++++ b/test/widgets/content_test.dart
+@@ -1344,22 +1344,26 @@ void main() {
+         url: Uri.parse('https://example/'), mode: LaunchMode.inAppBrowserView));
+     }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+ 
+-    testWidgets('multiple links in paragraph', (tester) async {
+-      const fontSize = kBaseFontSize;
++    Offset centerOfChar(WidgetTester tester, String text, int index) {
++      final renderParagraph = tester.renderObject<RenderParagraph>(find.text(text));
++      final box = renderParagraph.getBoxesForSelection(
++        TextSelection(baseOffset: index, extentOffset: index + 1),
++      ).single;
++      return renderParagraph.localToGlobal(box.toRect().center);
++    }
+ 
++    testWidgets('multiple links in paragraph', (tester) async {
+       await prepare(tester,
+         '<p><a href="https://a/">foo</a> bar <a href="https://b/">baz</a></p>');
+-      final base = tester.getTopLeft(find.text('foo bar baz'))
+-        .translate(fontSize/2, fontSize/2); // middle of first letter
+ 
+-      await tester.tapAt(base.translate(5*fontSize, 0)); // "foo bXr baz"
++      await tester.tapAt(centerOfChar(tester, 'foo bar baz', 5)); // "foo bXr baz"
+       check(testBinding.takeLaunchUrlCalls()).isEmpty();
+ 
+-      await tester.tapAt(base.translate(1*fontSize, 0)); // "fXo bar baz"
++      await tester.tapAt(centerOfChar(tester, 'foo bar baz', 1)); // "fXo bar baz"
+       check(testBinding.takeLaunchUrlCalls())
+         .single.equals((url: Uri.parse('https://a/'), mode: LaunchMode.inAppBrowserView));
+ 
+-      await tester.tapAt(base.translate(9*fontSize, 0)); // "foo bar bXz"
++      await tester.tapAt(centerOfChar(tester, 'foo bar baz', 9)); // "foo bar bXz"
+       check(testBinding.takeLaunchUrlCalls())
+         .single.equals((url: Uri.parse('https://b/'), mode: LaunchMode.inAppBrowserView));
+     });
+@@ -1373,18 +1377,14 @@ void main() {
+     });
+ 
+     testWidgets('link containing other spans', (tester) async {
+-      const fontSize = kBaseFontSize;
+-
+       await prepare(tester,
+         '<p><a href="https://a/">two <strong><em><code>words</code></em></strong></a></p>');
+-      final base = tester.getTopLeft(find.text('two words'))
+-        .translate(fontSize/2, fontSize/2); // middle of first letter
+ 
+-      await tester.tapAt(base.translate(1*fontSize, 0)); // "tXo words"
++      await tester.tapAt(centerOfChar(tester, 'two words', 1)); // "tXo words"
+       check(testBinding.takeLaunchUrlCalls())
+         .single.equals((url: Uri.parse('https://a/'), mode: LaunchMode.inAppBrowserView));
+ 
+-      await tester.tapAt(base.translate(6*fontSize, 0)); // "two woXds"
++      await tester.tapAt(centerOfChar(tester, 'two words', 6)); // "two woXds"
+       check(testBinding.takeLaunchUrlCalls())
+         .single.equals((url: Uri.parse('https://a/'), mode: LaunchMode.inAppBrowserView));
+     });

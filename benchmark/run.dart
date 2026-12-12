@@ -190,7 +190,6 @@ Future<void> _main(List<String> arguments) async {
       if (officialRunner != 'very_good') '--reporter=expanded',
       ...runnerArgs,
     ];
-    final hottestExtraArgs = [...?(fixture['hottest_args'] as List?)?.cast<String>()];
     // `flutter test` lets tests reach the network, like Flutter's golden
     // comparator, so hottest gets it too.
     final hottestBase = [
@@ -199,7 +198,6 @@ Future<void> _main(List<String> arguments) async {
       '--allow-network',
       if (isDart) '--dart-binary=$flutterRoot/bin/dart',
       ...runnerArgs,
-      ...hottestExtraArgs,
     ];
     // Files left out on every machine, like goldens that Skia Gold only
     // accepts from Flutter's own CI. Both runners get the same list.

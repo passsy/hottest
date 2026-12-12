@@ -139,9 +139,6 @@
     "sha": "c0bbf7621cd2ecd56e042f1af72e968fc5d5b39f",
     "path": ".",
     "edit": "lib/api/model/model.dart",
-    "flutter": "a29b620b741a1f1a5a0e371c87a59d06f4984865",
-    "hottest_args": [
-      "--isolate-fonts"
-    ]
+    "flutter": "a29b620b741a1f1a5a0e371c87a59d06f4984865"
   }
 }
