@@ -451,7 +451,25 @@ class _FileEngine {
     } finally {
       _onExit.close();
       _replies.close();
-      _isolate?.kill(priority: Isolate.immediate);
+      if (!_exited.isCompleted) {
+        _isolate?.kill(priority: Isolate.immediate);
+      }
+    }
+  }
+
+  /// Finishes closing an engine that is already ending itself right after
+  /// sending its single `RESULT` in per-test isolation.
+  Future<void> finishAutoClose() async {
+    try {
+      if (!_exited.isCompleted) {
+        await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+      }
+    } finally {
+      _onExit.close();
+      _replies.close();
+      if (!_exited.isCompleted) {
+        _isolate?.kill(priority: Isolate.immediate);
+      }
     }
   }
 }
@@ -707,11 +725,26 @@ Future<void> _runWorker(
         }
       : null;
   _FileEngine? engine;
-  Future<void> closeEngine() async {
+  Future<void>? closingEngine;
+  Future<void> awaitClosing() async {
+    final pending = closingEngine;
+    if (pending == null) {
+      return;
+    }
+    closingEngine = null;
+    try {
+      await pending;
+    } finally {
+      _resetDirectory();
+    }
+  }
+
+  Future<void> closeEngine({bool announceTearDown = true}) async {
+    await awaitClosing();
     final current = engine;
     engine = null;
     final closeStartUs = _profiling && relays && current != null ? developer.Timeline.now : null;
-    if (current != null) {
+    if (current != null && announceTearDown) {
       await _announceTearDown(current.file);
     }
     try {
@@ -719,7 +752,9 @@ Future<void> _runWorker(
     } finally {
       _resetDirectory();
       if (current != null) {
-        _announceTornDown();
+        if (announceTearDown) {
+          _announceTornDown();
+        }
         if (closeStartUs != null) {
           stdout.writeln(
             '${protocolPrefix}FILE_CLOSE ${jsonEncode({'closeStartUs': closeStartUs, 'closeEndUs': developer.Timeline.now})}',
@@ -934,6 +969,7 @@ Future<void> _runWorker(
     }
   }
 
+  var autoClosing = false;
   await for (final line in commandStream()) {
     if (line == 'EXIT') {
       break;
@@ -1002,6 +1038,8 @@ Future<void> _runWorker(
           }
         }
         final result = await engine!.run(index, position, expectedName: expectedName);
+        final engineAutoClosing = result.remove('autoClosing') == true;
+        final hasTearDownAll = result.remove('hasTearDownAll') == true;
         final failed = (result['errors']! as List).isNotEmpty && result['skipped'] != true;
         if (failed) {
           result['ranAlone'] = engine!.positions.length == 1;
@@ -1009,13 +1047,23 @@ Future<void> _runWorker(
         }
         send('RESULT', result);
         if (_isolatePerTest) {
-          await closeEngine();
+          if (engineAutoClosing) {
+            // The engine is already ending itself on a fresh timer task;
+            // overlap its exit with the coordinator round-trip and await it
+            // before spawning the next engine or exiting.
+            final current = engine!;
+            engine = null;
+            closingEngine = current.finishAutoClose();
+          } else {
+            await closeEngine(announceTearDown: hasTearDownAll);
+          }
         }
       } on Object catch (error, stack) {
         try {
           await closeEngine();
         } on Object {
           engine = null;
+          closingEngine = null;
           _resetDirectory();
         }
         send('RESULT', {
@@ -1064,7 +1112,18 @@ Future<void> _runWorker(
     }
     final (:test, :groups, name: _) = tests[local];
     if (test.metadata.skip) {
-      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
+      final autoClose = engineCommands != null && _isolatePerTest && !_profiling;
+      send('RESULT', {
+        'index': index,
+        'ms': 0,
+        'errors': const <String>[],
+        'skipped': true,
+        if (autoClose) 'autoClosing': true,
+      });
+      if (autoClose) {
+        autoClosing = true;
+        break;
+      }
       continue;
     }
     final output = StringBuffer();
@@ -1108,6 +1167,8 @@ Future<void> _runWorker(
     _currentErrors = null;
     final testEndUs = _profiling ? developer.Timeline.now : null;
     final processCpuMicros = _profiling ? _processCpuMicros() : null;
+    final hasTearDownAll = tearDownAlls.isNotEmpty || _tearingDown.contains(file);
+    final autoClose = engineCommands != null && _isolatePerTest && !_profiling && !hasTearDownAll;
     send('RESULT', {
       'index': index,
       'ms': stopwatch.elapsedMilliseconds,
@@ -1125,11 +1186,25 @@ Future<void> _runWorker(
       },
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(file)) 'tearsDown': true,
+      if (hasTearDownAll) 'hasTearDownAll': true,
+      if (autoClose) 'autoClosing': true,
       if (changedSettings.isNotEmpty) 'flutterSettings': changedSettings,
       'errors': errors,
       if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
     });
+    if (autoClose) {
+      autoClosing = true;
+      break;
+    }
+  }
+
+  if (autoClosing) {
+    // No tearDownAlls and not profiling: end directly from a fresh timer task
+    // without waiting for an EXIT round-trip or sending BYE.
+    engineCommands!.close();
+    Timer.run(() => Isolate.current.kill(priority: Isolate.immediate));
+    return;
   }
 
   await closeEngine();

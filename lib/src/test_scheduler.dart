@@ -30,9 +30,11 @@ abstract interface class Scheduler {
 /// own fresh engine or isolate.
 ///
 /// Keeps a file's tests on one worker while other files remain, so each worker
-/// process reuses its JIT-compiled code for that file's imports, and freely
-/// steals individual tests from the longest remaining file once workers go
-/// idle or a single file exceeds its share — with no ordering or setup limits.
+/// process reuses its JIT-compiled code for that file's imports. When a single
+/// file exceeds an even share across workers, recruits only enough sticky
+/// helpers (`ceil(leftMs / evenShareMs)`) to bring its per-worker share down
+/// instead of fanning every worker into it, and balances remaining files by
+/// per-worker share at the tail.
 class TestScheduler implements Scheduler {
   /// [testsByFile] in the order to claim files, each file's tests in the order
   /// to run them (longest first, or shuffled). [expectedMs] is how long a test
@@ -58,11 +60,16 @@ class TestScheduler implements Scheduler {
     }
   }
 
+  /// Minimum per-worker share required before recruiting a cold worker into an
+  /// already-claimed file while unclaimed files remain.
+  static const _minHelperShareMs = 1000;
+
   final Map<String, _FileQueue> _files;
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
   final Map<int, Set<String>> _declared;
   final Map<int, String?> _owned = {};
+  final Map<int, Set<String>> _visited = {};
   final Map<int, String> _fileOf = {};
 
   /// How many workers share the tests.
@@ -100,14 +107,18 @@ class TestScheduler implements Scheduler {
   /// The next test for [slot], or null when all tests were handed out.
   int? next(int slot) {
     final owned = _owned[slot];
-    if (owned != null && _files[owned]!.remaining.isNotEmpty) {
-      return _take(owned, _files[owned]!.remaining.removeAt(0));
+    if (owned != null) {
+      if (_files[owned]!.remaining.isNotEmpty) {
+        return _take(owned, _files[owned]!.remaining.removeAt(0));
+      }
+      _release(slot);
     }
     if (_unclaimed.isNotEmpty) {
-      // Help a file whose remaining work already exceeds an even share across
-      // workers before claiming a tiny file.
-      final behind = _longestFile(minMs: remainingMs ~/ max(1, workers));
+      // Recruit a sticky helper only while a file's per-worker remaining work
+      // still exceeds an even share across workers.
+      final behind = _fileNeedingHelp(slot, evenShareMs: remainingMs ~/ max(1, workers));
       if (behind != null) {
+        _assign(slot, behind);
         return _take(behind, _files[behind]!.remaining.removeAt(0));
       }
       final declared = _declared[slot] ?? const {};
@@ -115,7 +126,7 @@ class TestScheduler implements Scheduler {
       if (ownAt >= 0) {
         final file = _unclaimed.removeAt(ownAt);
         _files[file]!.claimed = true;
-        _owned[slot] = file;
+        _assign(slot, file);
         return _take(file, _files[file]!.remaining.removeAt(0));
       }
       while (_unclaimed.isNotEmpty) {
@@ -124,14 +135,15 @@ class TestScheduler implements Scheduler {
           continue;
         }
         _files[file]!.claimed = true;
-        _owned[slot] = file;
+        _assign(slot, file);
         return _take(file, _files[file]!.remaining.removeAt(0));
       }
     }
-    final file = _longestFile();
+    final file = _tailFile(slot);
     if (file == null) {
       return null;
     }
+    _assign(slot, file);
     return _take(file, _files[file]!.remaining.removeAt(0));
   }
 
@@ -143,8 +155,9 @@ class TestScheduler implements Scheduler {
     }
     final file = _fileOf[first]!;
     final batch = [first];
-    // Stolen tests go out one at a time; owned files batch tiny known tests.
-    if (_owned[slot] != file) {
+    // Batch tiny known tests only when this slot is the sole worker on the
+    // file; shared files go out one test at a time so workers finish together.
+    if (_files[file]!.activeSlots.length > 1) {
       return batch;
     }
     final firstEstimate = _expectedMs(first);
@@ -172,9 +185,14 @@ class TestScheduler implements Scheduler {
       if (file == null) {
         continue;
       }
-      _files[file]!.remaining.insert(0, index);
+      final tests = _files[file]!;
+      tests.remaining.insert(0, index);
       _count(file, index, 1);
       _left++;
+      if (tests.activeSlots.isEmpty && tests.claimed) {
+        tests.claimed = false;
+        _unclaimed.insert(0, file);
+      }
     }
     _notify();
   }
@@ -183,6 +201,20 @@ class TestScheduler implements Scheduler {
   void finished(int index, {required int ms, int setUpAllMs = 0}) {
     _finished = (ms: _finished.ms + ms, count: _finished.count + 1);
     _notify();
+  }
+
+  void _assign(int slot, String file) {
+    _release(slot);
+    _owned[slot] = file;
+    _files[file]!.activeSlots.add(slot);
+    (_visited[slot] ??= {}).add(file);
+  }
+
+  void _release(int slot) {
+    final previous = _owned.remove(slot);
+    if (previous != null) {
+      _files[previous]?.activeSlots.remove(slot);
+    }
   }
 
   int _take(String file, int index) {
@@ -196,23 +228,63 @@ class TestScheduler implements Scheduler {
     return index;
   }
 
-  String? _longestFile({int minMs = -1}) {
-    final averageMs = _finished.count == 0 ? 100 : max(1, _finished.ms ~/ _finished.count);
+  int _averageMs() => _finished.count == 0 ? 100 : max(1, _finished.ms ~/ _finished.count);
+
+  int _leftMs(_FileQueue tests, int averageMs) => tests.left.ms + tests.left.unknown * averageMs;
+
+  String? _fileNeedingHelp(int slot, {required int evenShareMs}) {
+    final averageMs = _averageMs();
+    final visited = _visited[slot] ?? const {};
     String? best;
-    var bestMs = minMs;
+    var bestShare = evenShareMs;
+    for (final MapEntry(key: file, value: tests) in _files.entries) {
+      if (!tests.claimed || tests.remaining.length < 2) {
+        continue;
+      }
+      final active = max(1, tests.activeSlots.length);
+      final leftMs = _leftMs(tests, averageMs);
+      final sharePerActive = leftMs ~/ active;
+      if (sharePerActive <= bestShare) {
+        continue;
+      }
+      // Don't recruit a cold worker unless splitting still gives each worker
+      // enough work to amortize loading and JIT-compiling the file.
+      if (!visited.contains(file) && leftMs ~/ (active + 1) < _minHelperShareMs) {
+        continue;
+      }
+      best = file;
+      bestShare = sharePerActive;
+    }
+    return best;
+  }
+
+  String? _tailFile(int slot) {
+    final averageMs = _averageMs();
+    final warm = _visited[slot];
+    if (warm != null && warm.isNotEmpty) {
+      final revisited = _longestPerWorker(averageMs, only: warm);
+      if (revisited != null) {
+        return revisited;
+      }
+    }
+    return _longestPerWorker(averageMs);
+  }
+
+  String? _longestPerWorker(int averageMs, {Set<String>? only}) {
+    String? best;
+    var bestShare = -1;
     for (final MapEntry(key: file, value: tests) in _files.entries) {
       if (tests.remaining.isEmpty) {
         continue;
       }
-      // When stealing early (minMs >= 0), only steal from already-claimed files
-      // with at least 2 tests left so workers claim unclaimed files normally.
-      if (minMs >= 0 && (!tests.claimed || tests.remaining.length < 2)) {
+      if (only != null && !only.contains(file)) {
         continue;
       }
-      final leftMs = tests.left.ms + tests.left.unknown * averageMs;
-      if (leftMs > bestMs) {
+      final active = max(1, tests.activeSlots.length);
+      final share = _leftMs(tests, averageMs) ~/ active;
+      if (share > bestShare) {
         best = file;
-        bestMs = leftMs;
+        bestShare = share;
       }
     }
     return best;
@@ -240,5 +312,6 @@ class _FileQueue {
 
   final List<int> remaining;
   bool claimed = false;
+  final Set<int> activeSlots = {};
   ({int ms, int unknown}) left = (ms: 0, unknown: 0);
 }

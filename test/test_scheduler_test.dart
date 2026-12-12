@@ -37,7 +37,7 @@ void main() {
     expect(scheduler.isDrained, isTrue);
   });
 
-  test('helps a file longer than an even share before claiming shorter files', () {
+  test('helps a file longer than an even share with sticky helpers', () {
     final scheduler = TestScheduler(
       {
         'long_test.dart': [0, 1, 2, 3],
@@ -47,16 +47,76 @@ void main() {
       workers: 2,
     );
     expect(scheduler.nextBatch(1), [0]);
-    // 3000ms left in long_test.dart > even share (3100 ~/ 2 = 1550ms).
+    // 3000ms left in long_test.dart > even share (3100 ~/ 2 = 1550ms), so
+    // worker 2 joins long_test.dart and stays pinned to it until it drains.
     expect(scheduler.nextBatch(2), [1]);
     expect(scheduler.nextBatch(1), [2]);
-    expect(scheduler.nextBatch(2), [4]);
-    expect(scheduler.nextBatch(1), [3]);
+    expect(scheduler.nextBatch(2), [3]);
+    expect(scheduler.nextBatch(1), [4]);
     expect(scheduler.isDrained, isTrue);
   });
 
-  test('batches tiny known tests on owned files while keeping long and stolen tests single', () {
-    final times = {0: 200, 1: 10, 2: 15, 3: 20, 4: 10, 5: 10, 6: 10, 7: 10};
+  test('caps helpers to ceil(leftMs / evenShareMs) instead of fanning every worker into one file', () {
+    // One 90s file (9 tests x 10s) and ten 20s files (2 tests x 10s each) on
+    // 10 workers: total 290s, even share ~29s -> at most 3 workers should join
+    // huge_test.dart, while the other 7 claim their own files.
+    final files = <String, List<int>>{
+      'huge_test.dart': [for (var i = 0; i < 9; i++) i],
+      for (var f = 0; f < 10; f++) 'other_${f}_test.dart': [9 + f * 2, 10 + f * 2],
+    };
+    final scheduler = TestScheduler(files, expectedMs: (_) => 10000, workers: 10);
+    final hugeWorkers = <int>{};
+    for (var slot = 0; slot < 10; slot++) {
+      final batch = scheduler.nextBatch(slot);
+      expect(batch, hasLength(1));
+      if (batch.first < 9) {
+        hugeWorkers.add(slot);
+      }
+    }
+    expect(hugeWorkers, {0, 1, 2});
+  });
+
+  test('does not recruit cold helpers for tiny remaining work while unclaimed files exist', () {
+    // 10 workers, one claimed file with 1500ms left (2 x 750ms) and 9 tiny
+    // unclaimed files (50ms each): even share is ~195ms, but splitting 1500ms
+    // gives each worker only 750ms (< 1000ms floor), so worker 1 claims an
+    // unclaimed file instead.
+    final scheduler = TestScheduler(
+      {
+        'a_test.dart': [0, 1, 2],
+        for (var i = 0; i < 9; i++) 'tiny_${i}_test.dart': [3 + i],
+      },
+      expectedMs: (i) => i < 3 ? 750 : 50,
+      workers: 10,
+    );
+    expect(scheduler.nextBatch(0), [0]);
+    expect(scheduler.nextBatch(1), [3]);
+  });
+
+  test('tail stealing spreads idle workers by per-worker remaining share', () {
+    final scheduler = TestScheduler(
+      {
+        'a_test.dart': [0, 1, 2, 3],
+        'b_test.dart': [4, 5, 6],
+        'c_test.dart': [7],
+      },
+      expectedMs: (_) => 500,
+      workers: 3,
+    );
+    // Initial claims (all below early-help floor): slot 0 -> a (1500ms left),
+    // slot 1 -> b (1000ms left), slot 2 -> c (0ms left).
+    expect(scheduler.nextBatch(0), [0]);
+    expect(scheduler.nextBatch(1), [4]);
+    expect(scheduler.nextBatch(2), [7]);
+    // All files are claimed; slot 2 finishes c and helps a (1500/1 > 1000/1).
+    expect(scheduler.nextBatch(2), [1]);
+    // Now a has 1000ms across 2 workers (500ms/worker) while b has 1000ms on
+    // 1 worker (1000ms/worker), so an idle worker picks b over a.
+    expect(scheduler.nextBatch(3), [5]);
+  });
+
+  test('batches tiny known tests only while a single worker owns the file', () {
+    final times = {0: 10, 1: 15, 2: 20, 3: 10, 4: 10, 5: 10, 6: 10, 7: 10};
     final scheduler = TestScheduler(
       {
         'a_test.dart': [0, 1, 2, 3, 4, 5, 6, 7],
@@ -64,12 +124,12 @@ void main() {
       expectedMs: (i) => times[i],
       workers: 2,
     );
-    expect(scheduler.nextBatch(1), [0]);
-    // Stolen tests go out one at a time.
-    expect(scheduler.nextBatch(2), [1]);
-    // Owned file batches up to budgetMs (15 + 20 + 10 = 45 <= 50) and
-    // remaining/workers limit ((5 + 1) ~/ 2 = 3).
-    expect(scheduler.nextBatch(1), [2, 3, 4]);
+    // Sole owner batches up to budgetMs (10 + 15 + 20 = 45 <= 50) and
+    // remaining/workers limit ((8 + 1) ~/ 2 = 4 -> 3 fit in budget).
+    expect(scheduler.nextBatch(1), [0, 1, 2]);
+    // Once worker 2 joins, the file is shared so tests go out one at a time.
+    expect(scheduler.nextBatch(2), [3]);
+    expect(scheduler.nextBatch(1), [4]);
     expect(scheduler.nextBatch(2), [5]);
     expect(scheduler.nextBatch(1), [6]);
     expect(scheduler.nextBatch(2), [7]);
