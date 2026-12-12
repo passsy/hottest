@@ -5,7 +5,7 @@
 - **Breaking** Every test runs in a fresh isolate or engine of its own by default (`--isolation=test`), so a test passes or fails the same, whichever tests ran before it and whichever worker runs it.
   `--isolation=file` runs the tests of a file one after another in one isolate or engine, like `flutter test`.
   That is faster for thousands of tests that take a millisecond, but a test can see state the tests before it left behind.
-  It replaces `--isolate-tests` and `--isolate-files`, which still work.
+  It replaces `--isolate-files` and `--fresh-worker-per-test` of 0.2.0, which started a fresh worker process per file or per test.
 - Runs the build hooks before it bundles the assets, not at the same time ([#18](https://github.com/passsy/hottest/issues/18)).
   `flutter test` runs the hooks again for the bundle, so a hook that writes into its package directory, like `liquid_glass_renderer`'s shader bundle, failed when both wrote the same file.
   The bundle still builds while the tests compile.

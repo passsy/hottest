@@ -8,10 +8,4 @@ void main() {
     expect(Options.parse(['--isolation=file']).isolation, Isolation.file);
     expect(() => Options.parse(['--isolation=none']), throwsA(isA<UsageException>()));
   });
-
-  test('the flags before --isolation still work', () {
-    expect(Options.parse(['--isolate-files']).isolation, Isolation.file);
-    expect(Options.parse(['--no-isolate-tests']).isolation, Isolation.file);
-    expect(Options.parse(['--isolate-tests']).isolation, Isolation.test);
-  });
 }

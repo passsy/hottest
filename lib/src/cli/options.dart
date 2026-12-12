@@ -26,18 +26,7 @@ const valueOptions = {
 };
 
 /// The options without a value, `--no-<name>` turns one off.
-const flagOptions = {
-  'watch',
-  // Before --isolation, still accepted.
-  'isolate-tests',
-  'isolate-files',
-  'allow-network',
-  'force-compile',
-  'verbose',
-  'coverage',
-  'help',
-  'version',
-};
+const flagOptions = {'watch', 'allow-network', 'force-compile', 'verbose', 'coverage', 'help', 'version'};
 
 const sdkFlags = ['flutter-sdk', 'flutter-binary', 'flutter-command', 'dart-sdk', 'dart-binary', 'dart-command'];
 
@@ -131,7 +120,6 @@ class Options {
     final isolation = switch (value('isolation')) {
       'file' => Isolation.file,
       'test' => Isolation.test,
-      null when args.flag('isolate-files') || !args.flag('isolate-tests', orElse: true) => Isolation.file,
       null => Isolation.test,
       final other => throw UsageException('--isolation takes test or file, got $other'),
     };
