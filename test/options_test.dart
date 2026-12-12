@@ -8,4 +8,10 @@ void main() {
     expect(Options.parse(['--isolation=file']).isolation, Isolation.file);
     expect(() => Options.parse(['--isolation=none']), throwsA(isA<UsageException>()));
   });
+
+  test('--isolate-fonts is off by default and can be toggled', () {
+    expect(Options.parse([]).isolateFonts, isFalse);
+    expect(Options.parse(['--isolate-fonts']).isolateFonts, isTrue);
+    expect(Options.parse(['--isolate-fonts', '--no-isolate-fonts']).isolateFonts, isFalse);
+  });
 }

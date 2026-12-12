@@ -243,6 +243,14 @@ class Worker {
   /// The coverage snapshot underway.
   Future<void>? snapshotting;
 
+  /// If a test loaded custom fonts into this Flutter worker's process-global
+  /// `FontCollection`, the file that loaded them. Because `FontCollection`
+  /// cannot be cleared across `Spawn()`ed engines (flutter/flutter#78997,
+  /// flutter/flutter#186925, passsy/hottest#39), `--isolate-fonts` recycles
+  /// this worker before the next isolated unit (next test under
+  /// `--isolation=test`, next file under `--isolation=file`).
+  String? loadedFontsFile;
+
   String get log => _log.toString();
 
   void _onLine(String line) {
@@ -343,6 +351,7 @@ class Worker {
               for (final MapEntry(:key, :value) in ((map['flutterSettings'] as Map?) ?? const {}).entries)
                 key as String: (value as List).cast<String?>(),
             },
+            fontsLoaded: map['fontsLoaded'] == true,
             cpuMs: map['cpuMs'] as int?,
             processCpuMs: map['processCpuMs'] as int?,
             worker: id,

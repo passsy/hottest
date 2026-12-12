@@ -125,6 +125,7 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
       ..writeln('  startNetwork();')
       ..writeln('  lookupPort = ui.IsolateNameServer.lookupPortByName;')
       ..writeln('  flutterSettings = _flutterSettings;')
+      ..writeln('  watchSystemFonts = _watchSystemFonts;')
       ..writeln('  return runFileEngine(_main, (main) => main());')
       ..writeln('}');
   }

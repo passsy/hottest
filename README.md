@@ -149,6 +149,7 @@ Keep `hottest --watch` running while you code. Both the compiler and the workers
 By default, `hottest` runs every test in its own lightweight Flutter engine (`Spawn`) or Dart isolate (`Isolate.spawn`) inside warm workers, resetting `Directory.current` between tests. Each test starts with fresh Dart statics, singletons (like `GetIt`), and test bindings, so it passes or fails the same no matter which tests ran before it or which worker runs it, while sharing the compiled kernel and warm JIT.
 
 - **`--isolation=file`:** Runs the tests of a file one after another in one engine or isolate, like `flutter test` and `dart test`. Faster for suites of thousands of tests that take a millisecond each, but a test can see state the tests before it left behind. Files stay isolated from each other.
+- **`--isolate-fonts`:** `flutter_tester` shares its native `FontCollection` across spawned engines with no API to unload fonts ([flutter/flutter#78997](https://github.com/flutter/flutter/issues/78997), [flutter/flutter#186925](https://github.com/flutter/flutter/issues/186925), [passsy/hottest#39](https://github.com/passsy/hottest/issues/39)), so fonts loaded via `FontLoader` / `loadFontFromList` persist across tests by default to keep workers warm. Pass `--isolate-fonts` to recycle font-dirty Flutter workers at the active isolation boundary if a suite mixes custom font loading with tests that rely on Flutter's default square Ahem test font.
 
 ### A test passes with `flutter test` but fails with `hottest`
 

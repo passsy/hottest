@@ -13,6 +13,7 @@
 /// the entry compiles on older ones too.
 const flutterSettingsImports = '''
 import 'package:flutter/foundation.dart' as flutter_foundation;
+import 'package:flutter/painting.dart' as flutter_painting;
 import 'package:flutter/scheduler.dart' as flutter_scheduler;
 import 'package:flutter/widgets.dart' as flutter_widgets;
 ''';
@@ -76,6 +77,22 @@ String? _surfaceConstraints(flutter_widgets.WidgetsBinding binding) {
     return set.isEmpty ? null : set.join(', ');
   } on NoSuchMethodError {
     return null;
+  }
+}
+
+/// Registers [onFontsLoaded] on `PaintingBinding.instance.systemFonts` once a
+/// binding is initialized, so the worker detects when a test loads custom fonts
+/// into `flutter_tester`'s process-global `FontCollection`.
+bool _watchSystemFonts(void Function() onFontsLoaded) {
+  if (flutter_foundation.BindingBase.debugBindingType() == null) {
+    return false;
+  }
+  try {
+    final dynamic binding = flutter_painting.PaintingBinding.instance;
+    binding.systemFonts.addListener(onFontsLoaded);
+    return true;
+  } on Object {
+    return false;
   }
 }
 ''';
