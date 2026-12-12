@@ -633,7 +633,9 @@ class WorkerPool {
             break;
           }
         }
-        if (!hung && !worker.hasExited) {
+        // Before recycling below, which also ends the worker.
+        final crashed = hung || worker.hasExited;
+        if (!crashed) {
           _snapshotCoverage(worker);
           // Recycle long-lived flutter_tester workers under per-test isolation
           // to reclaim native C++ Shell allocations leaked by Spawn() (~6-7 MB
@@ -660,7 +662,7 @@ class WorkerPool {
             }
           }
         }
-        if (hung || worker.hasExited) {
+        if (crashed) {
           // Hung or crashed: replace the worker. The test already failed.
           // An idle one exits, so its tearDownAll cleans up. The tests that
           // passed in it before keep their coverage.
