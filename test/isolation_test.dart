@@ -338,6 +338,42 @@ void main() {
   });
 }
 ''');
+
+    // 15. A file whose main() interpolates non-deterministic IDs into test names.
+    writeTest('dynamic_name_test.dart', '''
+import 'dart:math';
+import 'package:test/test.dart';
+
+void main() {
+  final id = 100000 + Random().nextInt(899999);
+  final suffix = 100000 + Random().nextInt(899999);
+  test('dynamic stream \$id topic \$suffix', () => expect(id, greaterThan(0)));
+  test('dynamic second \$id', () => expect(suffix, greaterThan(0)));
+}
+''');
+
+    // 16. A file whose main() omits a test when statics are fresh (must not
+    // silently run a shifted test with the same numeric shape).
+    writeTest('shifted_a_test.dart', '''
+import 'package:fixture/state.dart';
+import 'package:test/test.dart';
+
+void main() {
+  flipped = true;
+  test('sets flipped for shifted_b', () => expect(true, isTrue));
+}
+''');
+    writeTest('shifted_b_test.dart', '''
+import 'package:fixture/state.dart';
+import 'package:test/test.dart';
+
+void main() {
+  if (flipped) {
+    test('case 0', () => expect(true, isTrue));
+  }
+  test('case 1', () => expect(true, isTrue));
+}
+''');
   });
 
   Future<RunOutcome> runHottest(List<String> args) => fixture.run(args);
@@ -583,5 +619,32 @@ void main() {
     final section = lcov.split('end_of_record').firstWhere((s) => s.contains('SF:lib/before_crash.dart'));
     // ranBeforeCrash ran only in the worker that crashed.
     expect(section, contains('DA:1,1'));
+  });
+
+  for (final mode in [
+    const <String>[],
+    ['--isolation=file'],
+  ]) {
+    final label = mode.isEmpty ? 'test isolation' : '--isolation=file';
+    test('tests with non-deterministic numeric IDs in their names pass ($label)', () async {
+      final run = await runHottest([...mode, '--workers=1', 'test/dynamic_name_test.dart']);
+      expect(run.exitCode, 0, reason: run.combined);
+      expect(run.tests.values, everyElement((result: 'success', skipped: false)));
+      expect(run.tests, hasLength(2));
+    });
+  }
+
+  test('missing test whose count shifted does not match a neighbor with the same numeric shape', () async {
+    final run = await runHottest([
+      '--workers=1',
+      '--name',
+      'case 0',
+      'test/shifted_a_test.dart',
+      'test/shifted_b_test.dart',
+    ]);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.tests.keys, ['case 0']);
+    expect(run.tests['case 0'], (result: 'failure', skipped: false));
+    expect(run.stdout, contains('did not declare'));
   });
 }

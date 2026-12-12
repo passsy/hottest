@@ -170,6 +170,11 @@ SendPort? Function(String name)? lookupPort;
 /// without a test binding.
 Map<String, String> Function()? flutterSettings;
 
+/// Registers a callback invoked when `loadFontFromList` / `FontLoader.load`
+/// notifies `PaintingBinding.instance.systemFonts`. Returns whether a listener
+/// was attached. Set by the entry of a Flutter project.
+bool Function(void Function() onFontsLoaded)? watchSystemFonts;
+
 /// [flutterSettings] when this engine ran its first test, before the setUpAll
 /// of the file: what a fresh engine starts with.
 Map<String, String>? _initialSettings;
@@ -223,7 +228,16 @@ void _resetDirectory() {
   Directory.current = dir;
 }
 
-typedef _SingleTest = ({int index, int position, String? expectedName});
+typedef _SingleTest = ({int index, int position, int expectedCount, String? expectedName});
+
+/// Variable tokens in test names (UUIDs, hex literals, numbers) that can change
+/// between declaration and execution when a file's `main()` interpolates random
+/// IDs, timestamps or counters into a test description.
+final _dynamicNameToken = RegExp(
+  r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|0x[0-9a-fA-F]+|\d+',
+);
+
+String _nameShape(String name) => name.replaceAll(_dynamicNameToken, '#');
 
 /// Entrypoint helper for a spawned Flutter engine (`hottestEngineMain` in
 /// `entry.dart`). Completes the handshake over `IsolateNameServer` without
@@ -251,8 +265,13 @@ Future<void> runFileEngine(
     final file = config[0]! as String;
     final locate = config[1]! as bool;
     final reportDeclarations = config.length <= 2 || config[2]! as bool;
-    final _SingleTest? singleTest = config.length > 5 && config[3] != null
-        ? (index: config[3]! as int, position: config[4]! as int, expectedName: config[5] as String?)
+    final _SingleTest? singleTest = config.length > 6 && config[3] != null
+        ? (
+            index: config[3]! as int,
+            position: config[4]! as int,
+            expectedCount: config[5]! as int,
+            expectedName: config[6] as String?,
+          )
         : null;
     await _runInZone(
       () => _runWorker(
@@ -500,7 +519,15 @@ class _FileEngine {
         if (isolate == null && first.length > 2 && first[2] is SendPort) {
           isolate = Isolate(first[2]! as SendPort)..addOnExitListener(onExit.sendPort);
         }
-        commands.send([file, false, false, singleTest.index, singleTest.position, singleTest.expectedName]);
+        commands.send([
+          file,
+          false,
+          false,
+          singleTest.index,
+          singleTest.position,
+          singleTest.expectedCount,
+          singleTest.expectedName,
+        ]);
       }
       final hasResult = await Future.any<bool>([iterator.moveNext(), exited.future.then((_) => false)]);
       if (!hasResult) {
@@ -564,10 +591,10 @@ class _FileEngine {
   bool get ranInOrder => positions.indexed.every((it) => it.$1 == it.$2);
 
   /// Runs the test at [position] of [file] and returns its RESULT.
-  Future<Map<String, Object?>> run(int index, int position, {String? expectedName}) {
+  Future<Map<String, Object?>> run(int index, int position, int expectedCount, {String? expectedName}) {
     positions.add(position);
     final suffix = expectedName == null ? '' : '\t${jsonEncode(expectedName)}';
-    _commands!.send('RUN $index $position $file$suffix');
+    _commands!.send('RUN $index $position $expectedCount $file$suffix');
     return _next('RESULT');
   }
 
@@ -1080,6 +1107,17 @@ Future<void> _runWorker(
   // A test that skipped itself while it ran, with markTestSkipped, which
   // flutter test reports as skipped, not passed.
   var skippedWhileRunning = false;
+  // Whether this engine has attached a listener to PaintingBinding.systemFonts
+  // and whether any test/setUpAll in it loaded a custom font into the worker's
+  // process-global FontCollection.
+  var watchingFonts = false;
+  var fontsLoaded = false;
+
+  void ensureWatchingFonts() {
+    if (!watchingFonts && watchSystemFonts != null) {
+      watchingFonts = watchSystemFonts!(() => fontsLoaded = true);
+    }
+  }
 
   Future<List<String>> runLiveTest(Test test, List<Group> groups, StringBuffer output) async {
     final liveTest = test.load(suite, groups: groups);
@@ -1133,6 +1171,7 @@ Future<void> _runWorker(
   Future<bool> executeDeclaredTest(
     int index,
     int position,
+    int expectedCount,
     String file,
     String? expectedName, {
     required bool filtered,
@@ -1170,7 +1209,17 @@ Future<void> _runWorker(
         local = ofFile[position];
       } else if (expectedName != null) {
         final byName = ofFile.where((i) => tests[i].name == expectedName).firstOrNull;
-        if (byName == null) {
+        if (byName != null) {
+          local = byName;
+        } else if (position < ofFile.length &&
+            ofFile.length == expectedCount &&
+            _nameShape(tests[ofFile[position]].name) == _nameShape(expectedName)) {
+          // A file's main() interpolated non-deterministic values (e.g. Random()
+          // IDs, timestamps, counters) into test names, so exact name lookup
+          // missed, but this isolate declared the same number of tests with the
+          // same name shape at this position.
+          local = ofFile[position];
+        } else {
           final autoClose = engineFile != null && _isolatePerTest && !_profiling;
           send('RESULT', {
             'index': index,
@@ -1180,7 +1229,6 @@ Future<void> _runWorker(
           });
           return autoClose;
         }
-        local = byName;
       } else {
         final autoClose = engineFile != null && _isolatePerTest && !_profiling;
         send('RESULT', {
@@ -1210,6 +1258,7 @@ Future<void> _runWorker(
     final stopwatch = Stopwatch()..start();
     final errors = _currentErrors = <String>[];
     _initialSettings ??= flutterSettings?.call();
+    ensureWatchingFonts();
     final setUpAllWatch = Stopwatch();
     int? setUpAllStartUs;
     int? setUpAllEndUs;
@@ -1237,6 +1286,7 @@ Future<void> _runWorker(
     }
     skippedWhileRunning = false;
     final changedSettings = _changedSettings();
+    ensureWatchingFonts();
     if (errors.isEmpty) {
       errors.addAll(await runLive(test, groups, output));
     }
@@ -1273,6 +1323,7 @@ Future<void> _runWorker(
       if (autoClose) 'autoClosing': true,
       if (replyCommands != null) 'commands': replyCommands,
       if (changedSettings.isNotEmpty) 'flutterSettings': changedSettings,
+      if (fontsLoaded) 'fontsLoaded': true,
       'errors': errors,
       if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
@@ -1285,6 +1336,7 @@ Future<void> _runWorker(
     autoClosing = await executeDeclaredTest(
       singleTest.index,
       singleTest.position,
+      singleTest.expectedCount,
       engineFile,
       singleTest.expectedName,
       filtered: true,
@@ -1379,7 +1431,7 @@ Future<void> _runWorker(
       if (!line.startsWith('RUN ')) {
         continue;
       }
-      // `RUN <index> <position> <file>[\t<jsonName>]`: the test at that
+      // `RUN <index> <position> <count> <file>[\t<jsonName>]`: the test at that
       // position of the file, which its engine or isolate declares.
       final body = line.substring(4);
       final tab = body.indexOf('\t');
@@ -1388,7 +1440,8 @@ Future<void> _runWorker(
       final parts = header.split(' ');
       final index = int.parse(parts[0]);
       final position = int.parse(parts[1]);
-      final file = parts.sublist(2).join(' ');
+      final expectedCount = int.parse(parts[2]);
+      final file = parts.sublist(3).join(' ');
       if (relays) {
         try {
           final Map<String, Object?> result;
@@ -1398,7 +1451,7 @@ Future<void> _runWorker(
               file,
               testMain,
               testExecutable,
-              singleTest: (index: index, position: position, expectedName: expectedName),
+              singleTest: (index: index, position: position, expectedCount: expectedCount, expectedName: expectedName),
             );
             engine = ran.engine;
             result = ran.result;
@@ -1411,7 +1464,7 @@ Future<void> _runWorker(
                 send('FILE_OPEN', {'file': file, 'startUs': fileStartUs, 'spawnEndUs': developer.Timeline.now});
               }
             }
-            result = await engine!.run(index, position, expectedName: expectedName);
+            result = await engine!.run(index, position, expectedCount, expectedName: expectedName);
           }
           final engineAutoClosing = result.remove('autoClosing') == true;
           final hasTearDownAll = result.remove('hasTearDownAll') == true;
@@ -1450,7 +1503,7 @@ Future<void> _runWorker(
         }
         continue;
       }
-      if (await executeDeclaredTest(index, position, file, expectedName, filtered: false)) {
+      if (await executeDeclaredTest(index, position, expectedCount, file, expectedName, filtered: false)) {
         autoClosing = true;
         break;
       }

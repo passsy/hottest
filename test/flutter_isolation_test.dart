@@ -101,6 +101,29 @@ void main() {
           expect(run_.stdout, _noFlaky);
           expect(run_.tests, {'a sees fresh statics': passed, 'b sees fresh statics': passed});
         });
+
+        test('a file that loads custom fonts recycles the worker before running another file', () async {
+          fixture
+            ..delete('.font_a_pids')
+            ..delete('.font_b_pid')
+            ..delete('build/hottest/timings.json');
+          final run_ = await run(['test/font_loader_a_test.dart', 'test/font_loader_b_test.dart']);
+          expect(run_.exitCode, 0, reason: run_.combined);
+          expect(run_.stdout, _noFlaky);
+          expect(run_.tests, {
+            'loads a custom font (first)': passed,
+            'loads a custom font (second)': passed,
+            'runs in a clean worker without the custom font': passed,
+          });
+          final aPids = File('${fixture.root}/.font_a_pids').readAsLinesSync().toSet();
+          final bPid = File('${fixture.root}/.font_b_pid').readAsStringSync().trim();
+          expect(aPids, hasLength(1), reason: 'tests of the same font-loading file reuse one worker');
+          expect(
+            bPid,
+            isNot(aPids.single),
+            reason: 'another file must get a recycled worker with clean FontCollection',
+          );
+        });
       });
     }
 
@@ -444,6 +467,35 @@ void main() {
   test('relies on state', () {
     recordRun('relies on state');
     expect(initialized, isTrue);
+  });
+}
+''')
+    ..write('test/font_loader_a_test.dart', '''
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  setUpAll(() async {
+    final loader = FontLoader('CustomTestFont')..addFont(Future.value(ByteData(0)));
+    await loader.load();
+  });
+  testWidgets('loads a custom font (first)', (tester) async {
+    File('.font_a_pids').writeAsStringSync('\$pid\\n', mode: FileMode.append);
+  });
+  testWidgets('loads a custom font (second)', (tester) async {
+    File('.font_a_pids').writeAsStringSync('\$pid\\n', mode: FileMode.append);
+  });
+}
+''')
+    ..write('test/font_loader_b_test.dart', '''
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('runs in a clean worker without the custom font', (tester) async {
+    File('.font_b_pid').writeAsStringSync('\$pid');
   });
 }
 ''');

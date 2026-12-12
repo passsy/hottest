@@ -189,7 +189,7 @@ class WorkerPool {
   String _address(int index) {
     final name = declarations[index].name;
     final file = splitTestName(name).$1;
-    return '$index ${index - _firstOfFile[file]!} $file\t${jsonEncode(name)}';
+    return '$index ${index - _firstOfFile[file]!} ${_countOfFile[file]!} $file\t${jsonEncode(name)}';
   }
 
   /// Only file reports list where tests are. That takes a stack trace per
@@ -551,7 +551,17 @@ class WorkerPool {
           await scheduler.changed;
           continue;
         }
-        final worker = _workers[slot];
+        var worker = _workers[slot];
+        final batchFile = splitTestName(names[batch.first]).$1;
+        if (worker.loadedFontsFile != null && worker.loadedFontsFile != batchFile) {
+          // flutter_tester's native FontCollection is shared across Spawn()ed
+          // engines in the same worker process and cannot be cleared, so
+          // recycle the worker before running tests from a different file.
+          await _retire(worker);
+          worker = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
+          await worker.ready;
+          enginesOnSlot[slot] = 0;
+        }
         if (rampUps > 0) {
           rampUps--;
           rampUp();
@@ -607,6 +617,9 @@ class WorkerPool {
           }
           results[index] = result;
           lastIndexOnSlot[slot] = index;
+          if (result.fontsLoaded) {
+            worker.loadedFontsFile = file;
+          }
           // The round trip, as thousands of tiny tests take mostly that.
           // Known with the first test of the file, before it is shared.
           if (fileScheduler != null) {
@@ -769,7 +782,8 @@ class WorkerPool {
           required bool taintOnFalse,
         }) async {
           final pool = allowPhase2Pool && phase2Workers.isNotEmpty ? phase2Workers : retryWorkers;
-          final borrowed = pool.isNotEmpty ? pool.removeLast() : null;
+          final cleanIndex = pool.lastIndexWhere((w) => w.loadedFontsFile == null || w.loadedFontsFile == file);
+          final borrowed = cleanIndex >= 0 ? pool.removeAt(cleanIndex) : null;
           final worker = borrowed ?? await _spawn();
           if (borrowed == null) {
             await worker.ready;
@@ -801,14 +815,18 @@ class WorkerPool {
         final canCheckOrder = filter == null && _options.totalShards == 1 && _options.seed == null;
         final collectCov = _options.coveragePath != null;
 
-        Future<TestResult> runOneOn(Worker worker, int index) {
+        Future<TestResult> runOneOn(Worker worker, int index) async {
           final running = worker.runBatch([_address(index)]).single;
-          return untilHung(
+          final result = await untilHung(
             running,
             declarations[index].timeoutMs,
             (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true),
             maxLimit: rerunLimit(_historyTimingMs(names, index)),
           );
+          if (result.fontsLoaded) {
+            worker.loadedFontsFile = splitTestName(names[index]).$1;
+          }
+          return result;
         }
 
         // Phase 1: retries that can change a test to passing/flaky (split-file
