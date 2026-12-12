@@ -44,3 +44,51 @@ int usableProcessors({required int online, String? status, String? cpuMax}) {
   }
   return max(1, usable);
 }
+
+int? _cachedMemoryBytes;
+bool _memoryChecked = false;
+
+/// Total physical (or container-capped) memory in bytes available to this
+/// machine, or null when it cannot be determined.
+int? availableMemoryBytes() {
+  if (_memoryChecked) {
+    return _cachedMemoryBytes;
+  }
+  _memoryChecked = true;
+  if (Platform.isMacOS) {
+    try {
+      final result = Process.runSync('sysctl', ['-n', 'hw.memsize']);
+      if (result.exitCode == 0) {
+        _cachedMemoryBytes = int.tryParse((result.stdout as String).trim());
+      }
+    } on ProcessException {
+      // Ignore; return null.
+    }
+    return _cachedMemoryBytes;
+  }
+  if (Platform.isLinux) {
+    return _cachedMemoryBytes = usableMemoryBytes(
+      meminfo: _read('/proc/meminfo'),
+      memoryMax: _read('/sys/fs/cgroup/memory.max'),
+    );
+  }
+  return null;
+}
+
+/// The smaller of `MemTotal` from `/proc/meminfo` and cgroup v2 `memory.max`,
+/// in bytes, or null when neither is available.
+int? usableMemoryBytes({String? meminfo, String? memoryMax}) {
+  int? usable;
+  final totalMatch = RegExp(r'^MemTotal:\s+(\d+)\s+kB', multiLine: true).firstMatch(meminfo ?? '');
+  if (totalMatch != null) {
+    final kb = int.tryParse(totalMatch.group(1)!);
+    if (kb != null && kb > 0) {
+      usable = kb * 1024;
+    }
+  }
+  final maxBytes = int.tryParse((memoryMax ?? '').trim());
+  if (maxBytes != null && maxBytes > 0) {
+    usable = usable == null ? maxBytes : min(usable, maxBytes);
+  }
+  return usable;
+}

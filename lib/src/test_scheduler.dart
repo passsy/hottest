@@ -15,6 +15,10 @@ abstract interface class Scheduler {
   /// The estimated time left of all tests not yet handed out.
   int get remainingMs;
 
+  /// How many workers share the tests.
+  int get workers;
+  set workers(int count);
+
   /// Hands out one or more tests for [slot], empty when none is free right now.
   List<int> nextBatch(int slot, {int budgetMs = 50, int maxCount = 100});
 
@@ -76,6 +80,7 @@ class TestScheduler implements Scheduler {
   final Map<int, String> _fileOf = {};
 
   /// How many workers share the tests.
+  @override
   int workers;
   int _left;
 

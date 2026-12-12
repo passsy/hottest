@@ -67,6 +67,7 @@ enum Isolation { file, test }
 class Options {
   Options({
     required this.workers,
+    this.autoScaleWorkers = false,
     this.dartDefines = const [],
     required this.dartFlags,
     required this.name,
@@ -128,8 +129,10 @@ class Options {
     final isolation = args.flag('isolate-files') || !args.flag('isolate-tests', orElse: true)
         ? Isolation.file
         : Isolation.test;
+    final explicitWorkers = int.tryParse(value('workers') ?? '');
     return Options(
-      workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
+      workers: explicitWorkers ?? defaultWorkers,
+      autoScaleWorkers: explicitWorkers == null && !watch,
       dartDefines: args.all('dart-define'),
       dartFlags: value('dart-flags'),
       name: value('name'),
@@ -169,6 +172,11 @@ class Options {
   }
 
   final int workers;
+
+  /// Whether the pool may add extra workers mid-run when observed worker CPU
+  /// stays far below available cores (disabled when `--workers` or `--watch`
+  /// is passed).
+  final bool autoScaleWorkers;
 
   /// Internal: the pid of the run to fill the package kernels after.
   final int? fillPackageKernelsAfter;

@@ -56,6 +56,7 @@ class FileScheduler implements Scheduler {
 
   /// How many workers share the tests, more when another pool hands its
   /// slots over.
+  @override
   int workers;
   int _left;
 

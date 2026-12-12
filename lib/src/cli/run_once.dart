@@ -170,8 +170,13 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
   final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: resourceDir != null ? total : null);
-  final resourceMonitor = resourceDir != null
-      ? (ResourceMonitor(clock: total, liveWorkers: () => pool.liveWorkerPids)..start())
+  final monitorResources = resourceDir != null || options.autoScaleWorkers;
+  final resourceMonitor = monitorResources
+      ? (ResourceMonitor(
+          clock: total,
+          liveWorkers: () => pool.liveWorkerPids,
+          interval: resourceDir != null ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
+        )..start())
       : null;
   final names = await pool.start();
   status.clear();
@@ -180,7 +185,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  final results = await pool.runAll(names, options.name);
+  final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor);
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');
   final coveragePath = options.coveragePath;

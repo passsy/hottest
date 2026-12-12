@@ -22,6 +22,7 @@ import 'package:hottest/src/run/timeouts.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:hottest/src/test_scheduler.dart';
+import 'package:hottest/src/worker_scaler.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
 /// Warm workers that pull tests from a shared queue.
@@ -76,9 +77,9 @@ class WorkerPool {
   /// counts as a failed test.
   final Map<String, String> undeclarable = {};
 
-  /// The workers that ran tests at the same time, fewer than --workers when
+  /// The workers that ran tests at the same time, fewer than [slots] when
   /// the ramp up was faster than the suite.
-  int get workersUsed => min(_options.workers, _workers.length);
+  int get workersUsed => min(slots, _workers.length);
 
   /// The tests of the program, in declaration order.
   List<Declaration> declarations = const [];
@@ -249,7 +250,7 @@ class WorkerPool {
     return worker;
   }
 
-  Future<Map<int, TestResult>> runAll(List<String> names, String? filter) async {
+  Future<Map<int, TestResult>> runAll(List<String> names, String? filter, {ResourceMonitor? resourceMonitor}) async {
     final seed = _options.seed;
     if (seed != null) {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
@@ -261,7 +262,14 @@ class WorkerPool {
     try {
       // With one slot, one worker at a time runs a file's tests. With
       // --isolate-tests every test sets up main() in an engine of its own.
-      results = await _runAll(names, filter, progress, reports, splitsFiles: slots > 1 && !_options.isolatePerTest);
+      results = await _runAll(
+        names,
+        filter,
+        progress,
+        reports,
+        splitsFiles: slots > 1 && !_options.isolatePerTest,
+        resourceMonitor: resourceMonitor,
+      );
     } finally {
       progress.done();
     }
@@ -278,6 +286,7 @@ class WorkerPool {
     Progress progress,
     List<void Function()> reports, {
     required bool splitsFiles,
+    ResourceMonitor? resourceMonitor,
   }) async {
     final selected = [
       for (var i = 0; i < names.length; i++)
@@ -643,9 +652,45 @@ class WorkerPool {
     while (spawned < busy) {
       rampUp();
     }
-    // Ramping up adds drives while they run.
-    for (var i = 0; i < drives.length; i++) {
-      await drives[i];
+    Timer? scalerTimer;
+    var drivesFinished = false;
+    if (_options.autoScaleWorkers && resourceMonitor != null && !Platform.isWindows) {
+      final scaler = AdaptiveWorkerScaler(
+        processors: availableProcessors(),
+        baseWorkers: slots,
+        totalMemoryBytes: availableMemoryBytes(),
+        isFlutter: _sdk.isFlutter,
+      );
+      final runClock = Stopwatch()..start();
+      scalerTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (drivesFinished || scheduler.isDrained) {
+          scalerTimer?.cancel();
+          return;
+        }
+        final add = scaler.workersToAdd(
+          elapsedMs: runClock.elapsedMilliseconds,
+          currentWorkers: spawned,
+          remainingWorkMs: scheduler.remainingMs,
+          samples: resourceMonitor.samples,
+        );
+        if (add <= 0) {
+          return;
+        }
+        slots += add;
+        scheduler.workers = slots;
+        for (var i = 0; i < add; i++) {
+          rampUp();
+        }
+      });
+    }
+    try {
+      // Ramping up adds drives while they run.
+      for (var i = 0; i < drives.length; i++) {
+        await drives[i];
+      }
+    } finally {
+      drivesFinished = true;
+      scalerTimer?.cancel();
     }
     if (_options.watch) {
       // Reloads and reruns go to every worker.
