@@ -322,6 +322,22 @@ void main() {
   });
 }
 ''');
+
+    // 14. A test whose worker crashes only the first time it runs.
+    writeTest('crash_once_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  test('crashes its worker once', () {
+    final marker = File('.crash_once');
+    if (!marker.existsSync()) {
+      marker.writeAsStringSync('crashed');
+      exit(3);
+    }
+  });
+}
+''');
   });
 
   Future<RunOutcome> runHottest(List<String> args) => fixture.run(args);
@@ -529,6 +545,17 @@ void main() {
     expect(run.stdout, isNot(contains('flaky')));
     expect(run.stdout, isNot(contains('after_teardown_crash_test.dart')));
     expect(run.stdout, contains('tearDownAll of test/teardown_crash_test.dart crashed'));
+  });
+
+  test('a test that crashed its worker runs once more in a fresh one', () async {
+    final marker = File('$projectRoot/.crash_once');
+    if (marker.existsSync()) {
+      marker.deleteSync();
+    }
+    final run = await runHottest(['--workers=1', 'test/crash_once_test.dart']);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests['crashes its worker once'], (result: 'success', skipped: false));
+    expect(marker.existsSync(), isTrue, reason: 'it crashed the first time');
   });
 
   test('coverage keeps the lines of tests that passed in a worker before it crashed', () async {

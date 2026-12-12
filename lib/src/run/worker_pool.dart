@@ -418,6 +418,8 @@ class WorkerPool {
     // Last test index run on each slot's main worker, to attach a tearDownAll
     // timeout failure if CLOSE_ENGINE hangs at the end of a drive.
     final lastIndexOnSlot = <int, int>{};
+    // Tests that crashed their worker once, see driveSlot.
+    final crashRetried = <int>{};
     drive = (int slot) async {
       await driveSlot(slot);
       if (!_workers[slot].isIdle) {
@@ -514,10 +516,15 @@ class WorkerPool {
           final (file, name) = splitTestName(names[index]);
           progress.started(worker.id, file, name);
           final roundTrip = Stopwatch()..start();
-          final result = await untilHung(pending[i], declarations[index].timeoutMs, (limit) {
-            hung = true;
-            return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
-          }, maxLimit: isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index)));
+          final result = await untilHung(
+            pending[i],
+            declarations[index].timeoutMs,
+            (limit) {
+              hung = true;
+              return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
+            },
+            maxLimit: isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index)),
+          );
           if (result.notRun) {
             // The tearDownAll of the file before crashed the worker, see
             // tearDownCrashes. This test and the rest of the batch run in
@@ -525,6 +532,17 @@ class WorkerPool {
             progress.stopped(worker.id);
             scheduler.giveBack(batch.sublist(i));
             break;
+          }
+          // Its worker crashed under it, not after it passed.
+          final crashed = !hung && worker.hasExited && result.infraFailure;
+          // Every test already runs alone, so a test that crashed its worker
+          // runs once more in the replacement; crashing again fails it.
+          if (crashed && isolation == Isolation.test) {
+            if (crashRetried.add(index)) {
+              progress.stopped(worker.id);
+              scheduler.giveBack(batch.sublist(i));
+              break;
+            }
           }
           results[index] = result;
           lastIndexOnSlot[slot] = index;

@@ -329,13 +329,12 @@ class _FileEngine {
     Isolate? isolate;
     final onExit = ReceivePort();
     final exited = Completer<void>();
-    unawaited(
-      onExit.first.then((_) {
-        if (!exited.isCompleted) {
-          exited.complete();
-        }
-      }),
-    );
+    // listen, not first: closing the port before the exit is no error.
+    onExit.listen((_) {
+      if (!exited.isCompleted) {
+        exited.complete();
+      }
+    });
     final isFlutter = registerPort != null;
     if (isFlutter) {
       registerPort!(_enginePortName, replies.sendPort);
@@ -443,6 +442,10 @@ class _FileEngine {
         final isolateId = bye?['isolateId'] as String?;
         if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
           await drainIsolate(isolateId);
+        } else if (bye != null && isolateId == null) {
+          // It ends itself between tasks, see _runWorker. Killing it from
+          // here could end it with its microtasks still queued.
+          await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
         }
       }
     } finally {
@@ -1154,7 +1157,11 @@ Future<void> _runWorker(
     // Only this engine ends, a timer or port a test left open keeps it
     // from ending by itself.
     engineCommands.close();
-    Isolate.current.kill();
+    // flutter_tester runs the microtasks of every engine from one shared
+    // queue: an engine that dies with microtasks still queued crashes the
+    // process when they run. A fresh timer task starts with none queued,
+    // and the immediate kill ends the engine before it queues any.
+    Timer.run(() => Isolate.current.kill(priority: Isolate.immediate));
     return;
   }
   exit(0);
