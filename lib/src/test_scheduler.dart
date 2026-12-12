@@ -47,7 +47,9 @@ class TestScheduler implements Scheduler {
     required this._expectedMs,
     this.workers = 1,
     Map<int, Set<String>> declared = const {},
+    Set<String> priority = const {},
   }) : _declared = {...declared},
+       _priority = {...priority},
        _files = {
          for (final MapEntry(:key, :value) in testsByFile.entries) key: _FileQueue([...value]),
        },
@@ -68,6 +70,7 @@ class TestScheduler implements Scheduler {
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
   final Map<int, Set<String>> _declared;
+  final Set<String> _priority;
   final Map<int, String?> _owned = {};
   final Map<int, Set<String>> _visited = {};
   final Map<int, String> _fileOf = {};
@@ -114,6 +117,25 @@ class TestScheduler implements Scheduler {
       _release(slot);
     }
     if (_unclaimed.isNotEmpty) {
+      final declared = _declared[slot] ?? const {};
+      // Claim files that failed last time first (preferring one this slot
+      // declared) so failures show up right away instead of sitting at the tail.
+      if (_priority.isNotEmpty) {
+        final ownPriority = _unclaimed.indexWhere(
+          (file) => _priority.contains(file) && declared.contains(file) && _files[file]!.remaining.isNotEmpty,
+        );
+        final priorityAt = ownPriority >= 0
+            ? ownPriority
+            : _unclaimed.indexWhere((file) => _priority.contains(file) && _files[file]!.remaining.isNotEmpty);
+        if (priorityAt >= 0) {
+          final file = _unclaimed.removeAt(priorityAt);
+          _priority.remove(file);
+          _files[file]!.claimed = true;
+          _assign(slot, file);
+          return _take(file, _files[file]!.remaining.removeAt(0));
+        }
+        _priority.clear();
+      }
       // Recruit a sticky helper only while a file's per-worker remaining work
       // still exceeds an even share across workers.
       final behind = _fileNeedingHelp(slot, evenShareMs: remainingMs ~/ max(1, workers));
@@ -121,7 +143,6 @@ class TestScheduler implements Scheduler {
         _assign(slot, behind);
         return _take(behind, _files[behind]!.remaining.removeAt(0));
       }
-      final declared = _declared[slot] ?? const {};
       final ownAt = _unclaimed.indexWhere((file) => declared.contains(file) && _files[file]!.remaining.isNotEmpty);
       if (ownAt >= 0) {
         final file = _unclaimed.removeAt(ownAt);

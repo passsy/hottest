@@ -288,6 +288,7 @@ class WorkerPool {
         (byFile[splitTestName(names[index]).$1] ??= []).add(index);
       }
       final files = byFile.keys.toList();
+      final failedFiles = <String>{};
       if (seed != null) {
         final random = Random(seed);
         files.shuffle(random);
@@ -295,14 +296,31 @@ class WorkerPool {
           tests.shuffle(random);
         }
       } else {
-        for (final tests in byFile.values) {
+        bool failedLast(int index) {
+          final file = splitTestName(names[index]).$1;
+          final first = _firstOfFile[file];
+          return first != null && _history.failedAt(file, index - first);
+        }
+
+        for (final MapEntry(key: file, value: tests) in byFile.entries) {
+          if (tests.any(failedLast)) {
+            failedFiles.add(file);
+          }
           tests.sort((a, b) {
+            final byFailure = (failedLast(a) ? 0 : 1).compareTo(failedLast(b) ? 0 : 1);
+            if (byFailure != 0) {
+              return byFailure;
+            }
             final byTime = (expectedMs(b) ?? 100).compareTo(expectedMs(a) ?? 100);
             return byTime != 0 ? byTime : a.compareTo(b);
           });
         }
+        int rank(String file) => failedFiles.contains(file) ? 0 : 1;
         int duration(String file) => byFile[file]!.fold(0, (sum, index) => sum + (expectedMs(index) ?? 100));
-        files.sort((a, b) => duration(b).compareTo(duration(a)));
+        files.sort((a, b) {
+          final byFailure = rank(a).compareTo(rank(b));
+          return byFailure != 0 ? byFailure : duration(b).compareTo(duration(a));
+        });
       }
       queue
         ..clear()
@@ -312,6 +330,7 @@ class WorkerPool {
         expectedMs: expectedMs,
         workers: slots,
         declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
+        priority: failedFiles,
       );
     } else {
       // Files run in a worker of their own, in the order of their tests, like
@@ -1056,21 +1075,29 @@ class WorkerPool {
 
   void _remember(List<String> names, Map<int, TestResult> results) {
     final passedMs = <String, Map<int, int>>{};
+    final failedMs = <String, Map<int, int?>>{};
+    final ranPositions = <String, Set<int>>{};
     for (final MapEntry(key: index, value: result) in results.entries) {
-      if (result.outcome != TestOutcome.passed || result.skipped || result.infraFailure) {
-        continue;
-      }
       final file = splitTestName(names[index]).$1;
       final first = _firstOfFile[file];
       if (first == null) {
         continue;
       }
+      final position = index - first;
+      (ranPositions[file] ??= {}).add(position);
       // Under per-test isolation every test pays its own setUpAll; under file
       // isolation setUpAll runs once per file and worker.
       final ms = _options.isolatePerTest ? result.ms : result.ms - result.setUpAllMs;
-      (passedMs[file] ??= {})[index - first] = max(0, ms);
+      if (result.outcome == TestOutcome.failed) {
+        (failedMs[file] ??= {})[position] = result.infraFailure ? null : max(0, ms);
+        continue;
+      }
+      if (result.outcome != TestOutcome.passed || result.skipped || result.infraFailure) {
+        continue;
+      }
+      (passedMs[file] ??= {})[position] = max(0, ms);
     }
-    _history.recordTimings(_countOfFile, passedMs);
+    _history.recordTimings(_countOfFile, passedMs, failedMs: failedMs, ranPositions: ranPositions);
     if (_options.isolatePerTest) {
       return;
     }

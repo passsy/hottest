@@ -14,7 +14,9 @@ String? hashOfTestFile(String file) {
 /// used only for scheduling and progress estimates.
 class History {
   History({String? directory, this.projectRoot}) : _directory = directory ?? outDir {
-    timingsByFile = _readTimings();
+    final loaded = _readTimings();
+    timingsByFile = loaded.files;
+    failedPositions = loaded.failed;
     failed = _readStringSet(_failedFile);
     tearingDown = _readStringSet(_tearingDownFile);
     setUpMs = _readIntMap(_setUpFile);
@@ -33,6 +35,10 @@ class History {
   Map<String, List<int?>> timingsByFile = {};
   final Map<String, List<int?>> _dirtyTimings = {};
   File get _timingsFile => File('$_directory/timings.json');
+
+  /// Positional indices of tests that failed when they last ran, per file.
+  Map<String, Set<int>> failedPositions = {};
+  final Map<String, Set<int>> _dirtyFailed = {};
 
   /// Tests that failed when they last ran (`--isolate-files` only).
   Set<String> failed = {};
@@ -74,17 +80,29 @@ class History {
     return sum;
   }
 
-  /// Updates positional timings for [declaredCounts] using only clean passing
-  /// measurements in [passedMs].
-  void recordTimings(Map<String, int> declaredCounts, Map<String, Map<int, int>> passedMs) {
+  /// Whether test [position] in [file] failed when it last ran.
+  bool failedAt(String file, int position) => failedPositions[file]?.contains(position) ?? false;
+
+  /// Updates positional timings and last-failed positions for [declaredCounts].
+  ///
+  /// Passing measurements in [passedMs] always overwrite previous timings.
+  /// Failing measurements in [failedMs] only fill slots that have never had a
+  /// successful timing yet, so a failing test preserves its last passing time.
+  /// Positions in [ranPositions] that did not fail are cleared from
+  /// [failedPositions].
+  void recordTimings(
+    Map<String, int> declaredCounts,
+    Map<String, Map<int, int>> passedMs, {
+    Map<String, Map<int, int?>> failedMs = const {},
+    Map<String, Set<int>> ranPositions = const {},
+  }) {
     for (final MapEntry(key: file, value: count) in declaredCounts.entries) {
       if (count <= 0 || count > _maxTestsPerFile) {
         continue;
       }
       final existing = timingsByFile[file];
-      final updated = existing != null && existing.length == count
-          ? List<int?>.of(existing)
-          : List<int?>.filled(count, null);
+      final sameCount = existing != null && existing.length == count;
+      final updated = sameCount ? List<int?>.of(existing) : List<int?>.filled(count, null);
       final ofFile = passedMs[file];
       if (ofFile != null) {
         for (final MapEntry(key: position, value: ms) in ofFile.entries) {
@@ -93,8 +111,37 @@ class History {
           }
         }
       }
+      final failedOfFile = failedMs[file];
+      if (failedOfFile != null) {
+        for (final MapEntry(key: position, value: ms) in failedOfFile.entries) {
+          if (ms != null && position >= 0 && position < updated.length && updated[position] == null) {
+            updated[position] = max(0, ms);
+          }
+        }
+      }
       timingsByFile[file] = updated;
       _dirtyTimings[file] = updated;
+
+      final ran = ranPositions[file];
+      if (ran != null || failedOfFile != null || !sameCount) {
+        final nextFailed = sameCount ? {...?failedPositions[file]} : <int>{};
+        if (ran != null) {
+          nextFailed.removeAll(ran);
+        }
+        if (failedOfFile != null) {
+          for (final position in failedOfFile.keys) {
+            if (position >= 0 && position < count) {
+              nextFailed.add(position);
+            }
+          }
+        }
+        if (nextFailed.isEmpty) {
+          failedPositions.remove(file);
+        } else {
+          failedPositions[file] = nextFailed;
+        }
+        _dirtyFailed[file] = nextFailed;
+      }
     }
   }
 
@@ -103,11 +150,29 @@ class History {
   }
 
   void save({required bool isolatePerTest}) {
-    final merged = _readTimings()..addAll(_dirtyTimings);
+    final onDisk = _readTimings();
+    final merged = onDisk.files..addAll(_dirtyTimings);
     merged.removeWhere((file, _) => !_projectFile(file).existsSync());
-    _writeAtomically(_timingsFile, jsonEncode({'version': _timingsVersion, 'files': merged}));
+    final mergedFailed = onDisk.failed;
+    for (final MapEntry(key: file, value: positions) in _dirtyFailed.entries) {
+      if (positions.isEmpty) {
+        mergedFailed.remove(file);
+      } else {
+        mergedFailed[file] = positions;
+      }
+    }
+    mergedFailed.removeWhere((file, _) => !merged.containsKey(file));
+    final payload = <String, Object?>{
+      'version': _timingsVersion,
+      'files': merged,
+      if (mergedFailed.isNotEmpty)
+        'failed': {for (final MapEntry(:key, :value) in mergedFailed.entries) key: (value.toList()..sort())},
+    };
+    _writeAtomically(_timingsFile, jsonEncode(payload));
     _dirtyTimings.clear();
+    _dirtyFailed.clear();
     timingsByFile = merged;
+    failedPositions = mergedFailed;
 
     if (isolatePerTest) {
       return;
@@ -121,18 +186,18 @@ class History {
     _writeAtomically(_tearingDownFile, jsonEncode(tearingDown.toList()..sort()));
   }
 
-  Map<String, List<int?>> _readTimings() {
+  ({Map<String, List<int?>> files, Map<String, Set<int>> failed}) _readTimings() {
     if (!_timingsFile.existsSync()) {
-      return {};
+      return (files: {}, failed: {});
     }
     try {
       final decoded = jsonDecode(_timingsFile.readAsStringSync());
       if (decoded is! Map<String, Object?> || decoded['version'] != _timingsVersion) {
-        return {};
+        return (files: {}, failed: {});
       }
       final files = decoded['files'];
       if (files is! Map<String, Object?>) {
-        return {};
+        return (files: {}, failed: {});
       }
       final result = <String, List<int?>>{};
       for (final MapEntry(key: file, value: raw) in files.entries) {
@@ -155,9 +220,28 @@ class History {
           result[file] = list;
         }
       }
-      return result;
+      final failed = <String, Set<int>>{};
+      final rawFailed = decoded['failed'];
+      if (rawFailed is Map<String, Object?>) {
+        for (final MapEntry(key: file, value: raw) in rawFailed.entries) {
+          final count = result[file]?.length;
+          if (count == null || raw is! List) {
+            continue;
+          }
+          final positions = <int>{};
+          for (final item in raw) {
+            if (item is int && item >= 0 && item < count) {
+              positions.add(item);
+            }
+          }
+          if (positions.isNotEmpty) {
+            failed[file] = positions;
+          }
+        }
+      }
+      return (files: result, failed: failed);
     } on Object {
-      return {};
+      return (files: {}, failed: {});
     }
   }
 

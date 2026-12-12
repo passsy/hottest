@@ -174,4 +174,28 @@ void main() {
     await wait;
     expect(done, isTrue);
   });
+
+  test('claims priority files before passing declared files and early helpers', () {
+    final scheduler = TestScheduler(
+      {
+        'failed_b_test.dart': [0],
+        'failed_a_test.dart': [1],
+        'huge_passing_test.dart': [2, 3, 4, 5],
+      },
+      expectedMs: (i) => i >= 2 ? 10000 : 100,
+      workers: 3,
+      declared: {
+        0: {'huge_passing_test.dart'},
+        1: {'failed_a_test.dart'},
+        2: {'failed_b_test.dart'},
+      },
+      priority: {'failed_a_test.dart', 'failed_b_test.dart'},
+    );
+    // Slot 0 grabs a priority file even though it only declared huge_passing_test.dart.
+    expect(scheduler.nextBatch(0), [0]);
+    // Slot 1 prefers the priority file it declared.
+    expect(scheduler.nextBatch(1), [1]);
+    // Once all priority files are claimed, slot 2 claims the passing file.
+    expect(scheduler.nextBatch(2), [2]);
+  });
 }
