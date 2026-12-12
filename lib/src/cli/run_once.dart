@@ -284,7 +284,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       fileCount: testFiles.length,
       testBodyMs: testMs,
       testsPhaseMs: phases['tests'] ?? 0,
-      workers: pool.workersUsed,
       flutter: sdk.isFlutter,
     );
     if (hint != null) {

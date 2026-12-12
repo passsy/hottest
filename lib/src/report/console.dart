@@ -142,32 +142,27 @@ String testLabel(String fullName) {
   return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));
 }
 
-/// Returns a one-line tip suggesting `--isolate-files` when a per-test run
-/// spent most of its time spawning isolated environments for many tiny tests,
-/// or null when per-test isolation did not dominate the run.
+/// Returns a tip suggesting `--isolate-files` when a per-test run executed
+/// many tiny tests, or null otherwise.
 String? isolateFilesHint({
   required int ranTests,
   required int fileCount,
   required int testBodyMs,
   required int testsPhaseMs,
-  required int workers,
   required bool flutter,
 }) {
-  if (ranTests < 200 || testsPhaseMs < 2000 || fileCount <= 0 || ranTests <= fileCount * 5) {
+  if (ranTests < 200 || testsPhaseMs < 2000 || ranTests <= fileCount) {
     return null;
   }
   final avgTestMs = testBodyMs / ranTests;
   if (avgTestMs > 5) {
     return null;
   }
-  final perWorkerBodyMs = testBodyMs / (workers > 0 ? workers : 1);
-  if (perWorkerBodyMs >= testsPhaseMs * 0.5) {
-    return null;
-  }
   final unit = flutter ? 'engine' : 'isolate';
   final avgLabel = avgTestMs < 1 ? '<1ms' : '${avgTestMs.toStringAsFixed(1)}ms';
   return 'Tip: $ranTests small tests averaged $avgLabel each '
       '(${formatDuration(Duration(milliseconds: testBodyMs))} of test work in '
-      '${formatDuration(Duration(milliseconds: testsPhaseMs))}). '
-      'Try --isolate-files to avoid per-test $unit startup.';
+      '${formatDuration(Duration(milliseconds: testsPhaseMs))}).\n'
+      '  --isolate-files can be faster by reusing one $unit per file, '
+      'at the risk of shared state between tests in the same file.';
 }
