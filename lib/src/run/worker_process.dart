@@ -245,9 +245,10 @@ class Worker {
 
   /// If a test loaded custom fonts into this Flutter worker's process-global
   /// `FontCollection`, the file that loaded them. Because `FontCollection`
-  /// cannot be cleared across `Spawn()`ed engines, this worker is recycled
-  /// before the next isolated unit (next test under `--isolation=test`, next
-  /// file under `--isolation=file`).
+  /// cannot be cleared across `Spawn()`ed engines (flutter/flutter#78997,
+  /// flutter/flutter#186925, passsy/hottest#39), `--isolate-fonts` recycles
+  /// this worker before the next isolated unit (next test under
+  /// `--isolation=test`, next file under `--isolation=file`).
   String? loadedFontsFile;
 
   String get log => _log.toString();

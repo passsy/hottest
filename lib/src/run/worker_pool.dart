@@ -554,12 +554,16 @@ class WorkerPool {
         var worker = _workers[slot];
         final batchFile = splitTestName(names[batch.first]).$1;
         final fontsStale =
-            worker.loadedFontsFile != null && (isolation == Isolation.test || worker.loadedFontsFile != batchFile);
+            _options.isolateFonts &&
+            worker.loadedFontsFile != null &&
+            (isolation == Isolation.test || worker.loadedFontsFile != batchFile);
         if (fontsStale) {
           // flutter_tester's native FontCollection is shared across Spawn()ed
-          // engines in the same worker process and cannot be cleared, so
-          // recycle the worker before the next isolated unit (next test under
-          // --isolation=test, next file under --isolation=file).
+          // engines in the same worker process and cannot be cleared
+          // (flutter/flutter#78997, flutter/flutter#186925, passsy/hottest#39),
+          // so --isolate-fonts recycles the worker before the next isolated
+          // unit (next test under --isolation=test, next file under
+          // --isolation=file).
           await _retire(worker);
           worker = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
           await worker.ready;
@@ -785,7 +789,9 @@ class WorkerPool {
           required bool taintOnFalse,
         }) async {
           final pool = allowPhase2Pool && phase2Workers.isNotEmpty ? phase2Workers : retryWorkers;
-          final cleanIndex = pool.lastIndexWhere((w) => w.loadedFontsFile == null || w.loadedFontsFile == file);
+          final cleanIndex = _options.isolateFonts
+              ? pool.lastIndexWhere((w) => w.loadedFontsFile == null || w.loadedFontsFile == file)
+              : pool.length - 1;
           final borrowed = cleanIndex >= 0 ? pool.removeAt(cleanIndex) : null;
           final worker = borrowed ?? await _spawn();
           if (borrowed == null) {

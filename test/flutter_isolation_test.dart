@@ -102,15 +102,31 @@ void main() {
           expect(run_.tests, {'a sees fresh statics': passed, 'b sees fresh statics': passed});
         });
 
-        test('loading custom fonts recycles the worker at the isolation boundary', () async {
+        test('loading custom fonts reuses workers by default and recycles with --isolate-fonts', () async {
           fixture
             ..delete('.font_a_pids')
             ..delete('.font_b_pid')
             ..delete('build/hottest/timings.json');
-          final run_ = await run(['test/font_loader_a_test.dart', 'test/font_loader_b_test.dart']);
-          expect(run_.exitCode, 0, reason: run_.combined);
-          expect(run_.stdout, _noFlaky);
-          expect(run_.tests, {
+          final shared = await run(['test/font_loader_a_test.dart', 'test/font_loader_b_test.dart']);
+          expect(shared.exitCode, 0, reason: shared.combined);
+          expect(shared.stdout, _noFlaky);
+          final sharedAPids = File('${fixture.root}/.font_a_pids').readAsLinesSync().toSet();
+          final sharedBPid = File('${fixture.root}/.font_b_pid').readAsStringSync().trim();
+          expect(sharedAPids, hasLength(1), reason: 'workers stay warm across font loads by default');
+          expect(sharedBPid, sharedAPids.single, reason: 'workers are not recycled for fonts without --isolate-fonts');
+
+          fixture
+            ..delete('.font_a_pids')
+            ..delete('.font_b_pid')
+            ..delete('build/hottest/timings.json');
+          final isolated = await run([
+            '--isolate-fonts',
+            'test/font_loader_a_test.dart',
+            'test/font_loader_b_test.dart',
+          ]);
+          expect(isolated.exitCode, 0, reason: isolated.combined);
+          expect(isolated.stdout, _noFlaky);
+          expect(isolated.tests, {
             'loads a custom font (first)': passed,
             'loads a custom font (second)': passed,
             'runs in a clean worker without the custom font': passed,
