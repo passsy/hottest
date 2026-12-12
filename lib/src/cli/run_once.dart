@@ -12,6 +12,7 @@ import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
 import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/perfetto_trace.dart';
+import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/paths.dart';
@@ -20,6 +21,7 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/file_reports.dart';
+import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/shared_set_ups.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/test_report.dart';
@@ -166,7 +168,16 @@ Future<int> _runOnce(Options options, StatusLine status) async {
 
   phase = Stopwatch()..start();
   status.show('starting workers');
-  final pool = WorkerPool(sdk, dill, options, testFiles);
+  final resourceDir = resourceProfileDirectory;
+  final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: resourceDir != null ? total : null);
+  final monitorResources = resourceDir != null || options.autoScaleWorkers;
+  final resourceMonitor = monitorResources
+      ? (ResourceMonitor(
+          clock: total,
+          liveWorkers: () => pool.liveWorkerPids,
+          interval: resourceDir != null ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
+        )..start())
+      : null;
   final names = await pool.start();
   status.clear();
   broken = {...broken, ...pool.undeclarable};
@@ -174,7 +185,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  final results = await pool.runAll(names, options.name);
+  final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor);
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');
   final coveragePath = options.coveragePath;
@@ -195,8 +206,25 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     phases['coverage'] = phase.elapsedMilliseconds;
     markPhase('coverage');
   }
+  await resourceMonitor?.stop();
   await pool.exit();
   kernelCache.storeTimings();
+
+  if (resourceDir != null && resourceMonitor != null) {
+    File('$resourceDir/resources.json')
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(
+        jsonEncode(
+          resourceMonitor.toJson(
+            processors: availableProcessors(),
+            workers: pool.workersUsed,
+            totalMs: total.elapsedMilliseconds,
+            testsMs: phases['tests'] ?? 0,
+            tests: pool.timeline,
+          ),
+        ),
+      );
+  }
 
   if (profileDir != null) {
     final workerTraces = pool.perfettoTraces;
@@ -250,6 +278,18 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       color: isInteractive,
     ),
   );
+  if (options.isolatePerTest) {
+    final hint = isolateFilesHint(
+      ranTests: results.length - skipped,
+      fileCount: testFiles.length,
+      testBodyMs: testMs,
+      testsPhaseMs: phases['tests'] ?? 0,
+      flutter: sdk.isFlutter,
+    );
+    if (hint != null) {
+      stdout.writeln(hint);
+    }
+  }
   // Where the time went, for logs and for --verbose.
   if (!isInteractive || options.verbose) {
     for (final e in phases.entries) {
@@ -258,7 +298,20 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     stdout.writeln('  ${'sum of test time'.padRight(18)} ${testMs}ms');
     final cpuMs = results.values.fold<int>(0, (sum, r) => sum + (r.cpuMs ?? 0));
     if (cpuMs > 0) {
-      stdout.writeln('  ${'sum of test cpu'.padRight(18)} ${cpuMs}ms');
+      final testsMs = phases['tests'] ?? 0;
+      final cores = availableProcessors();
+      final utilization = testsMs > 0 && testMs > 0
+          ? ' (${(cpuMs / testsMs).toStringAsFixed(1)} / $cores cores, ${(cpuMs * 100 / testMs).round()}% of worker time)'
+          : '';
+      stdout.writeln('  ${'sum of test cpu'.padRight(18)} ${cpuMs}ms$utilization');
+    }
+    if (resourceMonitor != null && resourceMonitor.samples.isNotEmpty) {
+      final cores = availableProcessors();
+      final peakGb = (resourceMonitor.peakRssBytes / (1024 * 1024 * 1024)).toStringAsFixed(2);
+      stdout.writeln(
+        '  ${'worker cpu'.padRight(18)} avg ${resourceMonitor.avgCpuCores.toStringAsFixed(1)} / $cores cores (peak ${resourceMonitor.peakCpuCores.toStringAsFixed(1)})',
+      );
+      stdout.writeln('  ${'peak worker ram'.padRight(18)} ${peakGb}GB');
     }
     stdout.writeln('  ${'total'.padRight(18)} ${total.elapsedMilliseconds}ms');
     // A hook that runs every time, like for a changed environment variable.

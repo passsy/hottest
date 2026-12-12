@@ -28,10 +28,10 @@ void main() {
       _writeTests(fixture);
     });
 
-    /// Per-file isolation, the default, and `--isolate-tests`.
+    /// Per-test isolation, the default, and `--isolation=file`.
     const modes = {
-      'file isolation': <String>[],
-      '--isolate-tests': ['--isolate-tests'],
+      'test isolation': <String>[],
+      '--isolation=file': ['--isolation=file'],
     };
 
     for (final MapEntry(key: mode, value: modeArgs) in modes.entries) {
@@ -52,8 +52,8 @@ void main() {
           expect(run_.exitCode, 1, reason: run_.combined);
           expect(run_.tests, {'fails then skips on retry': failed});
           // File isolation reruns the failure, which then skips itself.
-          // --isolate-tests runs every test once.
-          expect(fixture.runCounts(), {'failed': 1, if (modeArgs.isEmpty) 'skipped': 1});
+          // Per-test isolation runs every test once.
+          expect(fixture.runCounts(), {'failed': 1, if (modeArgs.isNotEmpty) 'skipped': 1});
         });
 
         test('skip: and markTestSkipped are skipped, never passed or dropped', () async {
@@ -109,7 +109,7 @@ void main() {
         fixture
           ..delete('.flaky_first_marker')
           ..runCounts();
-        final run = await fixture.run(['--workers=1', 'test/flaky_first_test.dart']);
+        final run = await fixture.run(['--isolation=file', '--workers=1', 'test/flaky_first_test.dart']);
         expect(run.exitCode, 0, reason: run.combined);
         expect(run.tests, {'fails once': passed, 'passes': passed});
         expect(run.stdout, contains('flaky: test/flaky_first_test.dart "fails once"'));
@@ -120,7 +120,7 @@ void main() {
 
       test('a test that fails after earlier tests of its file and passes alone still fails', () async {
         fixture.runCounts();
-        final run = await fixture.run(['--workers=1', 'test/intra_file_test.dart']);
+        final run = await fixture.run(['--isolation=file', '--workers=1', 'test/intra_file_test.dart']);
         expect(run.exitCode, 1, reason: run.combined);
         expect(run.tests, {'pollutes a static': passed, 'fails after it, passes alone': failed});
         expect(run.stdout, _noFlaky);
@@ -130,7 +130,7 @@ void main() {
 
       test('a test that fails alone too is a failure, every test runs at most twice', () async {
         fixture.runCounts();
-        final run = await fixture.run(['--workers=1', 'test/broken_test.dart']);
+        final run = await fixture.run(['--isolation=file', '--workers=1', 'test/broken_test.dart']);
         expect(run.exitCode, 1, reason: run.combined);
         expect(run.tests, {for (var i = 0; i < 4; i++) 'broken $i': failed});
         expect(run.stdout, _noFlaky);
@@ -138,24 +138,27 @@ void main() {
         expect(fixture.runCounts(), {for (var i = 0; i < 4; i++) 'broken $i': 2});
       });
 
-      test('--isolate-tests runs every test once and reports a test that relies on an earlier one', () async {
-        fixture.runCounts();
-        final perFile = await fixture.run(['--workers=1', 'test/order_dependent_test.dart']);
-        expect(perFile.exitCode, 0, reason: perFile.combined);
-        expect(perFile.tests, {'sets state': passed, 'relies on state': passed});
-        expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
+      test(
+        'default per-test isolation runs every test once and reports a test that relies on an earlier one',
+        () async {
+          fixture.runCounts();
+          final perFile = await fixture.run(['--isolation=file', '--workers=1', 'test/order_dependent_test.dart']);
+          expect(perFile.exitCode, 0, reason: perFile.combined);
+          expect(perFile.tests, {'sets state': passed, 'relies on state': passed});
+          expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
 
-        final perTest = await fixture.run(['--isolate-tests', '--workers=1', 'test/order_dependent_test.dart']);
-        expect(perTest.exitCode, 1, reason: perTest.combined);
-        expect(perTest.tests, {'sets state': passed, 'relies on state': failed});
-        expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
+          final perTest = await fixture.run(['--workers=1', 'test/order_dependent_test.dart']);
+          expect(perTest.exitCode, 1, reason: perTest.combined);
+          expect(perTest.tests, {'sets state': passed, 'relies on state': failed});
+          expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
 
-        fixture.runCounts();
-        final broken = await fixture.run(['--isolate-tests', '--workers=1', 'test/broken_test.dart']);
-        expect(broken.exitCode, 1, reason: broken.combined);
-        expect(broken.tests, {for (var i = 0; i < 4; i++) 'broken $i': failed});
-        expect(fixture.runCounts(), {for (var i = 0; i < 4; i++) 'broken $i': 1});
-      });
+          fixture.runCounts();
+          final broken = await fixture.run(['--workers=1', 'test/broken_test.dart']);
+          expect(broken.exitCode, 1, reason: broken.combined);
+          expect(broken.tests, {for (var i = 0; i < 4; i++) 'broken $i': failed});
+          expect(fixture.runCounts(), {for (var i = 0; i < 4; i++) 'broken $i': 1});
+        },
+      );
 
       test('reruns a file whose setUpAll binds a fixed port only after its engine released the port', () async {
         // A port free right now, not one an engine or VM service of the tests
@@ -166,7 +169,7 @@ void main() {
           ..runCounts();
         // Alone, so the worker reruns the file on the engine that ran it,
         // not on one that a switch to another file closed.
-        final run = await fixture.run(['--workers=1', 'test/port_test.dart']);
+        final run = await fixture.run(['--isolation=file', '--workers=1', 'test/port_test.dart']);
         expect(run.exitCode, 1, reason: run.combined);
         expect(run.tests, {'fails once': passed, 'pollutes a static': passed, 'fails after it, passes alone': failed});
         // Both reruns bound the port in setUpAll, so they passed.
@@ -186,6 +189,7 @@ void main() {
         lcov.deleteSync();
       }
       final run = await fixture.run([
+        '--isolation=file',
         '--coverage',
         '--workers=1',
         'test/intra_file_test.dart',

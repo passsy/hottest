@@ -48,13 +48,13 @@ void main() {
     final temp = tempDir().absolute;
     final cache = Directory('${temp.path}/cache');
     final first = await _package('${temp.path}/first', tests: ['a', 'b', 'c']);
-    final second = await _package('${temp.path}/second', dependencies: ['path']);
+    final second = await _package('${temp.path}/second', tests: ['a', 'b', 'c'], dependencies: ['path']);
 
     await _hottest(first, cache);
-    final output = await _hottest(second, cache);
+    // Run only a_test.dart so c_test.dart can only come from the restored cache.
+    final output = await _hottest(second, cache, ['test/a_test.dart']);
 
     expect(output, isNot(contains('compile (from ~/.cache)')));
-    // Kept from the first checkout, the second has no c_test.dart.
     expect(File('${second.path}/build/hottest/timings.json').readAsStringSync(), contains('c_test.dart'));
   }, timeout: const Timeout(Duration(minutes: 3)));
 }

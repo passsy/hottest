@@ -17,6 +17,7 @@ const valueOptions = {
   'shard-index',
   'test-randomize-ordering-seed',
   'workers',
+  'isolation',
   'dart-define',
   'dart-flags',
   'coverage-path',
@@ -25,16 +26,7 @@ const valueOptions = {
 };
 
 /// The options without a value, `--no-<name>` turns one off.
-const flagOptions = {
-  'watch',
-  'isolate-tests',
-  'allow-network',
-  'force-compile',
-  'verbose',
-  'coverage',
-  'help',
-  'version',
-};
+const flagOptions = {'watch', 'allow-network', 'force-compile', 'verbose', 'coverage', 'help', 'version'};
 
 const sdkFlags = ['flutter-sdk', 'flutter-binary', 'flutter-command', 'dart-sdk', 'dart-binary', 'dart-command'];
 
@@ -66,6 +58,7 @@ enum Isolation { file, test }
 class Options {
   Options({
     required this.workers,
+    this.autoScaleWorkers = false,
     this.dartDefines = const [],
     required this.dartFlags,
     required this.name,
@@ -124,9 +117,16 @@ class Options {
           _ => throw UsageException('--file-reporter takes json:<path> or junit:<path>, got $reporter'),
         },
     ];
-    final isolation = args.flag('isolate-tests') ? Isolation.test : Isolation.file;
+    final isolation = switch (value('isolation')) {
+      'file' => Isolation.file,
+      'test' => Isolation.test,
+      null => Isolation.test,
+      final other => throw UsageException('--isolation takes test or file, got $other'),
+    };
+    final explicitWorkers = int.tryParse(value('workers') ?? '');
     return Options(
-      workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
+      workers: explicitWorkers ?? defaultWorkers,
+      autoScaleWorkers: explicitWorkers == null && !watch,
       dartDefines: args.all('dart-define'),
       dartFlags: value('dart-flags'),
       name: value('name'),
@@ -166,6 +166,11 @@ class Options {
   }
 
   final int workers;
+
+  /// Whether the pool may add extra workers mid-run when observed worker CPU
+  /// stays far below available cores (disabled when `--workers` or `--watch`
+  /// is passed).
+  final bool autoScaleWorkers;
 
   /// Internal: the pid of the run to fill the package kernels after.
   final int? fillPackageKernelsAfter;

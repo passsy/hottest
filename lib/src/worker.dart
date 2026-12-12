@@ -188,7 +188,7 @@ Map<String, List<String?>> _changedSettings() {
 
 /// Isolation mode from `HOTTEST_ISOLATION`: `file` (default, a lightweight
 /// Flutter engine or Dart isolate per file inside the warm worker), `test`
-/// (`--isolate-tests`, one per test, running the file's main and setUpAll
+/// (`--isolation=test`, one per test, running the file's main and setUpAll
 /// before each test). The spawned isolate joins the
 /// worker's isolate group, so it shares the compiled code and a hot reload,
 /// and starts with the statics and the binding of a fresh process.
@@ -215,6 +215,8 @@ void _resetDirectory() {
   Directory.current = dir;
 }
 
+typedef _SingleTest = ({int index, int position, String? expectedName});
+
 /// Entrypoint helper for a spawned Flutter engine (`hottestEngineMain` in
 /// `entry.dart`). Completes the handshake over `IsolateNameServer` without
 /// touching `PlatformDispatcher.defaultRouteName` (which stays `/`).
@@ -237,13 +239,21 @@ Future<void> runFileEngine(
       Isolate.current.kill();
       return;
     }
-    final [file as String, locate as bool] = iterator.current! as List<Object?>;
+    final config = iterator.current! as List<Object?>;
+    final file = config[0]! as String;
+    final locate = config[1]! as bool;
+    final reportDeclarations = config.length <= 2 || config[2]! as bool;
+    final _SingleTest? singleTest = config.length > 5 && config[3] != null
+        ? (index: config[3]! as int, position: config[4]! as int, expectedName: config[5] as String?)
+        : null;
     await _runInZone(
       () => _runWorker(
         testMain,
         testExecutable,
         engineFile: file,
         engineLocate: locate,
+        engineReportDeclarations: reportDeclarations,
+        singleTest: singleTest,
         engineReplies: replies,
         engineCommands: commands,
         engineCommandIterator: iterator,
@@ -259,15 +269,26 @@ Future<void> runFileEngine(
 typedef _DartEngineStart = ({
   String file,
   bool locate,
+  bool reportDeclarations,
+  _SingleTest? singleTest,
   SendPort replies,
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable,
 });
 
 void _startDartEngine(_DartEngineStart start) {
-  startNetwork();
-  final commands = ReceivePort();
-  start.replies.send(['PORT', commands.sendPort, Isolate.current.controlPort]);
+  // Pure Dart has no Flutter test binding that replaces HttpOverrides.global,
+  // so avoid the loopback WebSocket.connect probe on every spawned isolate.
+  if (!_allowNetwork) {
+    HttpOverrides.global = _NoNetwork();
+  }
+  final ReceivePort? commands;
+  if (start.singleTest == null) {
+    final port = commands = ReceivePort();
+    start.replies.send(['PORT', port.sendPort, Isolate.current.controlPort]);
+  } else {
+    commands = null;
+  }
   unawaited(
     _runInZone(
       () => _runWorker(
@@ -275,12 +296,14 @@ void _startDartEngine(_DartEngineStart start) {
         start.testExecutable,
         engineFile: start.file,
         engineLocate: start.locate,
+        engineReportDeclarations: start.reportDeclarations,
+        singleTest: start.singleTest,
         engineReplies: start.replies,
         engineCommands: commands,
       ),
     ).catchError((Object error, StackTrace stack) {
       start.replies.send(['ERROR', '$error\n$stack']);
-      commands.close();
+      commands?.close();
       Isolate.current.kill();
     }),
   );
@@ -324,18 +347,18 @@ class _FileEngine {
     Future<void> Function() testMain,
     Future<void> Function(Future<void> Function() testMain) testExecutable, {
     bool locate = false,
+    bool reportDeclarations = false,
   }) async {
     final replies = ReceivePort();
     Isolate? isolate;
     final onExit = ReceivePort();
     final exited = Completer<void>();
-    unawaited(
-      onExit.first.then((_) {
-        if (!exited.isCompleted) {
-          exited.complete();
-        }
-      }),
-    );
+    // listen, not first: closing the port before the exit is no error.
+    onExit.listen((_) {
+      if (!exited.isCompleted) {
+        exited.complete();
+      }
+    });
     final isFlutter = registerPort != null;
     if (isFlutter) {
       registerPort!(_enginePortName, replies.sendPort);
@@ -350,7 +373,15 @@ class _FileEngine {
     } else {
       isolate = await Isolate.spawn<_DartEngineStart>(
         _startDartEngine,
-        (file: file, locate: locate, replies: replies.sendPort, testMain: testMain, testExecutable: testExecutable),
+        (
+          file: file,
+          locate: locate,
+          reportDeclarations: reportDeclarations,
+          singleTest: null,
+          replies: replies.sendPort,
+          testMain: testMain,
+          testExecutable: testExecutable,
+        ),
         onExit: onExit.sendPort,
         errorsAreFatal: false,
         debugName: file,
@@ -379,7 +410,7 @@ class _FileEngine {
       }
       if (isFlutter) {
         // Tell the spawned Flutter engine which file to declare and run.
-        commands.send([file, locate]);
+        commands.send([file, locate, reportDeclarations]);
       }
       final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited);
       engine.declared = await engine._next('READY');
@@ -392,6 +423,104 @@ class _FileEngine {
     }
   }
 
+  /// Fast path for per-test isolation: spawns an engine or isolate directly
+  /// for a single test without a `READY` / `RUN` round-trip, returning both
+  /// the test's `RESULT` and the engine handle for cleanup.
+  static Future<({_FileEngine engine, Map<String, Object?> result})> runSingle(
+    String file,
+    Future<void> Function() testMain,
+    Future<void> Function(Future<void> Function() testMain) testExecutable, {
+    required _SingleTest singleTest,
+  }) async {
+    final replies = ReceivePort();
+    Isolate? isolate;
+    final onExit = ReceivePort();
+    final exited = Completer<void>();
+    onExit.listen((_) {
+      if (!exited.isCompleted) {
+        exited.complete();
+      }
+    });
+    final isFlutter = registerPort != null;
+    if (isFlutter) {
+      registerPort!(_enginePortName, replies.sendPort);
+      final entryPtr = _cString('hottestEngineMain');
+      final routePtr = _cString('/');
+      try {
+        _spawnEngine(entryPtr, routePtr);
+      } finally {
+        _free(entryPtr.cast());
+        _free(routePtr.cast());
+      }
+    } else {
+      isolate = await Isolate.spawn<_DartEngineStart>(
+        _startDartEngine,
+        (
+          file: file,
+          locate: false,
+          reportDeclarations: false,
+          singleTest: singleTest,
+          replies: replies.sendPort,
+          testMain: testMain,
+          testExecutable: testExecutable,
+        ),
+        onExit: onExit.sendPort,
+        errorsAreFatal: false,
+        debugName: file,
+      );
+    }
+    final iterator = StreamIterator(replies);
+    try {
+      SendPort? commands;
+      if (isFlutter) {
+        final hasFirst = await Future.any<bool>([iterator.moveNext(), exited.future.then((_) => false)]).timeout(
+          const Duration(seconds: 30),
+          onTimeout: () => throw TimeoutException('spawning engine for $file timed out'),
+        );
+        if (!hasFirst) {
+          throw StateError('the engine of $file ended before it started');
+        }
+        final first = iterator.current! as List<Object?>;
+        final firstType = first[0]! as String;
+        if (firstType == 'ERROR') {
+          throw StateError('the engine of $file failed: ${first[1]}');
+        }
+        if (firstType != 'PORT') {
+          throw StateError('the engine of $file sent $firstType, expected PORT');
+        }
+        commands = first[1]! as SendPort;
+        if (isolate == null && first.length > 2 && first[2] is SendPort) {
+          isolate = Isolate(first[2]! as SendPort)..addOnExitListener(onExit.sendPort);
+        }
+        commands.send([file, false, false, singleTest.index, singleTest.position, singleTest.expectedName]);
+      }
+      final hasResult = await Future.any<bool>([iterator.moveNext(), exited.future.then((_) => false)]);
+      if (!hasResult) {
+        throw StateError('the engine of $file ended');
+      }
+      final message = iterator.current! as List<Object?>;
+      final type = message[0]! as String;
+      if (type == 'ERROR') {
+        throw StateError('the engine of $file failed: ${message[1]}');
+      }
+      if (type != 'RESULT') {
+        throw StateError('the engine of $file sent $type, expected RESULT');
+      }
+      final result = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
+      commands ??= result.remove('commands') as SendPort?;
+      final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited)
+        ..positions.add(singleTest.position);
+      return (engine: engine, result: result);
+    } catch (_) {
+      onExit.close();
+      replies.close();
+      if (!exited.isCompleted) {
+        isolate?.kill(priority: Isolate.immediate);
+      }
+      rethrow;
+    }
+  }
+
   final String file;
 
   /// The READY of the engine: the tests it declared, or why it could not.
@@ -399,7 +528,7 @@ class _FileEngine {
 
   final ReceivePort _replies;
   final StreamIterator<Object?> _iterator;
-  final SendPort _commands;
+  final SendPort? _commands;
   final Isolate? _isolate;
   final ReceivePort _onExit;
   final Completer<void> _exited;
@@ -430,7 +559,7 @@ class _FileEngine {
   Future<Map<String, Object?>> run(int index, int position, {String? expectedName}) {
     positions.add(position);
     final suffix = expectedName == null ? '' : '\t${jsonEncode(expectedName)}';
-    _commands.send('RUN $index $position $file$suffix');
+    _commands!.send('RUN $index $position $file$suffix');
     return _next('RESULT');
   }
 
@@ -438,17 +567,44 @@ class _FileEngine {
   Future<void> close({Future<void> Function(String isolateId)? drainIsolate}) async {
     try {
       if (!_exited.isCompleted) {
-        _commands.send('EXIT');
-        final bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
-        final isolateId = bye?['isolateId'] as String?;
-        if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
-          await drainIsolate(isolateId);
+        final commands = _commands;
+        if (commands == null) {
+          await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+        } else {
+          commands.send('EXIT');
+          final bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
+          final isolateId = bye?['isolateId'] as String?;
+          if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
+            await drainIsolate(isolateId);
+          } else if (bye != null && isolateId == null) {
+            // It ends itself between tasks, see _runWorker. Killing it from
+            // here could end it with its microtasks still queued.
+            await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+          }
         }
       }
     } finally {
       _onExit.close();
       _replies.close();
-      _isolate?.kill(priority: Isolate.immediate);
+      if (!_exited.isCompleted) {
+        _isolate?.kill(priority: Isolate.immediate);
+      }
+    }
+  }
+
+  /// Finishes closing an engine that is already ending itself right after
+  /// sending its single `RESULT` in per-test isolation.
+  Future<void> finishAutoClose() async {
+    try {
+      if (!_exited.isCompleted) {
+        await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+      }
+    } finally {
+      _onExit.close();
+      _replies.close();
+      if (!_exited.isCompleted) {
+        _isolate?.kill(priority: Isolate.immediate);
+      }
     }
   }
 }
@@ -551,6 +707,11 @@ final Metadata _projectConfig = () {
 ///
 /// [testOn], [timeout], [skip] and [tags] come from the file's library
 /// annotations, the project's dart_test.yaml applies below them.
+/// When spawning an isolate or engine to run a single test in per-test
+/// isolation, the target test's position in its file so [_RecordingDeclarer]
+/// can skip registering the other tests of that file.
+int? _singleTestPosition;
+
 Future<void> declareFile(
   String path,
   Future<void> Function() declare, {
@@ -562,6 +723,15 @@ Future<void> declareFile(
   if (!ownsFile(path)) {
     return;
   }
+  final target = _singleTestPosition;
+  final canFilter =
+      target != null &&
+      testOn == null &&
+      _config.testOn == PlatformSelector.all &&
+      _config.forTag.isEmpty &&
+      _includeTags == BooleanSelector.all &&
+      _excludeTags == BooleanSelector.none;
+  final filter = canFilter ? _TargetFilter(target) : null;
   final declarer = Declarer(
     collectTraces: _locate,
     metadata: _config.merge(
@@ -578,7 +748,9 @@ Future<void> declareFile(
     // Not the binding's mock, which may only print in a test: a
     // flutter_test_config.dart like Flutter's own creates an HttpClient.
     await HttpOverrides.runWithHttpOverrides(
-      () => declarer.declare(() => runZoned(declare, zoneValues: {#test.declarer: _RecordingDeclarer(declarer, path)})),
+      () => declarer.declare(
+        () => runZoned(declare, zoneValues: {#test.declarer: _RecordingDeclarer(declarer, path, filter: filter)}),
+      ),
       _allowNetwork ? _Network() : _NoNetwork(),
     );
   } on Object catch (error, stack) {
@@ -589,6 +761,13 @@ Future<void> declareFile(
   }
   _filePaths.add(path);
   _fileGroups.add(declarer.build());
+}
+
+class _TargetFilter {
+  _TargetFilter(this.targetPosition);
+
+  final int targetPosition;
+  int seen = 0;
 }
 
 /// The files that take down after their last test what they set up, with a
@@ -602,16 +781,20 @@ final _tearingDown = <String>{};
 /// It forwards by name, so it fits every version of test_api, whose
 /// declarer gained parameters over time.
 class _RecordingDeclarer implements Declarer {
-  _RecordingDeclarer(this._declarer, this._file);
+  _RecordingDeclarer(this._declarer, this._file, {this.filter, this.excluded = false});
 
   final Declarer _declarer;
   final String _file;
+  final _TargetFilter? filter;
+  final bool excluded;
 
   /// [body] with this recorder as the declarer that `test`, `group` and
   /// `addTearDown` find, around the declarer the zone has by then.
-  dynamic Function() _recording(Function body, {required bool around}) {
+  dynamic Function() _recording(Function body, {required bool around, bool? childExcluded}) {
     return () {
-      final recorder = around ? _RecordingDeclarer(Declarer.current!, _file) : this;
+      final recorder = around
+          ? _RecordingDeclarer(Declarer.current!, _file, filter: filter, excluded: childExcluded ?? excluded)
+          : this;
       return runZoned(() => (body as dynamic)(), zoneValues: {#test.declarer: recorder});
     };
   }
@@ -622,11 +805,31 @@ class _RecordingDeclarer implements Declarer {
     final Function member;
     switch (invocation.memberName) {
       case #test:
+        final target = filter;
+        if (target != null) {
+          if (excluded) {
+            return null;
+          }
+          final testOn = invocation.namedArguments[#testOn];
+          if (testOn is String && !PlatformSelector.parse(testOn).evaluate(_platform)) {
+            return null;
+          }
+          if (target.seen++ != target.targetPosition) {
+            return null;
+          }
+        }
         member = _declarer.test;
       case #group:
+        var childExcluded = excluded;
+        if (filter != null && !childExcluded) {
+          final testOn = invocation.namedArguments[#testOn];
+          if (testOn is String && !PlatformSelector.parse(testOn).evaluate(_platform)) {
+            childExcluded = true;
+          }
+        }
         member = _declarer.group;
         // The group declares into a declarer of its own.
-        arguments[1] = _recording(arguments[1] as Function, around: true);
+        arguments[1] = _recording(arguments[1] as Function, around: true, childExcluded: childExcluded);
       case #setUp:
         member = _declarer.setUp;
       case #tearDown:
@@ -664,6 +867,8 @@ Future<void> _runWorker(
   Future<void> Function(Future<void> Function() testMain) testExecutable, {
   String? engineFile,
   bool engineLocate = false,
+  bool engineReportDeclarations = true,
+  _SingleTest? singleTest,
   SendPort? engineReplies,
   ReceivePort? engineCommands,
   StreamIterator<Object?>? engineCommandIterator,
@@ -675,6 +880,7 @@ Future<void> _runWorker(
   if (engineFile != null) {
     _declaring = {engineFile};
     _locate = engineLocate;
+    _singleTestPosition = singleTest?.position;
   } else {
     _initialDirectory = Directory.current.path;
     // Every supported Flutter has it, since 3.19.
@@ -704,11 +910,26 @@ Future<void> _runWorker(
         }
       : null;
   _FileEngine? engine;
-  Future<void> closeEngine() async {
+  Future<void>? closingEngine;
+  Future<void> awaitClosing() async {
+    final pending = closingEngine;
+    if (pending == null) {
+      return;
+    }
+    closingEngine = null;
+    try {
+      await pending;
+    } finally {
+      _resetDirectory();
+    }
+  }
+
+  Future<void> closeEngine({bool announceTearDown = true}) async {
+    await awaitClosing();
     final current = engine;
     engine = null;
     final closeStartUs = _profiling && relays && current != null ? developer.Timeline.now : null;
-    if (current != null) {
+    if (current != null && announceTearDown) {
       await _announceTearDown(current.file);
     }
     try {
@@ -716,7 +937,9 @@ Future<void> _runWorker(
     } finally {
       _resetDirectory();
       if (current != null) {
-        _announceTornDown();
+        if (announceTearDown) {
+          _announceTornDown();
+        }
         if (closeStartUs != null) {
           stdout.writeln(
             '${protocolPrefix}FILE_CLOSE ${jsonEncode({'closeStartUs': closeStartUs, 'closeEndUs': developer.Timeline.now})}',
@@ -741,7 +964,7 @@ Future<void> _runWorker(
       }
       _FileEngine? declaring;
       try {
-        declaring = await _FileEngine.spawn(file, testMain, testExecutable, locate: _locate);
+        declaring = await _FileEngine.spawn(file, testMain, testExecutable, locate: _locate, reportDeclarations: true);
         final threw = (declaring.declared['undeclarable'] as Map?)?[file] as String?;
         if (threw != null) {
           _undeclarable[file] = threw;
@@ -881,6 +1104,10 @@ Future<void> _runWorker(
   // The tests of this isolate, then those of the files declared in an
   // engine.
   void sendReady() {
+    if (engineFile != null && !engineReportDeclarations) {
+      send('READY', const <String, Object?>{});
+      return;
+    }
     send('READY', {
       'tests': [
         for (final t in tests)
@@ -891,178 +1118,83 @@ Future<void> _runWorker(
     });
   }
 
-  sendReady();
+  ReceivePort? activeCommands = engineCommands;
 
-  Stream<String> commandStream() async* {
-    if (engineCommandIterator != null) {
-      while (await engineCommandIterator.moveNext()) {
-        yield engineCommandIterator.current! as String;
+  /// Runs one declared test inside a child engine/isolate and sends `RESULT`.
+  /// Returns `true` when the engine should auto-close immediately.
+  Future<bool> executeDeclaredTest(
+    int index,
+    int position,
+    String file,
+    String? expectedName, {
+    required bool filtered,
+  }) async {
+    var ofFile = testsOfFile[file];
+    int? local;
+    if (filtered && ofFile != null && ofFile.length == 1) {
+      if (expectedName == null || tests[ofFile.first].name == expectedName) {
+        local = ofFile.first;
       }
-    } else if (engineCommands != null) {
-      await for (final message in engineCommands) {
-        yield message as String;
-      }
-    } else {
-      final controller = StreamController<String>();
-      stdin
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .listen(
-            (line) {
-              if (line.startsWith('DRAINED ')) {
-                final id = line.substring('DRAINED '.length);
-                pendingDrains.remove(id)?.complete();
-                return;
-              }
-              controller.add(line);
-            },
-            onError: controller.addError,
-            onDone: () {
-              for (final completer in pendingDrains.values) {
-                if (!completer.isCompleted) {
-                  completer.complete();
-                }
-              }
-              pendingDrains.clear();
-              controller.close();
-            },
-          );
-      yield* controller.stream;
     }
-  }
-
-  await for (final line in commandStream()) {
-    if (line == 'EXIT') {
-      break;
-    }
-    if (line == 'REDECLARE' || line.startsWith('DECLARE ')) {
-      // Its declarations are of the code before the reload.
-      await closeEngine();
-    }
-    if (line == 'REDECLARE') {
-      // Any worker can be the first after a replacement.
-      _locate = true;
-      _resetDirectory();
-      final redeclareStartUs = _profiling && relays ? developer.Timeline.now : 0;
+    if (local == null && filtered && _undeclarable[file] == null) {
+      // Filtering missed (e.g. dynamic test name or tag-specific test_on);
+      // fall back to full unfiltered declaration.
+      _singleTestPosition = null;
       suite = await declare();
-      if (_profiling && relays) {
-        stdout.writeln(
-          '${protocolPrefix}SLICE ${jsonEncode({'name': 'redeclare', 'startUs': redeclareStartUs, 'endUs': developer.Timeline.now})}',
-        );
-      }
-      setUpAllDone.clear();
-      sendReady();
-      continue;
+      ofFile = testsOfFile[file];
     }
-    if (line.startsWith('DECLARE ')) {
-      // Files no other worker declared, after a hot reload.
-      final files = line.substring('DECLARE '.length).split('\t').toSet().difference({
-        ..._filePaths,
-        ..._notDeclared.keys,
-      });
-      final declareMoreStartUs = _profiling && relays ? developer.Timeline.now : 0;
-      suite = await declareAlso(files);
-      if (_profiling && relays) {
-        stdout.writeln(
-          '${protocolPrefix}SLICE ${jsonEncode({'name': 'declare (${files.length} files)', 'startUs': declareMoreStartUs, 'endUs': developer.Timeline.now})}',
-        );
-      }
-      sendReady();
-      continue;
-    }
-    if (line == 'CLOSE_ENGINE') {
-      await closeEngine();
-      send('ENGINE_CLOSED', const {});
-      continue;
-    }
-    if (!line.startsWith('RUN ')) {
-      continue;
-    }
-    // `RUN <index> <position> <file>[\t<jsonName>]`: the test at that
-    // position of the file, which its engine or isolate declares.
-    final body = line.substring(4);
-    final tab = body.indexOf('\t');
-    final header = tab < 0 ? body : body.substring(0, tab);
-    final expectedName = tab < 0 ? null : jsonDecode(body.substring(tab + 1)) as String;
-    final parts = header.split(' ');
-    final index = int.parse(parts[0]);
-    final position = int.parse(parts[1]);
-    final file = parts.sublist(2).join(' ');
-    if (relays) {
-      try {
-        if (engine?.file != file) {
-          await closeEngine();
-          final fileStartUs = _profiling ? developer.Timeline.now : 0;
-          engine = await _FileEngine.spawn(file, testMain, testExecutable);
-          if (_profiling) {
-            send('FILE_OPEN', {'file': file, 'startUs': fileStartUs, 'spawnEndUs': developer.Timeline.now});
-          }
-        }
-        final result = await engine!.run(index, position, expectedName: expectedName);
-        final failed = (result['errors']! as List).isNotEmpty && result['skipped'] != true;
-        if (failed) {
-          result['ranAlone'] = engine!.positions.length == 1;
-          result['ranInOrder'] = engine!.ranInOrder;
-        }
-        send('RESULT', result);
-        if (_isolatePerTest) {
-          await closeEngine();
-        }
-      } on Object catch (error, stack) {
-        try {
-          await closeEngine();
-        } on Object {
-          engine = null;
-          _resetDirectory();
-        }
-        send('RESULT', {
-          'index': index,
-          'ms': 0,
-          'infraFailure': true,
-          'errors': ['engine for $file failed: $error\n$stack'],
-        });
-      }
-      continue;
-    }
-    final ofFile = testsOfFile[file];
     if (ofFile == null) {
       final reason = switch (_undeclarable[file]) {
         final String error => 'its main threw: $error',
         null => 'it declared no tests',
       };
+      final autoClose = engineFile != null && _isolatePerTest && !_profiling;
       send('RESULT', {
         'index': index,
         'ms': 0,
         'errors': ['$file could not be declared in worker $pid: $reason'],
+        if (autoClose) 'autoClosing': true,
       });
-      continue;
+      return autoClose;
     }
-    final int local;
-    if (position < ofFile.length && (expectedName == null || tests[ofFile[position]].name == expectedName)) {
-      local = ofFile[position];
-    } else if (expectedName != null) {
-      final byName = ofFile.where((i) => tests[i].name == expectedName).firstOrNull;
-      if (byName == null) {
+    if (local == null) {
+      if (position < ofFile.length && (expectedName == null || tests[ofFile[position]].name == expectedName)) {
+        local = ofFile[position];
+      } else if (expectedName != null) {
+        final byName = ofFile.where((i) => tests[i].name == expectedName).firstOrNull;
+        if (byName == null) {
+          final autoClose = engineFile != null && _isolatePerTest && !_profiling;
+          send('RESULT', {
+            'index': index,
+            'ms': 0,
+            'errors': ['$file did not declare "$expectedName" in this isolate'],
+            if (autoClose) 'autoClosing': true,
+          });
+          return autoClose;
+        }
+        local = byName;
+      } else {
+        final autoClose = engineFile != null && _isolatePerTest && !_profiling;
         send('RESULT', {
           'index': index,
           'ms': 0,
-          'errors': ['$file did not declare "$expectedName" in this isolate'],
+          'errors': ['$file could not be declared in worker $pid: it declared fewer tests'],
+          if (autoClose) 'autoClosing': true,
         });
-        continue;
+        return autoClose;
       }
-      local = byName;
-    } else {
-      send('RESULT', {
-        'index': index,
-        'ms': 0,
-        'errors': ['$file could not be declared in worker $pid: it declared fewer tests'],
-      });
-      continue;
     }
     final (:test, :groups, name: _) = tests[local];
     if (test.metadata.skip) {
-      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
-      continue;
+      final autoClose = engineFile != null && _isolatePerTest && !_profiling;
+      send('RESULT', {
+        'index': index,
+        'ms': 0,
+        'errors': const <String>[],
+        'skipped': true,
+        if (autoClose) 'autoClosing': true,
+      });
+      return autoClose;
     }
     final output = StringBuffer();
     final testStartUs = _profiling ? developer.Timeline.now : null;
@@ -1105,6 +1237,13 @@ Future<void> _runWorker(
     _currentErrors = null;
     final testEndUs = _profiling ? developer.Timeline.now : null;
     final processCpuMicros = _profiling ? _processCpuMicros() : null;
+    final hasTearDownAll = tearDownAlls.isNotEmpty || _tearingDown.contains(file);
+    final autoClose = engineFile != null && _isolatePerTest && !_profiling && !hasTearDownAll;
+    SendPort? replyCommands;
+    if (!autoClose && engineFile != null && activeCommands == null) {
+      activeCommands = ReceivePort();
+      replyCommands = activeCommands!.sendPort;
+    }
     send('RESULT', {
       'index': index,
       'ms': stopwatch.elapsedMilliseconds,
@@ -1122,11 +1261,200 @@ Future<void> _runWorker(
       },
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(file)) 'tearsDown': true,
+      if (hasTearDownAll) 'hasTearDownAll': true,
+      if (autoClose) 'autoClosing': true,
+      if (replyCommands != null) 'commands': replyCommands,
       if (changedSettings.isNotEmpty) 'flutterSettings': changedSettings,
       'errors': errors,
       if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
     });
+    return autoClose;
+  }
+
+  var autoClosing = false;
+  if (singleTest != null && engineFile != null) {
+    autoClosing = await executeDeclaredTest(
+      singleTest.index,
+      singleTest.position,
+      engineFile,
+      singleTest.expectedName,
+      filtered: true,
+    );
+  } else {
+    sendReady();
+  }
+
+  Stream<String> commandStream() async* {
+    if (engineCommandIterator != null) {
+      while (await engineCommandIterator.moveNext()) {
+        yield engineCommandIterator.current! as String;
+      }
+    } else if (activeCommands case final commands?) {
+      await for (final message in commands) {
+        yield message as String;
+      }
+    } else {
+      final controller = StreamController<String>();
+      stdin
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(
+            (line) {
+              if (line.startsWith('DRAINED ')) {
+                final id = line.substring('DRAINED '.length);
+                pendingDrains.remove(id)?.complete();
+                return;
+              }
+              controller.add(line);
+            },
+            onError: controller.addError,
+            onDone: () {
+              for (final completer in pendingDrains.values) {
+                if (!completer.isCompleted) {
+                  completer.complete();
+                }
+              }
+              pendingDrains.clear();
+              controller.close();
+            },
+          );
+      yield* controller.stream;
+    }
+  }
+
+  if (!autoClosing) {
+    await for (final line in commandStream()) {
+      if (line == 'EXIT') {
+        break;
+      }
+      if (line == 'REDECLARE' || line.startsWith('DECLARE ')) {
+        // Its declarations are of the code before the reload.
+        await closeEngine();
+      }
+      if (line == 'REDECLARE') {
+        // Any worker can be the first after a replacement.
+        _locate = true;
+        _resetDirectory();
+        final redeclareStartUs = _profiling && relays ? developer.Timeline.now : 0;
+        suite = await declare();
+        if (_profiling && relays) {
+          stdout.writeln(
+            '${protocolPrefix}SLICE ${jsonEncode({'name': 'redeclare', 'startUs': redeclareStartUs, 'endUs': developer.Timeline.now})}',
+          );
+        }
+        setUpAllDone.clear();
+        sendReady();
+        continue;
+      }
+      if (line.startsWith('DECLARE ')) {
+        // Files no other worker declared, after a hot reload.
+        final files = line.substring('DECLARE '.length).split('\t').toSet().difference({
+          ..._filePaths,
+          ..._notDeclared.keys,
+        });
+        final declareMoreStartUs = _profiling && relays ? developer.Timeline.now : 0;
+        suite = await declareAlso(files);
+        if (_profiling && relays) {
+          stdout.writeln(
+            '${protocolPrefix}SLICE ${jsonEncode({'name': 'declare (${files.length} files)', 'startUs': declareMoreStartUs, 'endUs': developer.Timeline.now})}',
+          );
+        }
+        sendReady();
+        continue;
+      }
+      if (line == 'CLOSE_ENGINE') {
+        await closeEngine();
+        send('ENGINE_CLOSED', const {});
+        continue;
+      }
+      if (!line.startsWith('RUN ')) {
+        continue;
+      }
+      // `RUN <index> <position> <file>[\t<jsonName>]`: the test at that
+      // position of the file, which its engine or isolate declares.
+      final body = line.substring(4);
+      final tab = body.indexOf('\t');
+      final header = tab < 0 ? body : body.substring(0, tab);
+      final expectedName = tab < 0 ? null : jsonDecode(body.substring(tab + 1)) as String;
+      final parts = header.split(' ');
+      final index = int.parse(parts[0]);
+      final position = int.parse(parts[1]);
+      final file = parts.sublist(2).join(' ');
+      if (relays) {
+        try {
+          final Map<String, Object?> result;
+          if (_isolatePerTest && !_profiling) {
+            await closeEngine();
+            final ran = await _FileEngine.runSingle(
+              file,
+              testMain,
+              testExecutable,
+              singleTest: (index: index, position: position, expectedName: expectedName),
+            );
+            engine = ran.engine;
+            result = ran.result;
+          } else {
+            if (engine?.file != file) {
+              await closeEngine();
+              final fileStartUs = _profiling ? developer.Timeline.now : 0;
+              engine = await _FileEngine.spawn(file, testMain, testExecutable);
+              if (_profiling) {
+                send('FILE_OPEN', {'file': file, 'startUs': fileStartUs, 'spawnEndUs': developer.Timeline.now});
+              }
+            }
+            result = await engine!.run(index, position, expectedName: expectedName);
+          }
+          final engineAutoClosing = result.remove('autoClosing') == true;
+          final hasTearDownAll = result.remove('hasTearDownAll') == true;
+          final failed = (result['errors']! as List).isNotEmpty && result['skipped'] != true;
+          if (failed) {
+            result['ranAlone'] = engine!.positions.length == 1;
+            result['ranInOrder'] = engine!.ranInOrder;
+          }
+          send('RESULT', result);
+          if (_isolatePerTest) {
+            if (engineAutoClosing) {
+              // The engine is already ending itself on a fresh timer task;
+              // overlap its exit with the coordinator round-trip and await it
+              // before spawning the next engine or exiting.
+              final current = engine!;
+              engine = null;
+              closingEngine = current.finishAutoClose();
+            } else {
+              await closeEngine(announceTearDown: hasTearDownAll);
+            }
+          }
+        } on Object catch (error, stack) {
+          try {
+            await closeEngine();
+          } on Object {
+            engine = null;
+            closingEngine = null;
+            _resetDirectory();
+          }
+          send('RESULT', {
+            'index': index,
+            'ms': 0,
+            'infraFailure': true,
+            'errors': ['engine for $file failed: $error\n$stack'],
+          });
+        }
+        continue;
+      }
+      if (await executeDeclaredTest(index, position, file, expectedName, filtered: false)) {
+        autoClosing = true;
+        break;
+      }
+    }
+  }
+
+  if (autoClosing) {
+    // No tearDownAlls and not profiling: end directly from a fresh timer task
+    // without waiting for an EXIT round-trip or sending BYE.
+    activeCommands?.close();
+    Timer.run(() => Isolate.current.kill(priority: Isolate.immediate));
+    return;
   }
 
   await closeEngine();
@@ -1140,11 +1468,11 @@ Future<void> _runWorker(
       _announceTornDown();
     }
   }
-  final drainId = engineCommands != null && _profiling && lookupPort != null
+  final drainId = activeCommands != null && _profiling && lookupPort != null
       ? developer.Service.getIsolateId(Isolate.current)
       : null;
   send('BYE', {if (drainId != null) 'isolateId': drainId});
-  if (engineCommands != null) {
+  if (activeCommands != null || engineFile != null) {
     if (drainId != null) {
       // Keep this Flutter engine isolate alive until the host drains its CPU
       // samples and the parent worker kills it, because flutter_tester destroys
@@ -1153,8 +1481,12 @@ Future<void> _runWorker(
     }
     // Only this engine ends, a timer or port a test left open keeps it
     // from ending by itself.
-    engineCommands.close();
-    Isolate.current.kill();
+    activeCommands?.close();
+    // flutter_tester runs the microtasks of every engine from one shared
+    // queue: an engine that dies with microtasks still queued crashes the
+    // process when they run. A fresh timer task starts with none queued,
+    // and the immediate kill ends the engine before it queues any.
+    Timer.run(() => Isolate.current.kill(priority: Isolate.immediate));
     return;
   }
   exit(0);

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:hottest/src/test_scheduler.dart';
 
 /// Hands out tests file by file, like `dart test` runs every file in one
 /// isolate: a worker claims a file and runs its tests in order, so the
@@ -14,7 +15,7 @@ import 'dart:math';
 /// its tests create lazily: what its first test takes longer than the
 /// others. A file is only shared after its first test reported that, which
 /// also estimates its other tests when no run before timed them.
-class FileScheduler {
+class FileScheduler implements Scheduler {
   /// [testsByFile] in the order to claim the files, each in the order to
   /// run its tests. [expectedMs] is how long a test took last time, null for
   /// a new one, which counts as long as the file's tests took so far.
@@ -55,6 +56,7 @@ class FileScheduler {
 
   /// How many workers share the tests, more when another pool hands its
   /// slots over.
+  @override
   int workers;
   int _left;
 
@@ -106,6 +108,7 @@ class FileScheduler {
   final _drained = Completer<void>();
 
   /// Whether every test was handed out.
+  @override
   bool get isDrained => _left == 0;
 
   /// Completes when a test finished or the last one was handed out, when a
@@ -113,9 +116,11 @@ class FileScheduler {
   ///
   /// Workers are slots: a replacement worker continues the file of the
   /// worker it replaced.
+  @override
   Future<void> get changed => _changed.future;
 
   /// Completes once every test was handed out.
+  @override
   Future<void> get drained {
     if (isDrained && !_drained.isCompleted) {
       _drained.complete();
@@ -163,6 +168,7 @@ class FileScheduler {
   /// [next], followed by more tests of the same file while they are
   /// expected to take [budgetMs] together, so tiny tests go out in one
   /// message instead of a round trip each. Empty when none is free.
+  @override
   List<int> nextBatch(int slot, {int budgetMs = 50, int maxCount = 100}) {
     final first = next(slot);
     if (first == null) {
@@ -189,6 +195,7 @@ class FileScheduler {
 
   /// Puts back [indices] that were handed out to a worker that stopped
   /// before it ran them, to run first.
+  @override
   void giveBack(List<int> indices) {
     for (final index in indices.reversed) {
       final file = _fileOf.remove(index);
@@ -206,6 +213,7 @@ class FileScheduler {
 
   /// Records that a test finished after [ms], of which its file's setUpAll
   /// took [setUpAllMs].
+  @override
   void finished(int index, {required int ms, int setUpAllMs = 0}) {
     final file = _fileOf[index];
     if (file == null) {
@@ -295,6 +303,7 @@ class FileScheduler {
   /// any of its file finished, as the average test of this run. Without a
   /// history, in a first run, most files have no time, and a pool would
   /// think it had nearly nothing left and take no free slot.
+  @override
   int get remainingMs {
     final averageMs = _finished.count == 0 ? 0 : _finished.ms ~/ _finished.count;
     var sum = 0;

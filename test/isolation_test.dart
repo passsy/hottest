@@ -5,7 +5,7 @@ import 'package:test/test.dart';
 import 'src/e2e.dart';
 
 /// End-to-end tests verifying that default per-file isolation and
-/// `--isolate-tests` never report a failing, stalling, crashed, or skipped
+/// `--isolation=test` never report a failing, stalling, crashed, or skipped
 /// test as passed, never silently drop a test result, and keep coverage
 /// accurate across retries.
 void main() {
@@ -160,7 +160,7 @@ void main() {
 }
 ''');
 
-    // 8. Order-dependent file (passes under file isolation, fails under --isolate-tests).
+    // 8. Order-dependent file (passes under file isolation, fails under --isolation=test).
     writeTest('order_dependent_test.dart', '''
 import 'dart:io';
 import 'package:fixture/state.dart';
@@ -322,12 +322,33 @@ void main() {
   });
 }
 ''');
+
+    // 14. A test whose worker crashes only the first time it runs.
+    writeTest('crash_once_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  test('crashes its worker once', () {
+    final marker = File('.crash_once');
+    if (!marker.existsSync()) {
+      marker.writeAsStringSync('crashed');
+      exit(3);
+    }
+  });
+}
+''');
   });
 
   Future<RunOutcome> runHottest(List<String> args) => fixture.run(args);
 
-  test('intra-file failure that passes alone still fails with exit 1 and diagnostic', () async {
-    final run = await runHottest(['--workers=1', 'test/intra_file_fail_test.dart']);
+  test('intra-file pollution passes by default (isolated) and fails with --isolation=file', () async {
+    final isolated = await runHottest(['--workers=1', 'test/intra_file_fail_test.dart']);
+    expect(isolated.exitCode, 0, reason: isolated.combined);
+    expect(isolated.tests['first pollutes state'], (result: 'success', skipped: false));
+    expect(isolated.tests['second fails in order and passes alone'], (result: 'success', skipped: false));
+
+    final run = await runHottest(['--isolation=file', '--workers=1', 'test/intra_file_fail_test.dart']);
     expect(run.exitCode, 1, reason: run.combined);
     expect(run.tests.keys, unorderedEquals(['first pollutes state', 'second fails in order and passes alone']));
     expect(run.tests['first pollutes state'], (result: 'success', skipped: false));
@@ -340,7 +361,7 @@ void main() {
     if (marker.existsSync()) {
       marker.deleteSync();
     }
-    final run = await runHottest(['--workers=1', 'test/fail_then_skip_test.dart']);
+    final run = await runHottest(['--isolation=file', '--workers=1', 'test/fail_then_skip_test.dart']);
     expect(run.exitCode, 1, reason: run.combined);
     expect(run.tests['fails then skips on retry'], (result: 'failure', skipped: false));
   });
@@ -393,7 +414,7 @@ void main() {
     expect(run.tests['must fail'], (result: 'failure', skipped: false));
   });
 
-  test('every test in a broken file runs at most twice and all failures are reported', () async {
+  test('every test in a broken file runs once by default and all failures are reported', () async {
     final runsFile = File('$projectRoot/.broken_runs');
     if (runsFile.existsSync()) {
       runsFile.deleteSync();
@@ -409,13 +430,13 @@ void main() {
       counts.update(line.trim(), (n) => n + 1, ifAbsent: () => 1);
     }
     for (var i = 0; i < 4; i++) {
-      expect(counts['$i'], inInclusiveRange(1, 2), reason: 'broken $i ran ${counts['$i']} times');
+      expect(counts['$i'], 1, reason: 'broken $i ran ${counts['$i']} times');
     }
   });
 
   for (final mode in [
     const <String>[],
-    ['--isolate-tests'],
+    ['--isolation=file'],
   ]) {
     test(
       'a file that only declares alone runs in a fresh isolate, one that never declares fails ${mode.join(' ')}',
@@ -442,18 +463,18 @@ void main() {
     );
   }
 
-  test('--isolate-tests catches order-dependent tests in a single run with no replay', () async {
+  test('default per-test isolation catches order-dependent tests in a single run with no replay', () async {
     final runsFile = File('$projectRoot/.order_runs');
     if (runsFile.existsSync()) {
       runsFile.deleteSync();
     }
-    final perFile = await runHottest(['--workers=1', 'test/order_dependent_test.dart']);
+    final perFile = await runHottest(['--isolation=file', '--workers=1', 'test/order_dependent_test.dart']);
     expect(perFile.exitCode, 0, reason: perFile.combined);
     expect(perFile.tests['sets state'], (result: 'success', skipped: false));
     expect(perFile.tests['relies on state'], (result: 'success', skipped: false));
 
     runsFile.deleteSync();
-    final perTest = await runHottest(['--isolate-tests', '--workers=1', 'test/order_dependent_test.dart']);
+    final perTest = await runHottest(['--workers=1', 'test/order_dependent_test.dart']);
     expect(perTest.exitCode, 1, reason: perTest.combined);
     expect(perTest.tests['sets state'], (result: 'success', skipped: false));
     expect(perTest.tests['relies on state'], (result: 'failure', skipped: false));
@@ -482,6 +503,7 @@ void main() {
       covFile.deleteSync();
     }
     final run = await runHottest([
+      '--isolation=file',
       '--coverage',
       '--workers=1',
       'test/intra_file_fail_test.dart',
@@ -523,6 +545,17 @@ void main() {
     expect(run.stdout, isNot(contains('flaky')));
     expect(run.stdout, isNot(contains('after_teardown_crash_test.dart')));
     expect(run.stdout, contains('tearDownAll of test/teardown_crash_test.dart crashed'));
+  });
+
+  test('a test that crashed its worker runs once more in a fresh one', () async {
+    final marker = File('$projectRoot/.crash_once');
+    if (marker.existsSync()) {
+      marker.deleteSync();
+    }
+    final run = await runHottest(['--workers=1', 'test/crash_once_test.dart']);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests['crashes its worker once'], (result: 'success', skipped: false));
+    expect(marker.existsSync(), isTrue, reason: 'it crashed the first time');
   });
 
   test('coverage keeps the lines of tests that passed in a worker before it crashed', () async {

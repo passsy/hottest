@@ -2,7 +2,7 @@
 // interleaved, for experiments that change how hottest runs the tests.
 //
 //   dart benchmark/ab.dart --flutter-root=<sdk> --fixtures=wger,zulip \
-//     --a= --b=--isolate-tests [--runs=5] [--workers=8]
+//     --a= --b=--isolation=test [--runs=5] [--workers=8]
 //
 // --a and --b are hottest flags, comma separated. Like run.dart, each
 // fixture runs on the Flutter version it pins, both get one discarded run

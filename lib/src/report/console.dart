@@ -107,7 +107,7 @@ void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const 
 /// call, with what the worker printed. Their tests' results stand: the
 /// tests passed or failed before.
 void reportTearDownCrashes() {
-  // Once per file, with --isolate-tests it crashes after every test.
+  // Once per file, with --isolation=test it crashes after every test.
   final byFile = <String, List<TearDownCrash>>{};
   for (final crash in tearDownCrashes) {
     (byFile[crash.file] ??= []).add(crash);
@@ -140,4 +140,29 @@ String testLabel(String fullName) {
 (String, String) splitTestName(String name) {
   final space = name.indexOf(' ');
   return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));
+}
+
+/// Returns a tip suggesting `--isolation=file` when a per-test run executed
+/// many tiny tests, or null otherwise.
+String? isolateFilesHint({
+  required int ranTests,
+  required int fileCount,
+  required int testBodyMs,
+  required int testsPhaseMs,
+  required bool flutter,
+}) {
+  if (ranTests < 200 || testsPhaseMs < 2000 || ranTests <= fileCount) {
+    return null;
+  }
+  final avgTestMs = testBodyMs / ranTests;
+  if (avgTestMs > 5) {
+    return null;
+  }
+  final unit = flutter ? 'engine' : 'isolate';
+  final avgLabel = avgTestMs < 1 ? '<1ms' : '${avgTestMs.toStringAsFixed(1)}ms';
+  return 'Tip: $ranTests small tests averaged $avgLabel each '
+      '(${formatDuration(Duration(milliseconds: testBodyMs))} of test work in '
+      '${formatDuration(Duration(milliseconds: testsPhaseMs))}).\n'
+      '  --isolation=file can be faster by reusing one $unit per file, '
+      'at the risk of shared state between tests in the same file.';
 }

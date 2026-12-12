@@ -13,6 +13,7 @@ import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/history.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
@@ -20,6 +21,8 @@ import 'package:hottest/src/run/shared_set_ups.dart';
 import 'package:hottest/src/run/timeouts.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
+import 'package:hottest/src/test_scheduler.dart';
+import 'package:hottest/src/worker_scaler.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
 /// Warm workers that pull tests from a shared queue.
@@ -29,11 +32,24 @@ import 'package:vm_service/vm_service.dart' as vm;
 /// in a fresh engine or isolate of its own in the worker, see `_isolation`
 /// in worker.dart, so files with different test bindings share workers.
 class WorkerPool {
-  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles) : allFiles = [...testFiles];
+  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles, {this.timelineClock})
+    : allFiles = [...testFiles];
 
   /// Every test file of the program, relative to the project, in the order the
   /// entry declares them.
   final List<String> allFiles;
+
+  final Stopwatch? timelineClock;
+
+  /// Execution spans of tests run in this pool when a [timelineClock] was
+  /// provided (for `HOTTEST_RESOURCES` / `HOTTEST_PROFILE`).
+  final List<TestTimelineEntry> timeline = [];
+
+  /// Live worker process IDs, for periodic CPU and RAM sampling.
+  Iterable<({int workerId, int pid})> get liveWorkerPids => [
+    for (final worker in _allWorkers)
+      if (!worker.hasExited) (workerId: worker.id.value, pid: worker.pid),
+  ];
 
   /// The files each worker declared when it started, by its slot. A worker
   /// declares any other file when it gets its first test of it.
@@ -61,9 +77,9 @@ class WorkerPool {
   /// counts as a failed test.
   final Map<String, String> undeclarable = {};
 
-  /// The workers that ran tests at the same time, fewer than --workers when
+  /// The workers that ran tests at the same time, fewer than [slots] when
   /// the ramp up was faster than the suite.
-  int get workersUsed => min(_options.workers, _workers.length);
+  int get workersUsed => min(slots, _workers.length);
 
   /// The tests of the program, in declaration order.
   List<Declaration> declarations = const [];
@@ -110,12 +126,8 @@ class WorkerPool {
   /// [files] in [count] shards that take about as long to declare and run,
   /// by the time their tests took last time, the longest first.
   List<Set<String>> _shard(List<String> files, int count) {
-    final msOf = <String, int>{};
-    for (final MapEntry(key: name, value: ms) in _history.timings.entries) {
-      msOf.update(splitTestName(name).$1, (sum) => sum + ms, ifAbsent: () => ms);
-    }
     // Declaring a file takes time too, also when its tests are quick.
-    int weight(String file) => (msOf[file] ?? 0) + 100;
+    int weight(String file) => _history.fileDurationMs(file) + 100;
     final shards = List.generate(count, (_) => <String>{});
     final sizes = List.filled(count, 0);
     for (final file in [...files]..sort((a, b) => weight(b).compareTo(weight(a)))) {
@@ -150,11 +162,26 @@ class WorkerPool {
   /// The index of each file's first test in [declarations].
   final Map<String, int> _firstOfFile = {};
 
+  /// How many tests each file declared in [declarations].
+  final Map<String, int> _countOfFile = {};
+
   void _indexFiles() {
     _firstOfFile.clear();
+    _countOfFile.clear();
     for (final (i, declaration) in declarations.indexed) {
-      _firstOfFile.putIfAbsent(splitTestName(declaration.name).$1, () => i);
+      final file = splitTestName(declaration.name).$1;
+      _firstOfFile.putIfAbsent(file, () => i);
+      _countOfFile.update(file, (count) => count + 1, ifAbsent: () => 1);
     }
+  }
+
+  int? _historyTimingMs(List<String> names, int index) {
+    final file = splitTestName(names[index]).$1;
+    final first = _firstOfFile[file];
+    if (first == null) {
+      return null;
+    }
+    return _history.timingMs(file, index - first);
   }
 
   /// How a worker finds the test at [index]: by its file and its position
@@ -223,7 +250,7 @@ class WorkerPool {
     return worker;
   }
 
-  Future<Map<int, TestResult>> runAll(List<String> names, String? filter) async {
+  Future<Map<int, TestResult>> runAll(List<String> names, String? filter, {ResourceMonitor? resourceMonitor}) async {
     final seed = _options.seed;
     if (seed != null) {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
@@ -234,15 +261,22 @@ class WorkerPool {
     final Map<int, TestResult> results;
     try {
       // With one slot, one worker at a time runs a file's tests. With
-      // --isolate-tests every test sets up main() in an engine of its own.
-      results = await _runAll(names, filter, progress, reports, splitsFiles: slots > 1 && !_options.isolatePerTest);
+      // --isolation=test every test sets up main() in an engine of its own.
+      results = await _runAll(
+        names,
+        filter,
+        progress,
+        reports,
+        splitsFiles: slots > 1 && !_options.isolatePerTest,
+        resourceMonitor: resourceMonitor,
+      );
     } finally {
       progress.done();
     }
     for (final report in reports) {
       report();
     }
-    _history.save();
+    _history.save(isolatePerTest: _options.isolatePerTest);
     return results;
   }
 
@@ -252,6 +286,7 @@ class WorkerPool {
     Progress progress,
     List<void Function()> reports, {
     required bool splitsFiles,
+    ResourceMonitor? resourceMonitor,
   }) async {
     final selected = [
       for (var i = 0; i < names.length; i++)
@@ -259,84 +294,140 @@ class WorkerPool {
     ];
     final queue = [for (var i = _options.shardIndex; i < selected.length; i += _options.totalShards) selected[i]];
     final seed = _options.seed;
-    // Files run in a worker of their own, in the order of their tests, like
-    // dart test, so setUpAll runs once and tests that build on each other
-    // pass. Files with tests that failed last time first, so a red result
-    // shows up fast, then the longest, so the workers finish together.
-    final byFile = <String, List<int>>{};
-    for (final index in [...queue]..sort()) {
-      (byFile[splitTestName(names[index]).$1] ??= []).add(index);
-    }
+    final isolation = _options.isolation;
     // A test costs about a millisecond more than it runs, sending it to a
     // worker and its result back.
-    int? expectedMs(int index) => switch (_history.timings[names[index]]) {
+    int? expectedMs(int index) => switch (_historyTimingMs(names, index)) {
       final ms? => ms + 1,
       null => null,
     };
-    final files = byFile.keys.toList();
-    if (seed != null) {
-      final random = Random(seed);
-      files.shuffle(random);
-      for (final tests in byFile.values) {
-        tests.shuffle(random);
+    final tearingDown = <String>{};
+    final ranWithoutTearDown = <String>{};
+    final Scheduler scheduler;
+    FileScheduler? fileScheduler;
+    if (isolation == Isolation.test) {
+      final byFile = <String, List<int>>{};
+      for (final index in [...queue]..sort()) {
+        (byFile[splitTestName(names[index]).$1] ??= []).add(index);
       }
+      final files = byFile.keys.toList();
+      final failedFiles = <String>{};
+      if (seed != null) {
+        final random = Random(seed);
+        files.shuffle(random);
+        for (final tests in byFile.values) {
+          tests.shuffle(random);
+        }
+      } else {
+        bool failedLast(int index) {
+          final file = splitTestName(names[index]).$1;
+          final first = _firstOfFile[file];
+          return first != null && _history.failedAt(file, index - first);
+        }
+
+        for (final MapEntry(key: file, value: tests) in byFile.entries) {
+          if (tests.any(failedLast)) {
+            failedFiles.add(file);
+          }
+          tests.sort((a, b) {
+            final byFailure = (failedLast(a) ? 0 : 1).compareTo(failedLast(b) ? 0 : 1);
+            if (byFailure != 0) {
+              return byFailure;
+            }
+            final byTime = (expectedMs(b) ?? 100).compareTo(expectedMs(a) ?? 100);
+            return byTime != 0 ? byTime : a.compareTo(b);
+          });
+        }
+        int rank(String file) => failedFiles.contains(file) ? 0 : 1;
+        int duration(String file) => byFile[file]!.fold(0, (sum, index) => sum + (expectedMs(index) ?? 100));
+        files.sort((a, b) {
+          final byFailure = rank(a).compareTo(rank(b));
+          return byFailure != 0 ? byFailure : duration(b).compareTo(duration(a));
+        });
+      }
+      queue
+        ..clear()
+        ..addAll(files.expand((file) => byFile[file]!));
+      scheduler = TestScheduler(
+        {for (final file in files) file: byFile[file]!},
+        expectedMs: expectedMs,
+        workers: slots,
+        declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
+        priority: failedFiles,
+      );
     } else {
-      int rank(String file) => byFile[file]!.any((index) => _history.failed.contains(names[index])) ? 0 : 1;
-      int duration(String file) => byFile[file]!.fold(0, (sum, index) => sum + (expectedMs(index) ?? 100));
-      files.sort((a, b) {
-        final byFailure = rank(a).compareTo(rank(b));
-        return byFailure != 0 ? byFailure : duration(b).compareTo(duration(a));
+      // Files run in a worker of their own, in the order of their tests, like
+      // dart test, so setUpAll runs once and tests that build on each other
+      // pass. Files with tests that failed last time first, so a red result
+      // shows up fast, then the longest, so the workers finish together.
+      final byFile = <String, List<int>>{};
+      for (final index in [...queue]..sort()) {
+        (byFile[splitTestName(names[index]).$1] ??= []).add(index);
+      }
+      final files = byFile.keys.toList();
+      if (seed != null) {
+        final random = Random(seed);
+        files.shuffle(random);
+        for (final tests in byFile.values) {
+          tests.shuffle(random);
+        }
+      } else {
+        int rank(String file) => byFile[file]!.any((index) => _history.failed.contains(names[index])) ? 0 : 1;
+        int duration(String file) => byFile[file]!.fold(0, (sum, index) => sum + (expectedMs(index) ?? 100));
+        files.sort((a, b) {
+          final byFailure = rank(a).compareTo(rank(b));
+          return byFailure != 0 ? byFailure : duration(b).compareTo(duration(a));
+        });
+      }
+      queue
+        ..clear()
+        ..addAll(files.expand((file) => byFile[file]!));
+      // Files a worker reported to take down after their last test, in this
+      // run or the one before.
+      tearingDown.addAll([
+        for (final file in _history.tearingDown)
+          if (byFile.containsKey(file)) file,
+      ]);
+
+      // Only a file that runs in two workers loses what main() set up once.
+      var sharedSetUps = const <SharedSetUp>[];
+      if (splitsFiles) {
+        progress.waiting('analyzing the test files');
+        sharedSetUps = await sharedSetUpsFor(_sdk).of([
+          for (final file in files)
+            if (byFile[file]!.length > 1) file,
+        ], report: progress.message);
+        progress.waiting(null);
+      }
+      fileScheduler = FileScheduler(
+        {for (final file in files) file: byFile[file]!},
+        expectedMs: expectedMs,
+        ordered: {..._history.ordered.keys, ...tearingDown, for (final setUp in sharedSetUps) setUp.path},
+        workers: slots,
+        setUpMs: _history.setUpMs,
+        declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
+      );
+      scheduler = fileScheduler;
+      // Only where it cost time: a worker had nothing to do while the file
+      // still had tests.
+      reports.add(() {
+        final heldBack = [
+          for (final setUp in [...sharedSetUps, ...tearingDown.map(tearDownOf)])
+            if (fileScheduler!.heldBack.contains(setUp.path)) setUp,
+        ];
+        if (heldBack.isNotEmpty) {
+          reportSharedSetUps(heldBack, verbose: _options.verbose);
+        }
       });
+      for (final MapEntry(key: file, value: entry) in _history.ordered.entries) {
+        if (byFile.containsKey(file)) {
+          reports.add(() => reportOrdered(file, entry.test, entry.reliesOn, isNew: false));
+        }
+      }
     }
-    queue
-      ..clear()
-      ..addAll(files.expand((file) => byFile[file]!));
-    Duration expected(int index) => Duration(milliseconds: _history.timings[names[index]] ?? 0);
+    Duration expected(int index) => Duration(milliseconds: _historyTimingMs(names, index) ?? 0);
     progress.queued(_id, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
     final results = <int, TestResult>{};
-    // Files a worker reported to take down after their last test, in this
-    // run or the one before.
-    final tearingDown = {
-      for (final file in _history.tearingDown)
-        if (byFile.containsKey(file)) file,
-    };
-    final ranWithoutTearDown = <String>{};
-    final isolation = _options.isolation;
-
-    // Only a file that runs in two workers loses what main() set up once.
-    var sharedSetUps = const <SharedSetUp>[];
-    if (splitsFiles) {
-      progress.waiting('analyzing the test files');
-      sharedSetUps = await sharedSetUpsFor(_sdk).of([
-        for (final file in files)
-          if (byFile[file]!.length > 1) file,
-      ], report: progress.message);
-      progress.waiting(null);
-    }
-    final scheduler = FileScheduler(
-      {for (final file in files) file: byFile[file]!},
-      expectedMs: expectedMs,
-      ordered: {..._history.ordered.keys, ...tearingDown, for (final setUp in sharedSetUps) setUp.path},
-      workers: slots,
-      setUpMs: _history.setUpMs,
-      declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
-    );
-    // Only where it cost time: a worker had nothing to do while the file
-    // still had tests.
-    reports.add(() {
-      final heldBack = [
-        for (final setUp in [...sharedSetUps, ...tearingDown.map(tearDownOf)])
-          if (scheduler.heldBack.contains(setUp.path)) setUp,
-      ];
-      if (heldBack.isNotEmpty) {
-        reportSharedSetUps(heldBack, verbose: _options.verbose);
-      }
-    });
-    for (final MapEntry(key: file, value: entry) in _history.ordered.entries) {
-      if (byFile.containsKey(file)) {
-        reports.add(() => reportOrdered(file, entry.test, entry.reliesOn, isNew: false));
-      }
-    }
     final drives = <Future<void>>[];
     late Future<void> Function(int slot) drive;
     late Future<void> Function(int slot) driveSlot;
@@ -369,6 +460,13 @@ class WorkerPool {
     // Last test index run on each slot's main worker, to attach a tearDownAll
     // timeout failure if CLOSE_ENGINE hangs at the end of a drive.
     final lastIndexOnSlot = <int, int>{};
+    // Tests that crashed their worker once, see driveSlot.
+    final crashRetried = <int>{};
+    // Spawned Flutter engines run on each slot's current worker process, used
+    // to recycle workers before flutter_tester's native Spawn() Shell leak
+    // exhausts RAM (see flutterEnginesBeforeRecycle).
+    final enginesOnSlot = <int, int>{};
+    final totalMemoryBytes = _sdk.isFlutter && isolation == Isolation.test ? availableMemoryBytes() : null;
     drive = (int slot) async {
       await driveSlot(slot);
       if (!_workers[slot].isIdle) {
@@ -464,11 +562,16 @@ class WorkerPool {
           final index = batch[i];
           final (file, name) = splitTestName(names[index]);
           progress.started(worker.id, file, name);
+          final spanStartMs = timelineClock?.elapsedMilliseconds;
           final roundTrip = Stopwatch()..start();
-          final result = await untilHung(pending[i], declarations[index].timeoutMs, (limit) {
+          TestResult onHung(Duration limit) {
             hung = true;
             return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
-          }, maxLimit: sharedLimit(_history.timings[names[index]]));
+          }
+
+          final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index));
+          final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
+          final spanEndMs = timelineClock?.elapsedMilliseconds;
           if (result.notRun) {
             // The tearDownAll of the file before crashed the worker, see
             // tearDownCrashes. This test and the rest of the batch run in
@@ -477,15 +580,42 @@ class WorkerPool {
             scheduler.giveBack(batch.sublist(i));
             break;
           }
+          // Its worker crashed under it, not after it passed.
+          final crashed = !hung && worker.hasExited && result.infraFailure;
+          // Every test already runs alone, so a test that crashed its worker
+          // runs once more in the replacement; crashing again fails it.
+          if (crashed && isolation == Isolation.test) {
+            if (crashRetried.add(index)) {
+              progress.stopped(worker.id);
+              scheduler.giveBack(batch.sublist(i));
+              break;
+            }
+          }
+          if (spanStartMs != null && spanEndMs != null) {
+            timeline.add(
+              TestTimelineEntry(
+                name: names[index],
+                file: file,
+                worker: worker.id.value,
+                startMs: spanStartMs,
+                endMs: spanEndMs,
+                ms: result.ms,
+                cpuMs: result.cpuMs,
+                outcome: result.outcome.name,
+              ),
+            );
+          }
           results[index] = result;
           lastIndexOnSlot[slot] = index;
           // The round trip, as thousands of tiny tests take mostly that.
           // Known with the first test of the file, before it is shared.
-          if (result.tearsDown) {
-            tearingDown.add(file);
-            scheduler.keepTogether(file);
-          } else {
-            ranWithoutTearDown.add(file);
+          if (fileScheduler != null) {
+            if (result.tearsDown) {
+              tearingDown.add(file);
+              fileScheduler.keepTogether(file);
+            } else {
+              ranWithoutTearDown.add(file);
+            }
           }
           scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
           progress.finished(
@@ -505,6 +635,19 @@ class WorkerPool {
         }
         if (!hung && !worker.hasExited) {
           _snapshotCoverage(worker);
+          // Recycle long-lived flutter_tester workers under per-test isolation
+          // to reclaim native C++ Shell allocations leaked by Spawn() (~6-7 MB
+          // per spawned engine, only freed when the worker process exits).
+          if (_sdk.isFlutter && isolation == Isolation.test && !scheduler.isDrained) {
+            final count = enginesOnSlot[slot] = (enginesOnSlot[slot] ?? 0) + batch.length;
+            final limit = flutterEnginesBeforeRecycle(totalMemoryBytes: totalMemoryBytes, workers: max(1, spawned));
+            if (count >= limit && scheduler.remainingMs ~/ max(1, spawned) >= 2000) {
+              await _retire(worker);
+              final replacement = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
+              await replacement.ready;
+              enginesOnSlot[slot] = 0;
+            }
+          }
         }
         if (hung || worker.hasExited) {
           // Hung or crashed: replace the worker. The test already failed.
@@ -514,6 +657,7 @@ class WorkerPool {
           await (worker.isIdle ? worker.exit() : worker.kill());
           final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
           await replacement.ready;
+          enginesOnSlot[slot] = 0;
         }
       }
     };
@@ -525,9 +669,45 @@ class WorkerPool {
     while (spawned < busy) {
       rampUp();
     }
-    // Ramping up adds drives while they run.
-    for (var i = 0; i < drives.length; i++) {
-      await drives[i];
+    Timer? scalerTimer;
+    var drivesFinished = false;
+    if (_options.autoScaleWorkers && resourceMonitor != null && !Platform.isWindows) {
+      final scaler = AdaptiveWorkerScaler(
+        processors: availableProcessors(),
+        baseWorkers: slots,
+        totalMemoryBytes: availableMemoryBytes(),
+        isFlutter: _sdk.isFlutter,
+      );
+      final runClock = Stopwatch()..start();
+      scalerTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (drivesFinished || scheduler.isDrained) {
+          scalerTimer?.cancel();
+          return;
+        }
+        final add = scaler.workersToAdd(
+          elapsedMs: runClock.elapsedMilliseconds,
+          currentWorkers: spawned,
+          remainingWorkMs: scheduler.remainingMs,
+          samples: resourceMonitor.samples,
+        );
+        if (add <= 0) {
+          return;
+        }
+        slots += add;
+        scheduler.workers = slots;
+        for (var i = 0; i < add; i++) {
+          rampUp();
+        }
+      });
+    }
+    try {
+      // Ramping up adds drives while they run.
+      for (var i = 0; i < drives.length; i++) {
+        await drives[i];
+      }
+    } finally {
+      drivesFinished = true;
+      scalerTimer?.cancel();
     }
     if (_options.watch) {
       // Reloads and reruns go to every worker.
@@ -546,7 +726,7 @@ class WorkerPool {
     //   earlier tests stays failed (exit 1) with a diagnostic so deterministic
     //   intra-file state leaks never turn CI green.
     //
-    // With --isolate-tests: every test already ran alone in its own fresh
+    // With --isolation=test: every test already ran alone in its own fresh
     // engine or isolate, so failures are final with no replay.
     if (isolation == Isolation.file) {
       final unit = _sdk.isFlutter ? 'engine' : 'isolate';
@@ -614,7 +794,7 @@ class WorkerPool {
             running,
             declarations[index].timeoutMs,
             (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true),
-            maxLimit: rerunLimit(_history.timings[names[index]]),
+            maxLimit: rerunLimit(_historyTimingMs(names, index)),
           );
         }
 
@@ -840,13 +1020,15 @@ class WorkerPool {
         await Future.wait([for (final worker in toRetire) _retire(worker)]);
       }
     }
-    _history.setUpMs = scheduler.setUpMs;
-    // A file whose tests all ran without a tear down has none any more.
-    final reported = {
-      for (final index in results.keys)
-        if (results[index]!.tearsDown) splitTestName(names[index]).$1,
-    };
-    _history.tearingDown = {..._history.tearingDown.difference(ranWithoutTearDown), ...reported};
+    if (fileScheduler != null) {
+      _history.setUpMs = fileScheduler.setUpMs;
+      // A file whose tests all ran without a tear down has none any more.
+      final reported = {
+        for (final index in results.keys)
+          if (results[index]!.tearsDown) splitTestName(names[index]).$1,
+      };
+      _history.tearingDown = {..._history.tearingDown.difference(ranWithoutTearDown), ...reported};
+    }
     _remember(names, results);
     return results;
   }
@@ -984,12 +1166,33 @@ class WorkerPool {
   }
 
   void _remember(List<String> names, Map<int, TestResult> results) {
-    // Without setUpAll, which runs once per file and worker, so the rest of
-    // a file with an expensive setUpAll does not look worth sharing.
-    _history.timings = {
-      ..._history.timings,
-      for (final e in results.entries) names[e.key]: e.value.ms - e.value.setUpAllMs,
-    };
+    final passedMs = <String, Map<int, int>>{};
+    final failedMs = <String, Map<int, int?>>{};
+    final ranPositions = <String, Set<int>>{};
+    for (final MapEntry(key: index, value: result) in results.entries) {
+      final file = splitTestName(names[index]).$1;
+      final first = _firstOfFile[file];
+      if (first == null) {
+        continue;
+      }
+      final position = index - first;
+      (ranPositions[file] ??= {}).add(position);
+      // Under per-test isolation every test pays its own setUpAll; under file
+      // isolation setUpAll runs once per file and worker.
+      final ms = _options.isolatePerTest ? result.ms : result.ms - result.setUpAllMs;
+      if (result.outcome == TestOutcome.failed) {
+        (failedMs[file] ??= {})[position] = result.infraFailure ? null : max(0, ms);
+        continue;
+      }
+      if (result.outcome != TestOutcome.passed || result.skipped || result.infraFailure) {
+        continue;
+      }
+      (passedMs[file] ??= {})[position] = max(0, ms);
+    }
+    _history.recordTimings(_countOfFile, passedMs, failedMs: failedMs, ranPositions: ranPositions);
+    if (_options.isolatePerTest) {
+      return;
+    }
     // Not a test that only passed in a fresh worker: first in the queue, no
     // earlier test could leave state behind, and it would pass unnoticed.
     final failedNow = {
@@ -1050,6 +1253,6 @@ class WorkerPool {
 extension type const PoolId(int value) {}
 
 /// Whether the tests of a file may run in more than one worker, known before
-/// the workers start: with more than one slot. With --isolate-tests every
+/// the workers start: with more than one slot. With --isolation=test every
 /// test sets up `main()` in an engine of its own, split or not.
 bool mayShareFiles(Options options) => !options.isolatePerTest && options.workers > 1;
