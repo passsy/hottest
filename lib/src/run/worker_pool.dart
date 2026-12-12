@@ -564,15 +564,13 @@ class WorkerPool {
           progress.started(worker.id, file, name);
           final spanStartMs = timelineClock?.elapsedMilliseconds;
           final roundTrip = Stopwatch()..start();
-          final result = await untilHung(
-            pending[i],
-            declarations[index].timeoutMs,
-            (limit) {
-              hung = true;
-              return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
-            },
-            maxLimit: isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index)),
-          );
+          TestResult onHung(Duration limit) {
+            hung = true;
+            return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
+          }
+
+          final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index));
+          final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
           final spanEndMs = timelineClock?.elapsedMilliseconds;
           if (result.notRun) {
             // The tearDownAll of the file before crashed the worker, see
