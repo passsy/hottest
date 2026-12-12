@@ -125,4 +125,17 @@ MemFree:        16000000 kB
     // 40s total remaining across 13 workers is only ~3s wall time (< 6s floor).
     expect(scaler.workersToAdd(elapsedMs: 7000, currentWorkers: 13, remainingWorkMs: 40000, samples: samples), 0);
   });
+
+  test('flutterEnginesBeforeRecycle scales with available RAM and worker count', () {
+    // Unknown memory falls back to a safe default.
+    expect(flutterEnginesBeforeRecycle(totalMemoryBytes: null, workers: 8), 120);
+    // 64 GB with 13 workers -> capped at 200 engines/worker.
+    expect(flutterEnginesBeforeRecycle(totalMemoryBytes: 64 * gb, workers: 13), 200);
+    // 64 GB with 32 adaptive workers -> tighter per-worker budget (~85 engines).
+    expect(flutterEnginesBeforeRecycle(totalMemoryBytes: 64 * gb, workers: 32), inInclusiveRange(80, 100));
+    // 16 GB with 6 workers -> ~138 engines/worker.
+    expect(flutterEnginesBeforeRecycle(totalMemoryBytes: 16 * gb, workers: 6), inInclusiveRange(130, 150));
+    // Tight 4 GB container with 8 workers -> clamped at floor of 40 engines.
+    expect(flutterEnginesBeforeRecycle(totalMemoryBytes: 4 * gb, workers: 8), 40);
+  });
 }

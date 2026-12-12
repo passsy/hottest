@@ -140,3 +140,32 @@ class AdaptiveWorkerScaler {
     return add;
   }
 }
+
+/// Returns how many spawned Flutter lightweight engines a single worker process
+/// may run before being recycled, sized from [totalMemoryBytes] and active
+/// [workers].
+///
+/// Why recycling is necessary: `flutter_tester`'s `Spawn(entrypoint, route)`
+/// (in Flutter's `shell/testing/tester_main.cc`) retains every spawned C++
+/// `flutter::Shell` and its native Skia/font/surface buffers (~6–7 MB per
+/// engine, observed as live `Malloc Small` allocations in `vmmap`/`heap`) for
+/// the lifetime of the `flutter_tester` process. `flutter_tester` exposes no
+/// exported symbol or teardown hook to destroy an individual spawned `Shell`
+/// (`Isolate.current.kill()` only ends the Dart isolate). Without recycling,
+/// large Flutter suites under per-test isolation grow linearly past 20 GB of
+/// non-reclaimable native memory across workers.
+int flutterEnginesBeforeRecycle({required int? totalMemoryBytes, required int workers}) {
+  const baseWorkerBytes = 500 * 1024 * 1024;
+  const bytesPerEngine = 7 * 1024 * 1024;
+  const minEngines = 40;
+  const maxEngines = 200;
+  if (totalMemoryBytes == null) {
+    return 120;
+  }
+  final perWorkerBudget = (totalMemoryBytes * 0.55) ~/ max(1, workers);
+  final availableForLeak = perWorkerBudget - baseWorkerBytes;
+  if (availableForLeak <= 0) {
+    return minEngines;
+  }
+  return (availableForLeak ~/ bytesPerEngine).clamp(minEngines, maxEngines);
+}

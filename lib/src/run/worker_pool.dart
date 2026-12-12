@@ -462,6 +462,11 @@ class WorkerPool {
     final lastIndexOnSlot = <int, int>{};
     // Tests that crashed their worker once, see driveSlot.
     final crashRetried = <int>{};
+    // Spawned Flutter engines run on each slot's current worker process, used
+    // to recycle workers before flutter_tester's native Spawn() Shell leak
+    // exhausts RAM (see flutterEnginesBeforeRecycle).
+    final enginesOnSlot = <int, int>{};
+    final totalMemoryBytes = _sdk.isFlutter && isolation == Isolation.test ? availableMemoryBytes() : null;
     drive = (int slot) async {
       await driveSlot(slot);
       if (!_workers[slot].isIdle) {
@@ -632,6 +637,19 @@ class WorkerPool {
         }
         if (!hung && !worker.hasExited) {
           _snapshotCoverage(worker);
+          // Recycle long-lived flutter_tester workers under per-test isolation
+          // to reclaim native C++ Shell allocations leaked by Spawn() (~6-7 MB
+          // per spawned engine, only freed when the worker process exits).
+          if (_sdk.isFlutter && isolation == Isolation.test && !scheduler.isDrained) {
+            final count = enginesOnSlot[slot] = (enginesOnSlot[slot] ?? 0) + batch.length;
+            final limit = flutterEnginesBeforeRecycle(totalMemoryBytes: totalMemoryBytes, workers: max(1, spawned));
+            if (count >= limit && scheduler.remainingMs ~/ max(1, spawned) >= 2000) {
+              await _retire(worker);
+              final replacement = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
+              await replacement.ready;
+              enginesOnSlot[slot] = 0;
+            }
+          }
         }
         if (hung || worker.hasExited) {
           // Hung or crashed: replace the worker. The test already failed.
@@ -641,6 +659,7 @@ class WorkerPool {
           await (worker.isIdle ? worker.exit() : worker.kill());
           final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
           await replacement.ready;
+          enginesOnSlot[slot] = 0;
         }
       }
     };
