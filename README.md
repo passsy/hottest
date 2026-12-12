@@ -150,6 +150,29 @@ By default, `hottest` runs every test in its own lightweight Flutter engine (`Sp
 
 - **`--isolation=file`:** Runs the tests of a file one after another in one engine or isolate, like `flutter test` and `dart test`. Faster for suites of thousands of tests that take a millisecond each, but a test can see state the tests before it left behind. Files stay isolated from each other.
 
+### A test passes with `flutter test` but fails with `hottest`
+
+`flutter test` runs the tests of a file one after another in the same isolate.
+A test can then pass only because an earlier test in its file left something behind: a static field, a singleton, a logged-in user, a mocked platform channel or a changed `view.physicalSize`.
+`hottest` starts every test fresh, so that test fails, and it fails on every run, whichever worker runs it.
+
+```dart
+late final Database db;
+
+void main() {
+  test('opens the database', () async {
+    db = await Database.open(); // only this test sets it
+  });
+
+  test('reads a user', () async {
+    expect(await db.user(1), isNotNull); // fails with hottest: db was never set here
+  });
+}
+```
+
+Make each test set up what it needs and clean it up with `addTearDown`.
+Until a test is fixed, `--isolation=file` runs the file like `flutter test` does.
+
 ### Compatibility
 
 `hottest` supports `flutter_test_config.dart`, golden files, `@TestOn`, `@Timeout`, `@Skip`, `@Tags`, `dart_test.yaml`, pub workspaces, custom test bindings, and **macOS, Linux, and Windows**. It runs projects on **Flutter 3.19 / Dart 3.3 and newer**, compiling each project with the SDK its `pub get` ran with.
