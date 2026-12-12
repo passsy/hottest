@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:hottest/src/processors.dart';
+
 /// One point-in-time CPU and RAM sample across the coordinator and all live
 /// worker processes.
 class ResourceSample {
@@ -12,6 +14,7 @@ class ResourceSample {
     required this.coordinatorCpuCores,
     required this.coordinatorRssBytes,
     required this.workers,
+    this.freeMemoryPercent,
   });
 
   /// Milliseconds since the test run started.
@@ -32,12 +35,16 @@ class ResourceSample {
   /// Per-worker CPU cores and RSS bytes, keyed by worker id.
   final Map<int, ({double cpuCores, int rssBytes})> workers;
 
+  /// The share of the system's memory still free, see [freeMemoryPercent].
+  final int? freeMemoryPercent;
+
   Map<String, Object?> toJson() => {
     'tMs': tMs,
     'cpuCores': _round2(cpuCores),
     'rssBytes': rssBytes,
     'coordinatorCpuCores': _round2(coordinatorCpuCores),
     'coordinatorRssBytes': coordinatorRssBytes,
+    if (freeMemoryPercent != null) 'freeMemoryPercent': freeMemoryPercent,
     'workers': {
       for (final MapEntry(:key, :value) in workers.entries)
         '$key': {'cpuCores': _round2(value.cpuCores), 'rssBytes': value.rssBytes},
@@ -128,7 +135,7 @@ class ResourceMonitor {
     }
     final pids = [pid, ...workersByPid.keys];
     final tMs = clock.elapsedMilliseconds;
-    final stats = await _readProcessStats(pids);
+    final (stats, free) = await (_readProcessStats(pids), freeMemoryPercent()).wait;
     if (stats.isEmpty) {
       return;
     }
@@ -168,6 +175,7 @@ class ResourceMonitor {
         coordinatorCpuCores: coordinatorCpu,
         coordinatorRssBytes: coordinatorRss,
         workers: perWorker,
+        freeMemoryPercent: free,
       ),
     );
   }

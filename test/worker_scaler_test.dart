@@ -4,7 +4,13 @@ import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:test/test.dart';
 
-ResourceSample _sample({required int tMs, required double cpuCores, required int rssBytes, required int workerCount}) {
+ResourceSample _sample({
+  required int tMs,
+  required double cpuCores,
+  required int rssBytes,
+  required int workerCount,
+  int? freeMemoryPercent,
+}) {
   final perCpu = workerCount == 0 ? 0.0 : cpuCores / workerCount;
   final perRss = workerCount == 0 ? 0 : rssBytes ~/ workerCount;
   return ResourceSample(
@@ -14,6 +20,7 @@ ResourceSample _sample({required int tMs, required double cpuCores, required int
     coordinatorCpuCores: 0.05,
     coordinatorRssBytes: 30 * 1024 * 1024,
     workers: {for (var i = 0; i < workerCount; i++) i: (cpuCores: perCpu, rssBytes: perRss)},
+    freeMemoryPercent: freeMemoryPercent,
   );
 }
 
@@ -137,5 +144,42 @@ MemFree:        16000000 kB
     expect(flutterEnginesBeforeRecycle(totalMemoryBytes: 16 * gb, workers: 6), inInclusiveRange(130, 150));
     // Tight 4 GB container with 8 workers -> clamped at floor of 40 engines.
     expect(flutterEnginesBeforeRecycle(totalMemoryBytes: 4 * gb, workers: 8), 40);
+  });
+
+  test('does not scale up while less than half of the system memory is free', () {
+    final scaler = AdaptiveWorkerScaler(processors: 18, baseWorkers: 13, totalMemoryBytes: 64 * gb, isFlutter: true);
+    int add(int free) {
+      final samples = [
+        _sample(tMs: 6000, cpuCores: 4.8, rssBytes: 7 * gb, workerCount: 13, freeMemoryPercent: free),
+        _sample(tMs: 7000, cpuCores: 5.0, rssBytes: 7 * gb, workerCount: 13, freeMemoryPercent: free),
+      ];
+      return scaler.workersToAdd(elapsedMs: 7000, currentWorkers: 13, remainingWorkMs: 1500000, samples: samples);
+    }
+
+    expect(add(40), 0);
+    expect(add(80), greaterThan(0));
+  });
+
+  test('recyclesForMemory recycles a worker that outgrew its share or under memory pressure', () {
+    bool recycles({int engines = 10, int? rss, int workers = 13, int? free}) {
+      return recyclesForMemory(
+        engines: engines,
+        rssBytes: rss,
+        workers: workers,
+        totalMemoryBytes: 64 * gb,
+        freeMemoryPercent: free,
+      );
+    }
+
+    // 64 GB / 2 / 13 workers is about 2.46 GB per worker.
+    expect(recycles(rss: 2 * gb, free: 60), isFalse);
+    expect(recycles(rss: 3 * gb, free: 60), isTrue);
+    // More workers, smaller share.
+    expect(recycles(rss: 1 * gb, workers: 36, free: 60), isTrue);
+    // Under pressure, once a worker ran enough engines to be worth restarting.
+    expect(recycles(rss: 1 * gb, free: 20), isFalse);
+    expect(recycles(engines: 20, rss: 1 * gb, free: 20), isTrue);
+    // Nothing measured, nothing to decide on.
+    expect(recycles(), isFalse);
   });
 }

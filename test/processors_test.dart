@@ -22,4 +22,12 @@ void main() {
   test('the fewest of all limits', () {
     expect(usableProcessors(online: 18, status: 'Cpus_allowed_list:\t0-7\n', cpuMax: '400000 100000'), 4);
   });
+
+  test('free memory is MemAvailable of MemTotal, or the room left in the cgroup when less', () {
+    const meminfo = 'MemTotal:       16000000 kB\nMemFree:         1000000 kB\nMemAvailable:    8000000 kB\n';
+    expect(linuxFreeMemoryPercent(meminfo: meminfo), 50);
+    expect(linuxFreeMemoryPercent(meminfo: meminfo, memoryMax: 'max\n', memoryCurrent: '123'), 50);
+    expect(linuxFreeMemoryPercent(meminfo: meminfo, memoryMax: '4000000000', memoryCurrent: '3000000000'), 25);
+    expect(linuxFreeMemoryPercent(), isNull);
+  });
 }

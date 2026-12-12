@@ -45,6 +45,9 @@ class AdaptiveWorkerScaler {
 
   int? _lastScaleUpMs;
 
+  /// No scale-up while less of the system's memory is free than this.
+  static const minFreeMemoryPercentToScale = 50;
+
   /// Target active worker CPU cores (leaves ~22% headroom for GC, JIT, and OS).
   double get targetCpuCores => processors * 0.78;
 
@@ -87,6 +90,11 @@ class AdaptiveWorkerScaler {
     ];
     // Need at least 2 samples in the window with all current workers reporting.
     if (recent.length < 2) {
+      return 0;
+    }
+    // Each new worker needs memory; never add one once the system is short.
+    final free = recent.last.freeMemoryPercent;
+    if (free != null && free < minFreeMemoryPercentToScale) {
       return 0;
     }
     final minLive = recent.map((s) => s.workers.length).reduce(min);
@@ -168,4 +176,32 @@ int flutterEnginesBeforeRecycle({required int? totalMemoryBytes, required int wo
     return minEngines;
   }
   return (availableForLeak ~/ bytesPerEngine).clamp(minEngines, maxEngines);
+}
+
+/// Whether a Flutter worker that ran [engines] engines should be recycled
+/// now to give back what flutter_tester's `Spawn()` leaks, see
+/// [flutterEnginesBeforeRecycle], from what it measurably holds:
+///
+/// - its [rssBytes] exceed its share of half the memory among [workers], or
+/// - the system has less than 25% of its memory free and the worker has run
+///   enough engines that recycling it gives back more than its restart costs.
+///
+/// The engine estimate alone undercounts suites whose engines hold more than
+/// the 7 MB it assumes, and ignores what other programs use.
+bool recyclesForMemory({
+  required int engines,
+  required int? rssBytes,
+  required int workers,
+  required int? totalMemoryBytes,
+  required int? freeMemoryPercent,
+}) {
+  if (rssBytes != null && totalMemoryBytes != null) {
+    if (rssBytes > totalMemoryBytes ~/ 2 ~/ max(1, workers)) {
+      return true;
+    }
+  }
+  if (freeMemoryPercent != null && freeMemoryPercent < 25) {
+    return engines >= 20;
+  }
+  return false;
 }

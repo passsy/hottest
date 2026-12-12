@@ -170,7 +170,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
   final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: resourceDir != null ? total : null);
-  final monitorResources = resourceDir != null || options.autoScaleWorkers;
+  // Recycling Flutter workers under per-test isolation reads their memory too.
+  final recyclesWorkers = sdk.isFlutter && options.isolation == Isolation.test;
+  final monitorResources = resourceDir != null || options.autoScaleWorkers || recyclesWorkers;
   final resourceMonitor = monitorResources
       ? (ResourceMonitor(
           clock: total,

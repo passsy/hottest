@@ -92,3 +92,45 @@ int? usableMemoryBytes({String? meminfo, String? memoryMax}) {
   }
   return usable;
 }
+
+/// The share of memory, from 0 to 100, the system can still hand out without
+/// compressing or swapping, or null when it cannot be read.
+Future<int?> freeMemoryPercent() async {
+  if (Platform.isMacOS) {
+    try {
+      // The level the kernel's memory pressure is based on.
+      final result = await Process.run('sysctl', ['-n', 'kern.memorystatus_level']);
+      return result.exitCode == 0 ? int.tryParse((result.stdout as String).trim()) : null;
+    } on ProcessException {
+      return null;
+    }
+  }
+  if (Platform.isLinux) {
+    return linuxFreeMemoryPercent(
+      meminfo: _read('/proc/meminfo'),
+      memoryMax: _read('/sys/fs/cgroup/memory.max'),
+      memoryCurrent: _read('/sys/fs/cgroup/memory.current'),
+    );
+  }
+  return null;
+}
+
+/// `MemAvailable` of [meminfo] against `MemTotal`, or the room left below a
+/// cgroup v2 [memoryMax] by [memoryCurrent] when that is less.
+int? linuxFreeMemoryPercent({String? meminfo, String? memoryMax, String? memoryCurrent}) {
+  int? kb(String name) {
+    final match = RegExp('^$name:\\s+(\\d+)\\s+kB', multiLine: true).firstMatch(meminfo ?? '');
+    return match == null ? null : int.parse(match.group(1)!) * 1024;
+  }
+
+  final total = kb('MemTotal');
+  final available = kb('MemAvailable');
+  double? percent = total != null && available != null && total > 0 ? available / total : null;
+  final limit = int.tryParse((memoryMax ?? '').trim());
+  final used = int.tryParse((memoryCurrent ?? '').trim());
+  if (limit != null && used != null && limit > 0) {
+    final inCgroup = max(0, limit - used) / limit;
+    percent = percent == null ? inCgroup : min(percent, inCgroup);
+  }
+  return percent == null ? null : (percent * 100).round().clamp(0, 100);
+}

@@ -641,11 +641,22 @@ class WorkerPool {
           if (_sdk.isFlutter && isolation == Isolation.test && !scheduler.isDrained) {
             final count = enginesOnSlot[slot] = (enginesOnSlot[slot] ?? 0) + batch.length;
             final limit = flutterEnginesBeforeRecycle(totalMemoryBytes: totalMemoryBytes, workers: max(1, spawned));
-            if (count >= limit && scheduler.remainingMs ~/ max(1, spawned) >= 2000) {
-              await _retire(worker);
-              final replacement = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
-              await replacement.ready;
-              enginesOnSlot[slot] = 0;
+            final latest = resourceMonitor?.samples.lastOrNull;
+            final outgrown = recyclesForMemory(
+              engines: count,
+              rssBytes: latest?.workers[worker.id.value]?.rssBytes,
+              workers: max(1, spawned),
+              totalMemoryBytes: totalMemoryBytes,
+              freeMemoryPercent: latest?.freeMemoryPercent,
+            );
+            if (count >= limit || outgrown) {
+              // Not worth a restart for the last seconds of the run.
+              if (scheduler.remainingMs ~/ max(1, spawned) >= 2000) {
+                await _retire(worker);
+                final replacement = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
+                await replacement.ready;
+                enginesOnSlot[slot] = 0;
+              }
             }
           }
         }
