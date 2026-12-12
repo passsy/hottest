@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Breaking** Every test runs in a fresh isolate or engine of its own by default (`--isolation=test`), so a test passes or fails the same, whichever tests ran before it and whichever worker runs it.
+  `--isolation=file` runs the tests of a file one after another in one isolate or engine, like `flutter test`.
+  That is faster for thousands of tests that take a millisecond, but a test can see state the tests before it left behind.
+  It replaces `--isolate-tests` and `--isolate-files`, which still work.
 - Runs the build hooks before it bundles the assets, not at the same time ([#18](https://github.com/passsy/hottest/issues/18)).
   `flutter test` runs the hooks again for the bundle, so a hook that writes into its package directory, like `liquid_glass_renderer`'s shader bundle, failed when both wrote the same file.
   The bundle still builds while the tests compile.
@@ -11,7 +15,7 @@
   The tests of its file keep their results, and the test of the next file no longer fails or turns flaky for it.
 - **Breaking** `--check-static-state` is gone.
   Every test file runs in an engine or isolate of its own, so no state leaks from one file into the next.
-  `--isolate-tests` finds state that leaks between the tests of a file, also changes deep inside objects that the static field check missed.
+  The tests of a file no longer share state either, see `--isolation`.
 - A test file that installs another test binding, or whose main only throws after other files declared, shares the warm workers with the other files.
   It declares alone in a fresh engine or isolate instead of in a worker process of its own, and no longer leaves `own_worker.json`, `other_binding.json` or `declares_binding.json` behind.
 - A Flutter test that fails only without the tests before it, or only after them, says which of Flutter's settings differed at its start, like `view.devicePixelRatio: 3.0 alone, 1.0 after the tests before it`.

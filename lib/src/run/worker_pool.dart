@@ -261,7 +261,7 @@ class WorkerPool {
     final Map<int, TestResult> results;
     try {
       // With one slot, one worker at a time runs a file's tests. With
-      // --isolate-tests every test sets up main() in an engine of its own.
+      // --isolation=test every test sets up main() in an engine of its own.
       results = await _runAll(
         names,
         filter,
@@ -728,7 +728,7 @@ class WorkerPool {
     //   earlier tests stays failed (exit 1) with a diagnostic so deterministic
     //   intra-file state leaks never turn CI green.
     //
-    // With --isolate-tests: every test already ran alone in its own fresh
+    // With --isolation=test: every test already ran alone in its own fresh
     // engine or isolate, so failures are final with no replay.
     if (isolation == Isolation.file) {
       final unit = _sdk.isFlutter ? 'engine' : 'isolate';
@@ -1255,6 +1255,6 @@ class WorkerPool {
 extension type const PoolId(int value) {}
 
 /// Whether the tests of a file may run in more than one worker, known before
-/// the workers start: with more than one slot. With --isolate-tests every
+/// the workers start: with more than one slot. With --isolation=test every
 /// test sets up `main()` in an engine of its own, split or not.
 bool mayShareFiles(Options options) => !options.isolatePerTest && options.workers > 1;

@@ -197,9 +197,9 @@ void main() {
     expect(profile.selfMatching('declareWork (work.dart)'), greaterThan(0), reason: profile.describe());
   });
 
-  test('pure Dart captures CPU samples under --isolate-tests across multiple workers', () async {
+  test('pure Dart captures CPU samples under --isolation=test across multiple workers', () async {
     final (:result, :profile) = await runProfiled(dartProjectRoot, [
-      '--isolate-tests',
+      '--isolation=test',
       '--workers=2',
       'test/first_test.dart',
       'test/second_test.dart',

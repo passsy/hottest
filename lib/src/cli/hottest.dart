@@ -37,8 +37,10 @@ Run
   --watch                       Keep running: hot reload saved files and rerun.
   -j, --workers=<n>             Workers to start, by default 3 per 4 cores.
                                 Also --concurrency, like flutter test.
-  --isolate-tests               Run every test in a fresh isolate of its own (default).
-  --isolate-files               Run each file's tests together in one isolate, like flutter test.
+  --isolation=<test|file>       test: every test in a fresh isolate or engine (default).
+                                file: a file's tests one after another in one, like
+                                flutter test. Faster for many tiny tests, but a test
+                                can see state the tests before it left behind.
   --allow-network               Let tests reach the network, which they can't
                                 by default. Widget tests keep Flutter's mock.
   --dart-define=<KEY=value>     Like flutter test, repeatable.

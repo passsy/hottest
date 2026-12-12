@@ -10,7 +10,7 @@ String? hashOfTestFile(String file) {
   return source.existsSync() ? stableHash([source.readAsStringSync()]) : null;
 }
 
-/// Timings (and for `--isolate-files`, file-sharing history) of earlier runs,
+/// Timings (and for `--isolation=file`, file-sharing history) of earlier runs,
 /// used only for scheduling and progress estimates.
 class History {
   History({String? directory, this.projectRoot}) : _directory = directory ?? outDir {
@@ -40,19 +40,19 @@ class History {
   Map<String, Set<int>> failedPositions = {};
   final Map<String, Set<int>> _dirtyFailed = {};
 
-  /// Tests that failed when they last ran (`--isolate-files` only).
+  /// Tests that failed when they last ran (`--isolation=file` only).
   Set<String> failed = {};
   File get _failedFile => File('$_directory/failed.json');
 
-  /// What sharing a file with another worker cost, by file (`--isolate-files` only).
+  /// What sharing a file with another worker cost, by file (`--isolation=file` only).
   Map<String, int> setUpMs = {};
   File get _setUpFile => File('$_directory/set_up.json');
 
-  /// Files that took down after their last test what they set up (`--isolate-files` only).
+  /// Files that took down after their last test what they set up (`--isolation=file` only).
   Set<String> tearingDown = {};
   File get _tearingDownFile => File('$_directory/tearing_down.json');
 
-  /// Files whose tests rely on the tests before them (`--isolate-files` only).
+  /// Files whose tests rely on the tests before them (`--isolation=file` only).
   Map<String, OrderedFile> ordered = {};
   File get _orderedFile => File('$_directory/ordered.json');
 

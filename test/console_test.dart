@@ -2,9 +2,9 @@ import 'package:hottest/src/report/console.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('isolateFilesHint suggests --isolate-files and notes the shared-state trade-off', () {
+  test('isolateFilesHint suggests --isolation=file and notes the shared-state trade-off', () {
     final hint = isolateFilesHint(ranTests: 5882, fileCount: 31, testBodyMs: 360, testsPhaseMs: 2900, flutter: false);
-    expect(hint, contains('--isolate-files'));
+    expect(hint, contains('--isolation=file'));
     expect(hint, contains('5882 small tests'));
     expect(hint, contains('<1ms'));
     expect(hint, contains('shared state'));
@@ -22,7 +22,7 @@ void main() {
       isolateFilesHint(ranTests: 3225, fileCount: 263, testBodyMs: 520000, testsPhaseMs: 38600, flutter: true),
       isNull,
     );
-    // One test per file: --isolate-files would spawn the exact same number of isolates.
+    // One test per file: --isolation=file would spawn the exact same number of isolates.
     expect(
       isolateFilesHint(ranTests: 300, fileCount: 300, testBodyMs: 100, testsPhaseMs: 3000, flutter: false),
       isNull,

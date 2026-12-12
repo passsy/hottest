@@ -17,6 +17,7 @@ const valueOptions = {
   'shard-index',
   'test-randomize-ordering-seed',
   'workers',
+  'isolation',
   'dart-define',
   'dart-flags',
   'coverage-path',
@@ -27,6 +28,7 @@ const valueOptions = {
 /// The options without a value, `--no-<name>` turns one off.
 const flagOptions = {
   'watch',
+  // Before --isolation, still accepted.
   'isolate-tests',
   'isolate-files',
   'allow-network',
@@ -126,9 +128,13 @@ class Options {
           _ => throw UsageException('--file-reporter takes json:<path> or junit:<path>, got $reporter'),
         },
     ];
-    final isolation = args.flag('isolate-files') || !args.flag('isolate-tests', orElse: true)
-        ? Isolation.file
-        : Isolation.test;
+    final isolation = switch (value('isolation')) {
+      'file' => Isolation.file,
+      'test' => Isolation.test,
+      null when args.flag('isolate-files') || !args.flag('isolate-tests', orElse: true) => Isolation.file,
+      null => Isolation.test,
+      final other => throw UsageException('--isolation takes test or file, got $other'),
+    };
     final explicitWorkers = int.tryParse(value('workers') ?? '');
     return Options(
       workers: explicitWorkers ?? defaultWorkers,

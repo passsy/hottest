@@ -188,7 +188,7 @@ Map<String, List<String?>> _changedSettings() {
 
 /// Isolation mode from `HOTTEST_ISOLATION`: `file` (default, a lightweight
 /// Flutter engine or Dart isolate per file inside the warm worker), `test`
-/// (`--isolate-tests`, one per test, running the file's main and setUpAll
+/// (`--isolation=test`, one per test, running the file's main and setUpAll
 /// before each test). The spawned isolate joins the
 /// worker's isolate group, so it shares the compiled code and a hot reload,
 /// and starts with the statics and the binding of a fresh process.
