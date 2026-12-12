@@ -11,6 +11,11 @@ final String packageConfigPath = findUp('.dart_tool/package_config.json');
 /// Where workers write their CPU samples, see [CpuProfiler].
 final String? profileDirectory = Platform.environment['HOTTEST_PROFILE'];
 
+/// Where the coordinator writes `resources.json` (periodic worker CPU/RAM
+/// samples and per-test execution spans). Enabled by `HOTTEST_RESOURCES` (with
+/// zero VM-profiler slowdown) or automatically alongside `HOTTEST_PROFILE`.
+final String? resourceProfileDirectory = Platform.environment['HOTTEST_RESOURCES'] ?? profileDirectory;
+
 /// The checkout of hottest, which a snapshot or native executable runs apart
 /// from, so its launcher says where it is. `dart pub global run` and `dart
 /// run` start a snapshot elsewhere, their package config knows it. A native

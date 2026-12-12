@@ -162,6 +162,9 @@ class Worker {
 
   final WorkerId id;
   final Process _process;
+
+  /// OS process ID of this worker.
+  int get pid => _process.pid;
   final bool _hasCustomProfilePeriod;
   final _ready = Completer<Declared>();
   Completer<Declared>? _redeclared;

@@ -13,6 +13,7 @@ import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/history.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
@@ -30,11 +31,24 @@ import 'package:vm_service/vm_service.dart' as vm;
 /// in a fresh engine or isolate of its own in the worker, see `_isolation`
 /// in worker.dart, so files with different test bindings share workers.
 class WorkerPool {
-  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles) : allFiles = [...testFiles];
+  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles, {this.timelineClock})
+    : allFiles = [...testFiles];
 
   /// Every test file of the program, relative to the project, in the order the
   /// entry declares them.
   final List<String> allFiles;
+
+  final Stopwatch? timelineClock;
+
+  /// Execution spans of tests run in this pool when a [timelineClock] was
+  /// provided (for `HOTTEST_RESOURCES` / `HOTTEST_PROFILE`).
+  final List<TestTimelineEntry> timeline = [];
+
+  /// Live worker process IDs, for periodic CPU and RAM sampling.
+  Iterable<({int workerId, int pid})> get liveWorkerPids => [
+    for (final worker in _allWorkers)
+      if (!worker.hasExited) (workerId: worker.id.value, pid: worker.pid),
+  ];
 
   /// The files each worker declared when it started, by its slot. A worker
   /// declares any other file when it gets its first test of it.
@@ -534,6 +548,7 @@ class WorkerPool {
           final index = batch[i];
           final (file, name) = splitTestName(names[index]);
           progress.started(worker.id, file, name);
+          final spanStartMs = timelineClock?.elapsedMilliseconds;
           final roundTrip = Stopwatch()..start();
           final result = await untilHung(
             pending[i],
@@ -544,6 +559,7 @@ class WorkerPool {
             },
             maxLimit: isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index)),
           );
+          final spanEndMs = timelineClock?.elapsedMilliseconds;
           if (result.notRun) {
             // The tearDownAll of the file before crashed the worker, see
             // tearDownCrashes. This test and the rest of the batch run in
@@ -562,6 +578,20 @@ class WorkerPool {
               scheduler.giveBack(batch.sublist(i));
               break;
             }
+          }
+          if (spanStartMs != null && spanEndMs != null) {
+            timeline.add(
+              TestTimelineEntry(
+                name: names[index],
+                file: file,
+                worker: worker.id.value,
+                startMs: spanStartMs,
+                endMs: spanEndMs,
+                ms: result.ms,
+                cpuMs: result.cpuMs,
+                outcome: result.outcome.name,
+              ),
+            );
           }
           results[index] = result;
           lastIndexOnSlot[slot] = index;
