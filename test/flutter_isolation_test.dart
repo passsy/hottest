@@ -102,7 +102,7 @@ void main() {
           expect(run_.tests, {'a sees fresh statics': passed, 'b sees fresh statics': passed});
         });
 
-        test('a file that loads custom fonts recycles the worker before running another file', () async {
+        test('loading custom fonts recycles the worker at the isolation boundary', () async {
           fixture
             ..delete('.font_a_pids')
             ..delete('.font_b_pid')
@@ -117,10 +117,17 @@ void main() {
           });
           final aPids = File('${fixture.root}/.font_a_pids').readAsLinesSync().toSet();
           final bPid = File('${fixture.root}/.font_b_pid').readAsStringSync().trim();
-          expect(aPids, hasLength(1), reason: 'tests of the same font-loading file reuse one worker');
+          final perFile = modeArgs.contains('--isolation=file');
           expect(
-            bPid,
-            isNot(aPids.single),
+            aPids,
+            hasLength(perFile ? 1 : 2),
+            reason: perFile
+                ? 'tests of the same font-loading file share one engine under --isolation=file'
+                : 'every test gets a recycled worker with clean FontCollection under per-test isolation',
+          );
+          expect(
+            aPids,
+            isNot(contains(bPid)),
             reason: 'another file must get a recycled worker with clean FontCollection',
           );
         });

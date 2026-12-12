@@ -244,9 +244,10 @@ class Worker {
   Future<void>? snapshotting;
 
   /// If a test loaded custom fonts into this Flutter worker's process-global
-  /// `FontCollection`, the file that loaded them. Tests from other files must
-  /// not reuse this worker because `FontCollection` cannot be cleared across
-  /// `Spawn()`ed engines.
+  /// `FontCollection`, the file that loaded them. Because `FontCollection`
+  /// cannot be cleared across `Spawn()`ed engines, this worker is recycled
+  /// before the next isolated unit (next test under `--isolation=test`, next
+  /// file under `--isolation=file`).
   String? loadedFontsFile;
 
   String get log => _log.toString();

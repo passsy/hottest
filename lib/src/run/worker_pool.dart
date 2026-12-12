@@ -553,10 +553,13 @@ class WorkerPool {
         }
         var worker = _workers[slot];
         final batchFile = splitTestName(names[batch.first]).$1;
-        if (worker.loadedFontsFile != null && worker.loadedFontsFile != batchFile) {
+        final fontsStale =
+            worker.loadedFontsFile != null && (isolation == Isolation.test || worker.loadedFontsFile != batchFile);
+        if (fontsStale) {
           // flutter_tester's native FontCollection is shared across Spawn()ed
           // engines in the same worker process and cannot be cleared, so
-          // recycle the worker before running tests from a different file.
+          // recycle the worker before the next isolated unit (next test under
+          // --isolation=test, next file under --isolation=file).
           await _retire(worker);
           worker = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
           await worker.ready;
