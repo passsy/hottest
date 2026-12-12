@@ -1,0 +1,35 @@
+diff --git a/test/services/window_service_test.dart b/test/services/window_service_test.dart
+index 2e5a10125..5780f1868 100644
+--- a/test/services/window_service_test.dart
++++ b/test/services/window_service_test.dart
+@@ -596,7 +596,10 @@ void main() {
+     });
+ 
+     test('gives up after the frame budget when no frame comes', () {
+-      TestWidgetsFlutterBinding.ensureInitialized();
++      // Frames stay disabled, which skips the wait, until a root widget exists.
++      TestWidgetsFlutterBinding.ensureInitialized().attachRootWidget(
++        const SizedBox(),
++      );
+       fakeAsync((async) {
+         var resolved = false;
+         // An idle test binding never renders the frame endOfFrame waits for.
+diff --git a/test/widgets/day_indicators/day_mark_cell_test.dart b/test/widgets/day_indicators/day_mark_cell_test.dart
+index de6c28ce1..1e2cd2662 100644
+--- a/test/widgets/day_indicators/day_mark_cell_test.dart
++++ b/test/widgets/day_indicators/day_mark_cell_test.dart
+@@ -1,5 +1,6 @@
+ import 'package:flutter/semantics.dart';
+ import 'package:flutter_test/flutter_test.dart';
++import 'package:intl/date_symbol_data_local.dart';
+ import 'package:lotti/features/design_system/components/ds_dashed_border.dart';
+ import 'package:lotti/features/design_system/components/ds_quiet_ink.dart';
+ import 'package:lotti/features/design_system/components/tooltips/ds_tooltip.dart';
+@@ -349,6 +350,7 @@ void main() {
+ 
+   testWidgets('the weekday is the first two characters of the localized '
+       'abbreviation', (tester) async {
++    await initializeDateFormatting();
+     final tuesday = DateTime.utc(2026, 8, 11);
+     final thursday = DateTime.utc(2026, 8, 13);
+     final saturday = DateTime.utc(2026, 8, 15);

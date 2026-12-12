@@ -1,0 +1,13 @@
+diff --git a/test/features/auth/screens/auth_screen_test.dart b/test/features/auth/screens/auth_screen_test.dart
+index f1b170e1..e978b855 100644
+--- a/test/features/auth/screens/auth_screen_test.dart
++++ b/test/features/auth/screens/auth_screen_test.dart
+@@ -695,6 +695,8 @@ void main() {
+     ) async {
+       await tester.binding.setSurfaceSize(const Size(1080, 1920));
+       addTearDown(() => tester.binding.setSurfaceSize(null));
++      tester.view.devicePixelRatio = 1.0;
++      addTearDown(tester.view.resetDevicePixelRatio);
+       await PreferenceHelper.asyncPref.remove(PREFS_LAST_SERVER);
+ 
+       await tester.pumpWidget(getWidget());

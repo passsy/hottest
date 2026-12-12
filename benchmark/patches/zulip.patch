@@ -1,0 +1,12 @@
+diff --git a/test/widgets/action_sheet_test.dart b/test/widgets/action_sheet_test.dart
+index da824f87..e1b2369b 100644
+--- a/test/widgets/action_sheet_test.dart
++++ b/test/widgets/action_sheet_test.dart
+@@ -1465,6 +1465,7 @@ void main() {
+ 
+       connection.prepare(json: eg.newestGetMessagesResult(
+         foundOldest: true, messages: [message]).toJson());
++      transitionDurationObserver = TransitionDurationObserver();
+       await tester.pumpWidget(
+         TestZulipApp(accountId: eg.selfAccount.id,
+           navigatorObservers: [transitionDurationObserver],

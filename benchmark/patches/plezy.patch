@@ -1,0 +1,68 @@
+diff --git a/test/services/jellyfin_client_urls_test.dart b/test/services/jellyfin_client_urls_test.dart
+index e0671668..15868391 100644
+--- a/test/services/jellyfin_client_urls_test.dart
++++ b/test/services/jellyfin_client_urls_test.dart
+@@ -4087,6 +4087,7 @@ void main() {
+     });
+ 
+     test('fetchPlaybackExtras loads native Jellyfin media segments', () async {
++      TestWidgetsFlutterBinding.ensureInitialized(); // ChapterMarkerClassifier.bundled loads from rootBundle
+       final requests = <Uri>[];
+       final scoped = JellyfinClient.forTesting(
+         connection: _conn(),
+@@ -4117,6 +4118,7 @@ void main() {
+     });
+ 
+     test('fetchPlaybackExtras falls back to OP/ED chapters when media segments are unavailable', () async {
++      TestWidgetsFlutterBinding.ensureInitialized(); // ChapterMarkerClassifier.bundled loads from rootBundle
+       final scoped = JellyfinClient.forTesting(
+         connection: _conn(),
+         httpClient: MockClient((req) async {
+diff --git a/test/services/multi_server_manager_test.dart b/test/services/multi_server_manager_test.dart
+index 9220f41d..f994e48a 100644
+--- a/test/services/multi_server_manager_test.dart
++++ b/test/services/multi_server_manager_test.dart
+@@ -1336,6 +1336,9 @@ void main() {
+ 
+   group('checkServerHealth', () {
+     test('a probe result from a client replaced mid-probe is not applied', () async {
++      final db = AppDatabase.forTesting(NativeDatabase.memory());
++      PlexApiCache.initialize(db);
++      addTearDown(db.close);
+       final probeStarted = Completer<void>();
+       final original = testPlexClient(
+         serverId: ServerId('server-1'),
+diff --git a/test/services/plex_client_http_contract_test.dart b/test/services/plex_client_http_contract_test.dart
+index 33609094..d553ad10 100644
+--- a/test/services/plex_client_http_contract_test.dart
++++ b/test/services/plex_client_http_contract_test.dart
+@@ -1623,6 +1623,7 @@ void main() {
+   });
+ 
+   test('profile transition isolates metadata and every direct cache-only bypass', () async {
++    TestWidgetsFlutterBinding.ensureInitialized(); // ChapterMarkerClassifier.bundled loads from rootBundle
+     final scopeA = buildPlexProfileScopeId(serverId: publicServerId, profileId: 'profile-a');
+     final scopeB = buildPlexProfileScopeId(serverId: publicServerId, profileId: 'profile-b');
+     const metadataEndpoint = '/library/metadata/42';
+@@ -1762,6 +1763,7 @@ void main() {
+   });
+ 
+   test('cache-first miss keeps the sending profile identity and cache scope together', () async {
++    TestWidgetsFlutterBinding.ensureInitialized(); // ChapterMarkerClassifier.bundled loads from rootBundle
+     final scopeA = buildPlexProfileScopeId(serverId: publicServerId, profileId: 'profile-a');
+     final scopeB = buildPlexProfileScopeId(serverId: publicServerId, profileId: 'profile-b');
+     const tokenA = 'synthetic-token-a';
+diff --git a/test/services/plex_home_retry_test.dart b/test/services/plex_home_retry_test.dart
+index 7ad975dc..12074894 100644
+--- a/test/services/plex_home_retry_test.dart
++++ b/test/services/plex_home_retry_test.dart
+@@ -187,6 +187,9 @@ void main() {
+     });
+ 
+     test('resets live base URL after fallback endpoint is exhausted', () async {
++      final db = AppDatabase.forTesting(NativeDatabase.memory());
++      PlexApiCache.initialize(db);
++      addTearDown(db.close);
+       const primary = 'http://primary:32400';
+       const fallback = 'http://fallback:32400';
+       final httpClient = _SequenceClient([

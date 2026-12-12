@@ -42,6 +42,22 @@ Future<void> main(List<String> arguments) async {
       if (fixture['submodules'] == true) {
         await _run(['git', '-C', checkout, 'submodule', 'update', '--init', '--recursive']);
       }
+      // Fixes for tests that pass only after the tests before them, which
+      // both runners then run. See benchmark/README.md, "Patches".
+      final patch = File('$benchmarkDir/patches/$name.patch');
+      if (patch.existsSync()) {
+        final applied = await Process.run('git', [
+          '-C',
+          checkout,
+          'apply',
+          '--reverse',
+          '--check',
+          patch.absolute.path,
+        ]);
+        if (applied.exitCode != 0) {
+          await _run(['git', '-C', checkout, 'apply', patch.absolute.path]);
+        }
+      }
       root = '$checkout/${fixture['path']}';
     }
     final pub = fixture['dart'] == true ? '$flutterRoot/bin/dart' : '$flutterRoot/bin/flutter';

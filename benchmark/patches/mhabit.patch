@@ -1,0 +1,23 @@
+diff --git a/test/unit/common/app_info_test.dart b/test/unit/common/app_info_test.dart
+index da9a9e7..3c57e86 100644
+--- a/test/unit/common/app_info_test.dart
++++ b/test/unit/common/app_info_test.dart
+@@ -171,7 +171,17 @@ void main() {
+       expect(AppInfo().changelogVersion, '1.25.3-dev+168');
+     });
+ 
+-    test('fallback from appVersion when init not called', () {
++    test('fallback from appVersion when init not called', () async {
++      // Without the tests before it, AppInfo has no version yet.
++      PackageInfo.setMockInitialValues(
++        appName: 'mhabit',
++        packageName: 'com.example.mhabit',
++        version: '1.25.3',
++        buildNumber: '168',
++        buildSignature: '',
++      );
++      await AppInfo().init();
++
+       // AppInfo is a singleton; this test must run before init().
+       // We test the fallback branch by using a fresh AppInfo instance.
+       // Since AppInfo is a singleton, we rely on the fallback logic:

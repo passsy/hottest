@@ -56,6 +56,9 @@ Without them those tests fail, and the package has no valid sample on that machi
 
 - **Same SDK.** Both runners use the fixture's Flutter SDK, also for `pub get`: the version the project pins, or the one given with `--flutter-root`.
 - **Same parallelism, or each its default.** See [Three numbers](#three-numbers), `--concurrency=8` when not given.
+- **Patched tests, the same for both.** hottest runs every test in a fresh isolate or engine, so a test that passes only after the tests before it fails there.
+  `prepare.dart` applies `patches/<fixture>.patch` after the checkout, which fixes such tests, and both runners run the patched suite.
+  See [Patches](#patches).
 - **Same tests, same result.** A first run of each runner is discarded.
   Both write a JSON report of it, and the outcome of every test must be the same in both, by file and name.
   Otherwise every sample of the fixture is invalid, and the results list the tests that differ.
@@ -72,6 +75,13 @@ Without them those tests fail, and the package has no valid sample on that machi
 - **An awake machine.** On macOS the benchmark keeps the Mac awake with `caffeinate`. A Mac with its lid closed sleeps anyway and runs only in short wakes, so after every sample the benchmark reads the power log, `pmset -g log`. A sample during which the Mac slept runs again, up to three times, and the results keep it under `slept_trials`.
 - **A fresh hottest cache.** `XDG_CACHE_HOME` points into the results folder, so `~/.cache/hottest` of the machine is never read.
 - **Medians**, with min, max and every sample in the results.
+
+## Patches
+
+A test that passes only because an earlier test of its file left something behind, like an initialized cache, a test binding or locale data, fails when it runs alone.
+`flutter test` runs a file's tests in one isolate, hottest each test in its own, see [the README](../README.md#a-test-passes-with-flutter-test-but-fails-with-hottest).
+Adopting hottest means fixing such tests, so the benchmark fixes them too: [patches/](patches) holds one patch per fixture, made with `git diff -- test`, which changes only test code and makes each test set up what it needs.
+Both runners then pass every test.
 
 ## Scenarios
 
