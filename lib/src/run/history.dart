@@ -24,7 +24,7 @@ class History {
   }
 
   static const _timingsVersion = 1;
-  static const _maxTestsPerFile = 5000;
+  static const _maxTestsPerFile = 50000;
 
   final String _directory;
   final String? projectRoot;
