@@ -462,7 +462,10 @@ void main() {
       expect(schedule['sharedWith'], isEmpty);
       expect(entry['endMs'], greaterThanOrEqualTo(entry['startMs'] as num));
     }
-    expect(data['samples'], isNotEmpty);
+    final samples = (data['samples'] as List).cast<Map>();
+    expect(samples.first['coordinatorRss'], greaterThan(0));
+    expect(samples.first['systemRss'], greaterThan(0));
+    expect(samples.first, contains('systemCpu'));
   });
 
   test('intra-file pollution fails by default (file isolation) and passes with --isolation=test', () async {

@@ -254,7 +254,12 @@ Tests sent together in a batch share a pick time.
 The result belongs to the displayed execution.
 Separate diagnostic reruns are omitted.
 Gaps mean no test was recorded, even if the worker was busy.
-CPU and memory charts show totals across workers sampled every 250 ms.
+Hover over either resource chart to see CPU and RAM at the nearest sample, taken every 250 ms.
+Zooming updates the peaks to cover the visible interval.
+Hottest includes the coordinator and workers.
+Other usage is the system total minus Hottest, an estimate because RSS can count shared pages more than once and samples can differ in timing.
+On macOS, physical RAM usage includes non-free cache pages.
+On Linux, CPU reflects applicable CPU limits and RAM covers the host.
 Very short runs may finish between samples.
 
 `--watch --timeline` replaces the report after each run.

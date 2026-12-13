@@ -17,6 +17,7 @@ class ResourceSample {
     required this.coordinatorRssBytes,
     required this.workers,
     this.systemCpuCores,
+    this.systemMemoryBytes,
   });
 
   /// Milliseconds since the test run started.
@@ -41,6 +42,9 @@ class ResourceSample {
   /// during this interval, including processes outside hottest, or null when
   /// unavailable (e.g. first sample).
   final double? systemCpuCores;
+
+  /// Physical memory in use, including non-free cache pages on macOS.
+  final int? systemMemoryBytes;
 
   Map<String, Object?> toJson() => {
     'tMs': tMs,
@@ -102,6 +106,7 @@ class ResourceMonitor {
     required this.clock,
     required this.liveWorkers,
     this.interval = const Duration(milliseconds: 250),
+    this.sampleMemory = false,
     num? processors,
   }) : cpuCapacity = processors?.toDouble() ?? availableCpuCapacity(),
        _systemCpu = _SystemCpuSampler(processors: processors?.ceil() ?? availableProcessors());
@@ -109,6 +114,7 @@ class ResourceMonitor {
   final Stopwatch clock;
   final Iterable<({int workerId, int pid})> Function() liveWorkers;
   final Duration interval;
+  final bool sampleMemory;
   final double cpuCapacity;
   final _SystemCpuSampler _systemCpu;
 
@@ -152,6 +158,7 @@ class ResourceMonitor {
     final pids = [pid, ...workersByPid.keys];
     _prev.removeWhere((processId, _) => processId != pid && !workersByPid.containsKey(processId));
     final tMs = clock.elapsedMilliseconds;
+    final systemMemory = sampleMemory ? _systemMemoryBytes() : null;
     final rawSystemCpu = _systemCpu.sample(tMs);
     final stats = await _readProcessStats(pids);
     if (stats.isEmpty) {
@@ -198,6 +205,7 @@ class ResourceMonitor {
         coordinatorRssBytes: coordinatorRss,
         workers: perWorker,
         systemCpuCores: systemCpu,
+        systemMemoryBytes: systemMemory,
       ),
     );
   }
@@ -452,11 +460,46 @@ final _hostStatistics = DynamicLibrary.process()
       int Function(int, int, Pointer<Uint32>, Pointer<Uint32>)
     >('host_statistics');
 
-({int user, int system, int idle, int nice})? _readMacHostCpuTicks() {
-  if (!Platform.isMacOS) {
+int? linuxUsedMemoryBytes(String meminfo) {
+  final total = RegExp(r'^MemTotal:\s+(\d+)\s+kB', multiLine: true).firstMatch(meminfo);
+  final available = RegExp(r'^MemAvailable:\s+(\d+)\s+kB', multiLine: true).firstMatch(meminfo);
+  if (total == null || available == null) {
     return null;
   }
-  final info = _macMalloc(_macHostCpuLoadInfoCount * 4).cast<Uint32>();
+  final used = int.parse(total[1]!) - int.parse(available[1]!);
+  return used < 0 ? null : used * 1024;
+}
+
+final _macPageSize = DynamicLibrary.process().lookupFunction<Int32 Function(), int Function()>('getpagesize')();
+
+int? _systemMemoryBytes() {
+  if (Platform.isWindows) {
+    return windowsPhysicalMemory(used: true);
+  }
+  if (Platform.isLinux) {
+    return linuxUsedMemoryBytes(_readFileOrNull('/proc/meminfo') ?? '');
+  }
+  if (Platform.isMacOS) {
+    final total = availableMemoryBytes();
+    if (total == null) {
+      return null;
+    }
+    // HOST_VM_INFO, vm_statistics_data_t starts with free_count.
+    return _macStatistics(2, 15, (info) => total - info[0] * _macPageSize);
+  }
+  return null;
+}
+
+({int user, int system, int idle, int nice})? _readMacHostCpuTicks() {
+  return _macStatistics(
+    _macHostCpuLoadInfo,
+    _macHostCpuLoadInfoCount,
+    (info) => (user: info[0], system: info[1], idle: info[2], nice: info[3]),
+  );
+}
+
+T? _macStatistics<T>(int flavor, int words, T Function(Pointer<Uint32>) read) {
+  final info = _macMalloc(words * 4).cast<Uint32>();
   final count = _macMalloc(4).cast<Uint32>();
   if (info == nullptr || count == nullptr) {
     if (info != nullptr) {
@@ -469,12 +512,12 @@ final _hostStatistics = DynamicLibrary.process()
   }
   final host = _machHostSelf();
   try {
-    count.value = _macHostCpuLoadInfoCount;
-    final kr = _hostStatistics(host, _macHostCpuLoadInfo, info, count);
-    if (kr != 0 || count.value < _macHostCpuLoadInfoCount) {
+    count.value = words;
+    final kr = _hostStatistics(host, flavor, info, count);
+    if (kr != 0 || count.value < words) {
       return null;
     }
-    return (user: info[0], system: info[1], idle: info[2], nice: info[3]);
+    return read(info);
   } on Object {
     return null;
   } finally {

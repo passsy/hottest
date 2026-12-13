@@ -4,15 +4,26 @@ import 'dart:io';
 import 'package:hottest/src/resource_monitor.dart';
 
 void writeTimeline(String path, List<TestTimelineEntry> tests, ResourceMonitor monitor, int peakWorkers) {
+  const mib = 1024 * 1024;
   final data = jsonEncode({
     'peakWorkers': peakWorkers,
+    'memoryScope': Platform.isMacOS ? 'Physical RAM including non-free caches' : 'Physical RAM in use',
+    'cpuScope': Platform.isLinux ? 'CPU within available limits' : 'System CPU',
     'tests': [
       for (final test in tests)
         {...test.toJson(), 'startMs': test.startMs, 'endMs': test.endMs, 'schedule': test.schedule},
     ],
     'samples': [
       for (final sample in monitor.samples)
-        {'tMs': sample.tMs, 'cpu': sample.cpuCores, 'rss': sample.rssBytes / (1024 * 1024)},
+        {
+          'tMs': sample.tMs,
+          'cpu': sample.cpuCores,
+          'rss': sample.rssBytes / mib,
+          'coordinatorCpu': sample.coordinatorCpuCores,
+          'coordinatorRss': sample.coordinatorRssBytes / mib,
+          'systemCpu': sample.systemCpuCores,
+          'systemRss': sample.systemMemoryBytes == null ? null : sample.systemMemoryBytes! / mib,
+        },
     ],
   }).replaceAll('<', r'\u003c');
   File(path)
@@ -40,6 +51,11 @@ button,input,select { color:inherit; font:inherit; padding:7px 12px; border:1px 
 button { cursor:pointer } button:hover { border-color:#ffa578 } button:disabled { opacity:.45; cursor:default }
 input { flex:1; min-width:130px } p,footer,#stats { color:#aab8cf }
 canvas { width:100%; display:block; cursor:crosshair; touch-action:pan-y }
+.peaks { display:flex; flex-wrap:wrap; gap:4px 20px; font-size:12px; color:#b7c5db; padding:9px 0 2px; border-top:1px solid #303a4a }
+.peaks strong { min-width:76px; color:#e7edf7 }
+#cursor { position:absolute; top:0; bottom:0; pointer-events:none; width:1px; background:#fff9 }
+#hint .readings { display:grid; grid-template-columns:1fr auto auto; gap:4px 16px; color:#d5deef; text-align:right }
+#hint .readings span:nth-child(3n+1) { text-align:left }
 #plot { position:relative; user-select:none }
 #selection { position:absolute; inset-block:0; pointer-events:none; background:#75bcff33; border-inline:2px solid #99daff }
 #hint { position:fixed; z-index:2; pointer-events:none; width:min(390px,94vw); padding:12px 15px;
@@ -78,8 +94,11 @@ td small { display:block; color:#aab8cf }
 <div id='plot'>
 <canvas id='axis' aria-label='Elapsed time since run start'></canvas>
 <div id='lanes'></div>
-<canvas id='cpu' aria-label='Worker CPU usage in cores'></canvas>
-<canvas id='rss' aria-label='Worker memory usage in MiB'></canvas>
+<div id='cpuPeaks' class='peaks'></div>
+<canvas id='cpu' aria-label='CPU usage in cores'></canvas>
+<div id='rssPeaks' class='peaks'></div>
+<canvas id='rss' aria-label='RAM usage'></canvas>
+<div id='cursor' hidden></div>
 <div id='selection' hidden></div></div>
 <div id='hint' hidden><strong></strong><small></small><span></span><div></div></div>
 <div id='detail' role='status'></div>
@@ -93,7 +112,7 @@ td small { display:block; color:#aab8cf }
 <script>
 'use strict';
 const byId = id => document.getElementById(id);
-const {tests, samples, peakWorkers} = JSON.parse(byId('data').textContent);
+const {tests, samples, peakWorkers, cpuScope, memoryScope} = JSON.parse(byId('data').textContent);
 tests.sort((left,right) => left.startMs - right.startMs);
 const files = new Map(), workers = new Map();
 let last = 0;
@@ -169,11 +188,15 @@ function showTest(event,test) {
   file.textContent = test.file;
   info.textContent = ['Worker ' + test.worker, test.outcome, seconds(test.startMs) + ' – ' + seconds(test.endMs),
     span(test) + ' span', test.ms + ' ms test', test.cpuMs == null ? '' : test.cpuMs + ' ms CPU'].filter(Boolean).join(' · ');
+  decision.className = '';
   decision.textContent = why(test);
+  placeHint(event);
+}
+function placeHint(event) {
   hint.hidden = false;
   const x = event.clientX + 16, y = event.clientY + 16;
   hint.style.left = Math.max(4, x + hint.offsetWidth < innerWidth ? x : event.clientX - hint.offsetWidth - 16) + 'px';
-  hint.style.top = Math.max(4, y + hint.offsetHeight < innerHeight ? y : event.clientY - hint.offsetHeight - 16) + 'px';
+  hint.style.top = Math.max(4,Math.min(innerHeight-hint.offsetHeight-4,y)) + 'px';
 }
 byId('balanceCount').textContent = '● Load balancing (' + tests.filter(t => scheduling(t) === 'balance').length + ')';
 byId('stealCount').textContent = '◆ Work stealing (' + tests.filter(t => scheduling(t) === 'steal').length + ')';
@@ -217,28 +240,104 @@ function prepare(canvas, height, label) {
   context.clip();
   return context;
 }
+const cursor = byId('cursor');
+const workerOnly = samples.length > 0 && samples[0].coordinatorCpu == null;
+const series = [
+  {name:workerOnly ? 'Workers' : 'Hottest', color:'#65daca'},
+  {name:'Other (est.)', color:'#ffb17a'},
+  {name:'Total', color:'#bdadff'}
+];
+function readings(worker, coordinator, total) {
+  const hottest = worker + (coordinator ?? 0);
+  // Overlapping RSS and sampling skew can put the process sum above the system reading.
+  const other = total != null && total >= hottest ? total - hottest : null;
+  return [hottest, other, total, worker, coordinator];
+}
+for (const s of samples) {
+  s.cpu = readings(s.cpu,s.coordinatorCpu,s.systemCpu);
+  s.rss = readings(s.rss,s.coordinatorRss,s.systemRss);
+}
+function value(key,n) {
+  if (n == null) {
+    return '—';
+  }
+  if (key === 'cpu') {
+    return n.toFixed(2) + ' cores';
+  }
+  return n >= 1024 ? (n/1024).toFixed(2) + ' GiB' : n.toFixed(1) + ' MiB';
+}
 let windowSamples;
-function resources(key, label, color) {
-  const peak = windowSamples.reduce((max,sample) => Math.max(max,sample[key]),0);
-  const context = prepare(byId(key),64,label);
-  context.fillStyle = color;
+const peaks = {};
+function resources(key,label) {
+  const header = byId(key+'Peaks');
+  const title = document.createElement('strong');
+  title.textContent = label + ' peaks';
+  header.replaceChildren(title);
+  const context = prepare(byId(key),78,label);
   if (!windowSamples.length) {
-    context.fillText('No samples in this interval',margin+8,36);
+    context.fillText('No samples in this interval',margin+8,40);
     return;
   }
-  context.strokeStyle = color;
-  context.lineWidth = 2;
-  context.beginPath();
+  peaks[key] = Array(5).fill(null);
   for (const sample of windowSamples) {
-    const pixel = position(sample.tMs);
-    const top = 56-46*sample[key]/(peak || 1);
-    context.lineTo(pixel,top);
-    context.fillRect(pixel-1,top-1,3,3);
+    for (const [i,n] of sample[key].entries()) {
+      if (n != null) peaks[key][i] = Math.max(peaks[key][i] ?? 0,n);
+    }
   }
-  context.stroke();
+  const ceiling = Math.max(...peaks[key].slice(0,3)) || 1;
+  for (const [i,{name,color}] of series.entries()) {
+    if (workerOnly && i > 0) {
+      break;
+    }
+    const metric = document.createElement('span');
+    metric.style.color = color;
+    metric.textContent = name + '  ' + value(key,peaks[key][i]);
+    header.append(metric);
+    context.strokeStyle = context.fillStyle = color;
+    context.lineWidth = i === 0 ? 2.5 : 1.5;
+    context.beginPath();
+    let connected = false;
+    for (const sample of windowSamples) {
+      const n = sample[key][i];
+      if (n == null) {
+        connected = false;
+        continue;
+      }
+      const x = position(sample.tMs), y = 70-62*n/ceiling;
+      if (connected) context.lineTo(x,y);
+      else context.moveTo(x,y);
+      context.fillRect(x-1,y-1,2,2);
+      connected = true;
+    }
+    context.stroke();
+  }
   context.restore();
-  context.fillStyle = color;
-  context.fillText(`Peak ${peak.toFixed(key === 'cpu' ? 2 : 1)}`,0,52);
+}
+function showResources(event,sample,key) {
+  cursor.hidden = false;
+  cursor.style.left = position(sample.tMs) + 'px';
+  const [title,subtitle,info,grid] = hint.children;
+  title.textContent = 'Sample at ' + seconds(sample.tMs);
+  subtitle.textContent = workerOnly ? 'Only worker data was recorded' : cpuScope + ' · ' + memoryScope;
+  info.textContent = '';
+  grid.className = 'readings';
+  grid.replaceChildren();
+  function row(name,current,peak,color) {
+    for (const text of [name,current,peak]) {
+      const cell = document.createElement('span');
+      cell.textContent = text;
+      if (color) cell.style.color = color;
+      grid.append(cell);
+    }
+  }
+  for (const metric of [key,key === 'cpu' ? 'rss' : 'cpu']) {
+    row(metric === 'cpu' ? 'CPU' : 'RAM','At cursor','Visible peak','#acb9ce');
+    const items = workerOnly ? series.slice(0,1) : [...series,{name:'↳ Workers'},{name:'↳ Coordinator'}];
+    for (const i of workerOnly ? [0] : [0,3,4,1,2]) {
+      row(items[i].name,value(metric,sample[metric][i]),value(metric,peaks[metric][i]),items[i].color);
+    }
+  }
+  placeHint(event);
 }
 function inWindow(test) {
   if (test.startMs === test.endMs) {
@@ -306,10 +405,12 @@ function draw() {
     }
   }
   windowSamples = samples.filter(sample => sample.tMs >= start && sample.tMs <= end);
-  resources('cpu','CPU · cores','#65daca');
-  resources('rss','RSS · MiB','#c6a4ff');
+  resources('cpu','CPU');
+  resources('rss','RAM');
+  cursor.hidden = true;
   hint.hidden = true;
-  byId('detail').textContent = tests.length ? 'Gaps have no recorded test. CPU and memory are sampled every 250 ms.' : 'No test spans recorded.';
+  byId('detail').textContent = workerOnly ? 'This run recorded workers only. Run again to capture system usage.' :
+    'Peaks cover the visible interval, sampled every 250 ms. Hottest includes workers and coordinator. Other ≈ total minus Hottest. Shared memory and sample timing can affect estimates. — means unavailable.';
   updateRange();
   byId('out').disabled = byId('reset').disabled = start === first && end === last;
   byId('in').disabled = end-start <= 1;
@@ -360,11 +461,12 @@ for (const canvas of document.querySelectorAll('canvas')) {
       return;
     }
     hint.hidden = true;
+    cursor.hidden = true;
     canvas.setPointerCapture(event.pointerId);
     drag = timeAt(event);
   };
   canvas.onpointercancel = canvas.onlostpointercapture = cancelDrag;
-  canvas.onpointerleave = () => hint.hidden = true;
+  canvas.onpointerleave = () => { hint.hidden = cursor.hidden = true; };
   canvas.onpointerup = event => {
     if (!event.isPrimary || drag === null) {
       return;
@@ -381,7 +483,6 @@ for (const canvas of document.querySelectorAll('canvas')) {
   };
   canvas.onpointermove = event => {
     const time = timeAt(event);
-    const detail = byId('detail');
     if (drag !== null) {
       selection.hidden = false;
       selection.style.left = position(Math.min(drag,time)) + 'px';
@@ -393,20 +494,18 @@ for (const canvas of document.querySelectorAll('canvas')) {
       const hit = marker || (y >= 4 && y <= 30 && lane.hits.findLast(hit => hit.left <= x && x < hit.right));
       if (hit) showTest(event,hit.test);
       else hint.hidden = true;
-    } else if (canvas.id === 'axis') {
-      detail.textContent = seconds(time);
-    } else if (windowSamples.length) {
+    } else if (canvas.id !== 'axis' && windowSamples.length && event.offsetX >= margin && event.offsetX <= margin+width) {
       const nearest = windowSamples.reduce((best,sample) => Math.abs(sample.tMs-time)<Math.abs(best.tMs-time) ? sample : best);
-      detail.textContent = `Sample at ${seconds(nearest.tMs)} · ${nearest.cpu.toFixed(2)} CPU cores · ${nearest.rss.toFixed(1)} MiB RSS`;
+      showResources(event,nearest,canvas.id);
     } else {
-      detail.textContent = 'No resource samples in this interval. Workers are sampled every 250 ms.';
+      hint.hidden = cursor.hidden = true;
     }
   };
 }
 byId('in').onclick = () => zoom(.5);
 byId('out').onclick = () => zoom(2);
 byId('scheduling').onchange = draw;
-window.addEventListener('scroll', () => hint.hidden = true, true);
+window.addEventListener('scroll', () => { hint.hidden = cursor.hidden = true; }, true);
 byId('back').onclick = () => { page--; renderTable(); };
 byId('next').onclick = () => { page++; renderTable(); };
 byId('search').oninput = draw;

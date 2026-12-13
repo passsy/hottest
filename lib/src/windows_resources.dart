@@ -56,13 +56,18 @@ final class _MemoryStatusEx extends Struct {
   external int memoryLoad;
   @Uint64()
   external int totalPhys;
-  @Array(6)
+  @Uint64()
+  external int availPhys;
+  @Array(5)
   external Array<Uint64> remainingCounters;
 }
 
-int? windowsPhysicalMemory() {
+int? windowsPhysicalMemory({bool used = false}) {
   final status = Struct.create<_MemoryStatusEx>()..length = sizeOf<_MemoryStatusEx>();
-  return _globalMemoryStatus(status.address) == 0 ? null : status.totalPhys;
+  if (_globalMemoryStatus(status.address) == 0) {
+    return null;
+  }
+  return used ? status.totalPhys - status.availPhys : status.totalPhys;
 }
 
 ({int active, int total})? windowsSystemTimes() {

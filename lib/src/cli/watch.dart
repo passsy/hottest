@@ -167,7 +167,7 @@ Future<({String? filter, bool restart})> _watchSession(
       ..start();
     final monitor = options.timelinePath == null
         ? null
-        : (ResourceMonitor(clock: stopwatch, liveWorkers: () => pool.liveWorkerPids)..start());
+        : (ResourceMonitor(clock: stopwatch, sampleMemory: true, liveWorkers: () => pool.liveWorkerPids)..start());
     final results = await pool.runAll(names, filter).whenComplete(() async {
       await monitor?.stop();
     });

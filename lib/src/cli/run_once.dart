@@ -170,6 +170,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final resourceMonitor = monitorResources
       ? (ResourceMonitor(
           clock: total,
+          sampleMemory: options.timelinePath != null,
           liveWorkers: () => pool.liveWorkerPids,
           interval: recordTimeline ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
         )..start())

@@ -115,11 +115,18 @@ system_usec 23456789
     expect(windowsProcessStat(child.pid), isNull);
   }, testOn: 'windows');
 
+  test('Linux used RAM excludes available memory and preserves missing samples', () {
+    expect(linuxUsedMemoryBytes('MemTotal: 1024 kB\nMemAvailable: 256 kB'), 768 * 1024);
+    expect(linuxUsedMemoryBytes('MemTotal: 1024 kB'), isNull);
+    expect(linuxUsedMemoryBytes('MemTotal: 8 kB\nMemAvailable: 10 kB'), isNull);
+  });
+
   test('ResourceMonitor samples live processes, system CPU, and serializes summary JSON', () async {
     final clock = Stopwatch()..start();
     final monitor = ResourceMonitor(
       clock: clock,
       liveWorkers: () => const [],
+      sampleMemory: true,
       interval: const Duration(milliseconds: 50),
     )..start();
     final deadline = DateTime.now().add(const Duration(seconds: 5));
@@ -133,6 +140,7 @@ system_usec 23456789
 
     expect(monitor.samples.length, greaterThanOrEqualTo(2));
     expect(monitor.samples.first.coordinatorRssBytes, greaterThan(0));
+    expect(monitor.samples.first.systemMemoryBytes, greaterThan(0));
     final systemSamples = [
       for (final s in monitor.samples)
         if (s.systemCpuCores != null) s.systemCpuCores!,
