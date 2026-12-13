@@ -295,10 +295,11 @@ class WorkerPool {
     // captures its pick synchronously, before yielding to another drive.
     Map<String, Object>? pick;
     final clock = _options.timelinePath == null ? null : timelineClock;
-    void recordPick(PickReason reason, Set<int> others) {
+    void recordPick(PickReason reason, Set<int> others, {BalanceShares? balance}) {
       pick = {
         'atMs': clock!.elapsedMicroseconds / 1000,
         'reason': reason.name,
+        if (balance != null) ...{'shareMs': balance.shareMs, 'evenShareMs': balance.evenShareMs},
         'sharedWith': [for (final slot in others) _workers[slot].id.value],
       };
     }

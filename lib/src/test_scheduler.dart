@@ -169,10 +169,11 @@ class TestScheduler implements Scheduler {
       }
       // Recruit a sticky helper only while a file's per-worker remaining work
       // still exceeds an even share across workers.
-      final behind = _fileNeedingHelp(slot, evenShareMs: remainingMs ~/ max(1, workers));
+      final evenShareMs = remainingMs ~/ max(1, workers);
+      final behind = _fileNeedingHelp(slot, evenShareMs: evenShareMs);
       if (behind != null) {
-        _assign(slot, behind, PickReason.balance);
-        return _take(behind, _files[behind]!.remaining.removeAt(0));
+        _assign(slot, behind.file, PickReason.balance, balance: (shareMs: behind.shareMs, evenShareMs: evenShareMs));
+        return _take(behind.file, _files[behind.file]!.remaining.removeAt(0));
       }
       final ownAt = _unclaimed.indexWhere((file) => declared.contains(file) && _files[file]!.remaining.isNotEmpty);
       if (ownAt >= 0) {
@@ -258,8 +259,8 @@ class TestScheduler implements Scheduler {
     _notify();
   }
 
-  void _assign(int slot, String file, PickReason reason) {
-    onPick?.call(reason, _files[file]!.activeSlots);
+  void _assign(int slot, String file, PickReason reason, {BalanceShares? balance}) {
+    onPick?.call(reason, _files[file]!.activeSlots, balance: balance);
     _release(slot);
     _owned[slot] = file;
     _files[file]!.activeSlots.add(slot);
@@ -288,7 +289,7 @@ class TestScheduler implements Scheduler {
 
   int _leftMs(_FileQueue tests, int averageMs) => tests.left.ms + tests.left.unknown * averageMs;
 
-  String? _fileNeedingHelp(int slot, {required int evenShareMs}) {
+  ({String file, int shareMs})? _fileNeedingHelp(int slot, {required int evenShareMs}) {
     final averageMs = _averageMs();
     final visited = _visited[slot] ?? const {};
     String? best;
@@ -311,7 +312,10 @@ class TestScheduler implements Scheduler {
       best = file;
       bestShare = sharePerActive;
     }
-    return best;
+    if (best == null) {
+      return null;
+    }
+    return (file: best, shareMs: bestShare);
   }
 
   String? _tailFile(int slot) {
@@ -374,6 +378,9 @@ class _FileQueue {
 
 /// Called synchronously once per batch, before the new slot joins the file.
 /// The other slots still own the queue, only unassigned work can be stolen.
-typedef OnPick = void Function(PickReason reason, Set<int> otherSlots);
+typedef OnPick = void Function(PickReason reason, Set<int> otherSlots, {BalanceShares? balance});
+
+/// Estimated milliseconds per worker before the helper joined.
+typedef BalanceShares = ({int shareMs, int evenShareMs});
 
 enum PickReason { priority, declared, queued, continued, balance, warmTail, tail }

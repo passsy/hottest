@@ -3,6 +3,7 @@ import 'package:test/test.dart';
 
 void main() {
   test('records the pick once per batch and distinguishes steals from continued work', () {
+    final shares = <BalanceShares?>[];
     final picks = <(PickReason, List<int>)>[];
     final scheduler = TestScheduler(
       {
@@ -12,7 +13,10 @@ void main() {
       expectedMs: (i) => i < 4 ? 1000 : 5,
       workers: 2,
       priority: {'long'},
-      onPick: (reason, others) => picks.add((reason, others.toList())),
+      onPick: (reason, others, {balance}) {
+        picks.add((reason, others.toList()));
+        shares.add(balance);
+      },
     );
     expect(scheduler.nextBatch(0), [0]);
     expect(scheduler.nextBatch(1), [1]);
@@ -20,6 +24,7 @@ void main() {
     expect(scheduler.nextBatch(0), [3]);
     expect(scheduler.nextBatch(1, maxCount: 1), [4]);
     expect(scheduler.nextBatch(0), [5]);
+    expect(shares, [null, (shareMs: 3000, evenShareMs: 1505), null, null, null, null]);
     expect(picks.map((pick) => pick.$1), [
       PickReason.priority,
       PickReason.balance,

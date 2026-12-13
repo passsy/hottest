@@ -49,9 +49,9 @@ canvas { width:100%; display:block; cursor:crosshair; touch-action:pan-y }
 #hint small { color:#b3c2d9; margin-bottom:8px; font-size:12px }
 #hint div { color:#ffbd90; margin-top:7px; white-space:pre-line }
 #range { margin-left:auto; color:#b3c2d9 }
-#steals { flex:none; min-width:0; accent-color:#ffa578 }
+.balance { color:#65daca } .steal { color:#ffb17a }
 tbody tr:hover { background:#242f40 }
-td:nth-child(5) { color:#ffd0ad; white-space:normal; min-width:145px }
+td:nth-child(5) { white-space:normal; min-width:145px }
  #lanes { max-height:54vh; overflow-y:auto; scrollbar-width:thin }
 #detail { min-height:46px; margin:12px 0 0; overflow-wrap:anywhere; color:#d5deef }
 footer { justify-content:space-between; margin-top:12px }
@@ -67,10 +67,14 @@ td small { display:block; color:#aab8cf }
 <section>
 <nav><input id='search' type='search' placeholder='Find a test or file' aria-label='Find a test or file'>
 <select id='outcome' aria-label='Test result'><option value=''>All outcomes</option><option>passed</option><option>failed</option><option>skipped</option></select>
-<label><input id='steals' type='checkbox'> <span id='stealCount'></span></label>
+<select id='scheduling' aria-label='Scheduling'>
+<option value=''>All scheduling decisions</option>
+<option value='balance' id='balanceCount'></option>
+<option value='steal' id='stealCount'></option>
+</select>
 <button id='out' aria-label='Zoom out'>−</button><button id='in' aria-label='Zoom in'>+</button>
 <button id='reset'>Reset zoom</button></nav>
-<footer><span>Colors identify files. ◆ marks a steal. Hover for details or drag to zoom.</span><span id='range'></span></footer>
+<footer><span>Colors identify files. <b class='balance'>●</b> Load balancing · <b class='steal'>◆</b> Work stealing. Hover for details or drag to zoom.</span><span id='range'></span></footer>
 <div id='plot'>
 <canvas id='axis' aria-label='Elapsed time since run start'></canvas>
 <div id='lanes'></div>
@@ -106,7 +110,19 @@ let start = first, end = last, page = 0, visible = [], drag = null;
 const seconds = ms => (ms/1000).toFixed(end-start < 20 ? 6 : 3) + 's';
 const span = test => +((test.endMs-test.startMs).toFixed(3)) + ' ms';
 const nameOf = test => test.name.slice(test.file.length).trim() || test.name;
-const stolen = test => test.schedule.sharedWith.length > 0;
+function scheduling(test) {
+  const s = test.schedule;
+  if (s.position > 1) {
+    return '';
+  }
+  if (s.reason === 'balance') {
+    return 'balance';
+  }
+  if (s.sharedWith.length && (s.reason === 'tail' || s.reason === 'warmTail')) {
+    return 'steal';
+  }
+  return '';
+}
 const reasons = {
   priority: ['Previous failure', 'This file had a failing test last run.'],
   declared: ['Declared file', 'This slot already declared the file, so it gets preference.'],
@@ -118,16 +134,26 @@ const reasons = {
 };
 function label(test) {
   const s = test.schedule;
-  if (stolen(test)) {
-    return '◆ Steal · ' + reasons[s.reason][0];
+  if (scheduling(test) === 'balance') {
+    return '● Load balancing';
+  }
+  if (scheduling(test) === 'steal') {
+    return '◆ Work stealing';
   }
   return s.position > 1 ? 'Same batch' : reasons[s.reason][0];
 }
 function why(test) {
   const s = test.schedule;
   const peers = s.sharedWith.map(id => 'Worker ' + id).join(', ');
-  const action = peers ? 'Took queued work from a file shared with ' + peers : 'Picked';
-  const lines = [action + ' at ' + seconds(s.atMs) + '. ' + reasons[s.reason][1]];
+  const lines = [label(test) + ' at ' + seconds(s.atMs) + '.'];
+  if (peers) lines.push('Shared with ' + peers + '.');
+  if (s.shareMs != null) {
+    lines.push('Before joining, this file had ' + seconds(s.shareMs) +
+      ' of queued work per worker, above the fair share of ' + seconds(s.evenShareMs) + '.' +
+      (s.reconstructed ? ' Reconstructed from saved estimates.' : ''));
+  } else {
+    lines.push(reasons[s.reason][1]);
+  }
   if (s.batchSize > 1) lines.push('Test ' + s.position + ' of ' + s.batchSize + ' sent together.');
   if (s.seed != null) lines.push('Shuffled order (seed ' + s.seed + ').');
   else if (s.isolation === 'file') lines.push('Tests run in file order.');
@@ -149,7 +175,8 @@ function showTest(event,test) {
   hint.style.left = Math.max(4, x + hint.offsetWidth < innerWidth ? x : event.clientX - hint.offsetWidth - 16) + 'px';
   hint.style.top = Math.max(4, y + hint.offsetHeight < innerHeight ? y : event.clientY - hint.offsetHeight - 16) + 'px';
 }
-byId('stealCount').textContent = 'Steals only (' + tests.filter(stolen).length + ')';
+byId('balanceCount').textContent = '● Load balancing (' + tests.filter(t => scheduling(t) === 'balance').length + ')';
+byId('stealCount').textContent = '◆ Work stealing (' + tests.filter(t => scheduling(t) === 'steal').length + ')';
 byId('stats').textContent = `${tests.length.toLocaleString()} tests  ·  ${files.size} files  ·  ${peakWorkers} peak workers  ·  ${seconds(duration)} test window`;
 const lanes = new Map();
 for (const id of [...workers.keys()].sort((left,right) => left-right)) {
@@ -230,7 +257,8 @@ function draw() {
   const outcome = byId('outcome').value;
   visible = tests.filter(test => inWindow(test) &&
     (!outcome || test.outcome === outcome) && (!query || test.name.toLowerCase().includes(query) || test.file.toLowerCase().includes(query)));
-  if (byId("steals").checked) visible = visible.filter(stolen);
+  const decision = byId('scheduling').value;
+  if (decision) visible = visible.filter(test => scheduling(test) === decision);
   const matches = new Set(visible);
   for (const [canvas,lane] of lanes) {
     const context = prepare(canvas,34,`Worker ${lane.id}`);
@@ -258,15 +286,22 @@ function draw() {
       }
     }
     for (const hit of lane.hits) {
-      if (!stolen(hit.test) || !matches.has(hit.test)) continue;
+      const kind = scheduling(hit.test);
+      if (!kind || !matches.has(hit.test)) {
+        continue;
+      }
       hit.marker = true;
       context.globalAlpha = 1;
-      context.fillStyle = '#ffb17a';
+      context.fillStyle = kind === 'balance' ? '#65daca' : '#ffb17a';
       context.strokeStyle = '#10141c';
       context.lineWidth = 2;
       context.beginPath();
-      context.moveTo(hit.left,0); context.lineTo(hit.left+6,6);
-      context.lineTo(hit.left,12); context.lineTo(hit.left-6,6);
+      if (kind === 'balance') {
+        context.arc(hit.left,6,5,0,Math.PI*2);
+      } else {
+        context.moveTo(hit.left,0); context.lineTo(hit.left+6,6);
+        context.lineTo(hit.left,12); context.lineTo(hit.left-6,6);
+      }
       context.closePath(); context.fill(); context.stroke();
     }
   }
@@ -294,6 +329,7 @@ function renderTable() {
     const file = document.createElement('small'); file.textContent = test.file;
     cell.append(swatch,nameOf(test),file);
     for (const value of [test.worker, seconds(test.startMs), span(test), label(test), test.outcome]) row.insertCell().textContent = value;
+    row.cells[4].className = scheduling(test);
     row.cells[4].append(document.createElement('small'));
     const peers = test.schedule.sharedWith.map(id => 'W' + id).join(', ');
     row.cells[4].lastChild.textContent = 'Picked ' + seconds(test.schedule.atMs) + (peers ? ' · shared with ' + peers : '');
@@ -369,7 +405,7 @@ for (const canvas of document.querySelectorAll('canvas')) {
 }
 byId('in').onclick = () => zoom(.5);
 byId('out').onclick = () => zoom(2);
-byId('steals').onchange = draw;
+byId('scheduling').onchange = draw;
 window.addEventListener('scroll', () => hint.hidden = true, true);
 byId('back').onclick = () => { page--; renderTable(); };
 byId('next').onclick = () => { page++; renderTable(); };

@@ -245,8 +245,10 @@ Each row shows one worker, with test spans colored by file.
 Drag across the timeline to zoom or use the + and − buttons.
 Search by test name or file and hover over a span or table row to see its result, timing, and why the scheduler picked it.
 
-Under `--isolation=test`, a diamond marks when a worker takes queued work from a file another worker already owns.
-Select **Steals only** to see those decisions, including the pick time and the other workers sharing that file.
+Under `--isolation=test`, a circle marks **Load balancing** when a worker joins a file whose estimated work per worker exceeds a fair share.
+Hover to compare both estimates before the worker joined.
+A diamond marks **Work stealing** when all files are claimed and a worker takes queued work from another worker’s file.
+Filter by either decision to see when it happened and which workers shared the file.
 Tests sent together in a batch share a pick time.
 
 The result belongs to the displayed execution.
