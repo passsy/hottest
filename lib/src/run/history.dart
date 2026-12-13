@@ -1,26 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/project/paths.dart';
 
-/// The content of test file [file], relative to the project, as a stable hash.
-String? hashOfTestFile(String file) {
-  final source = File(file);
-  return source.existsSync() ? stableHash([source.readAsStringSync()]) : null;
-}
-
-/// Timings (and for `--isolation=file`, file-sharing history) of earlier runs,
-/// used only for scheduling and progress estimates.
+/// Timings and previously failed test positions of earlier runs, stored in
+/// `timings.json` and used only for scheduling and progress estimates.
 class History {
   History({String? directory, this.projectRoot}) : _directory = directory ?? outDir {
     final loaded = _readTimings();
     timingsByFile = loaded.files;
     failedPositions = loaded.failed;
-    failed = _readStringSet(_failedFile);
-    tearingDown = _readStringSet(_tearingDownFile);
-    setUpMs = _readIntMap(_setUpFile);
-    ordered = _readOrdered();
   }
 
   static const _timingsVersion = 1;
@@ -39,22 +28,6 @@ class History {
   /// Positional indices of tests that failed when they last ran, per file.
   Map<String, Set<int>> failedPositions = {};
   final Map<String, Set<int>> _dirtyFailed = {};
-
-  /// Tests that failed when they last ran (`--isolation=file` only).
-  Set<String> failed = {};
-  File get _failedFile => File('$_directory/failed.json');
-
-  /// What sharing a file with another worker cost, by file (`--isolation=file` only).
-  Map<String, int> setUpMs = {};
-  File get _setUpFile => File('$_directory/set_up.json');
-
-  /// Files that took down after their last test what they set up (`--isolation=file` only).
-  Set<String> tearingDown = {};
-  File get _tearingDownFile => File('$_directory/tearing_down.json');
-
-  /// Files whose tests rely on the tests before them (`--isolation=file` only).
-  Map<String, OrderedFile> ordered = {};
-  File get _orderedFile => File('$_directory/ordered.json');
 
   /// Expected duration in milliseconds of test [position] in [file], or null.
   int? timingMs(String file, int position) {
@@ -145,11 +118,7 @@ class History {
     }
   }
 
-  void markOrdered(String file, {required String test, required String? reliesOn}) {
-    ordered[file] = OrderedFile(hash: hashOfTestFile(file), test: test, reliesOn: reliesOn);
-  }
-
-  void save({required bool isolatePerTest}) {
+  void save() {
     final onDisk = _readTimings();
     final merged = onDisk.files..addAll(_dirtyTimings);
     merged.removeWhere((file, _) => !_projectFile(file).existsSync());
@@ -173,17 +142,6 @@ class History {
     _dirtyFailed.clear();
     timingsByFile = merged;
     failedPositions = mergedFailed;
-
-    if (isolatePerTest) {
-      return;
-    }
-    _writeAtomically(_failedFile, jsonEncode(failed.toList()..sort()));
-    _writeAtomically(
-      _orderedFile,
-      jsonEncode({for (final MapEntry(key: file, value: entry) in ordered.entries) file: entry.toJson()}),
-    );
-    _writeAtomically(_setUpFile, jsonEncode(setUpMs));
-    _writeAtomically(_tearingDownFile, jsonEncode(tearingDown.toList()..sort()));
   }
 
   ({Map<String, List<int?>> files, Map<String, Set<int>> failed}) _readTimings() {
@@ -245,43 +203,6 @@ class History {
     }
   }
 
-  static Set<String> _readStringSet(File file) {
-    if (!file.existsSync()) {
-      return {};
-    }
-    try {
-      return (jsonDecode(file.readAsStringSync()) as List).cast<String>().toSet();
-    } on Object {
-      return {};
-    }
-  }
-
-  static Map<String, int> _readIntMap(File file) {
-    if (!file.existsSync()) {
-      return {};
-    }
-    try {
-      return (jsonDecode(file.readAsStringSync()) as Map).cast<String, int>();
-    } on Object {
-      return {};
-    }
-  }
-
-  Map<String, OrderedFile> _readOrdered() {
-    if (!_orderedFile.existsSync()) {
-      return {};
-    }
-    try {
-      final all = (jsonDecode(_orderedFile.readAsStringSync()) as Map).cast<String, Map<String, dynamic>>();
-      return {
-        for (final MapEntry(key: file, value: entry) in all.entries)
-          if (entry['hash'] == hashOfTestFile(file)) file: OrderedFile.fromJson(entry),
-      };
-    } on Object {
-      return {};
-    }
-  }
-
   static void _writeAtomically(File target, String content) {
     try {
       target.parent.createSync(recursive: true);
@@ -291,28 +212,4 @@ class History {
       // Scheduling hints are best-effort; never fail a run on cache I/O.
     }
   }
-}
-
-/// Why a test file runs in one worker in order, see [History.ordered].
-class OrderedFile {
-  const OrderedFile({required this.hash, required this.test, required this.reliesOn});
-
-  factory OrderedFile.fromJson(Map<String, dynamic> json) {
-    return OrderedFile(
-      hash: json['hash'] as String?,
-      test: json['test'] as String,
-      reliesOn: json['reliesOn'] as String?,
-    );
-  }
-
-  /// The content of the file when it showed it, see [hashOfTestFile].
-  final String? hash;
-
-  /// The test that failed without the tests before it.
-  final String test;
-
-  /// The test it relies on, null when not known.
-  final String? reliesOn;
-
-  Map<String, Object?> toJson() => {'hash': hash, 'test': test, 'reliesOn': reliesOn};
 }

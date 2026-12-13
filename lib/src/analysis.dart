@@ -1,5 +1,5 @@
-/// What hottest learns from reading the test files of a project: variables
-/// the tests share, and initializers that hot reload can't apply.
+/// What hottest learns from reading Dart files in a project: top-level and
+/// static initializers that hot reload can't apply.
 ///
 /// hottest does not depend on the analyzer. `tool/analysis_helper.dart`
 /// reads the files in a process of its own, with the analyzer the project
@@ -12,18 +12,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/package_kernels.dart';
-
-/// What the tests of a file share, and where the file declares it.
-class SharedSetUp {
-  const SharedSetUp({required this.path, required this.line, required this.description});
-
-  final String path;
-  final int line;
-  final String description;
-
-  @override
-  String toString() => '$path:$line $description';
-}
 
 /// The analyzer for hottest's questions, in a process of its own, started
 /// on the first one.
@@ -110,37 +98,6 @@ class Analysis {
 
   /// Starts the helper now, so it is ready when the first question comes.
   void warmUp() => unawaited(_ensureHelper());
-
-  /// What the tests of each file in [paths] change of what `main()` creates
-  /// once, null for a file without such an object.
-  ///
-  /// A file the analyzer can't read gets a [SharedSetUp] too, so its tests
-  /// stay in one worker, in order, the way it is safe. Without an analyzer
-  /// every file is null: a test that relies on the one before it then fails
-  /// in another worker, passes again in order, and the file stays in one
-  /// worker from then on.
-  Future<Map<String, SharedSetUp?>> sharedSetUps(List<String> paths) async {
-    final answer = await _ask({'op': 'sharedSetUps', 'paths': paths});
-    if (answer is! Map) {
-      return {for (final path in paths) path: null};
-    }
-    return {
-      for (final path in paths)
-        path: switch (answer[path]) {
-          {'error': final String error} => SharedSetUp(
-            path: path,
-            line: 1,
-            description: "$_analyzer can't read it, so its tests stay in one worker: $error",
-          ),
-          {'line': final int line, 'name': final String name} => SharedSetUp(
-            path: path,
-            line: line,
-            description: '$name is created once and changed by the tests',
-          ),
-          _ => null,
-        },
-    };
-  }
 
   /// Names of the top-level and static variables whose initializer differs
   /// between [before] and [after], which hot reload keeps the old value of.

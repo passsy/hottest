@@ -6,7 +6,6 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -60,26 +59,6 @@ Progress createProgress({required int workers}) {
 /// and no CI runs.
 bool isInteractiveTerminal() {
   return stdout.hasTerminal && stdout.supportsAnsiEscapes && !Platform.environment.containsKey('CI');
-}
-
-/// Says that [files] ran in one worker each while other workers had nothing
-/// to do, colored for a terminal. [more] files were left out.
-String sharedSetUpWarning(List<SharedSetUp> files, {int more = 0, required bool color}) {
-  String paint(String code, String text) => color ? '$code$text$_reset' : text;
-  final count = files.length + more;
-  final title = count == 1 ? '1 file could not run in parallel' : '$count files could not run in parallel';
-  final width = files.fold(0, (width, file) => max(width, '${file.path}:${file.line}'.length));
-  return [
-    paint('$_bold$_yellow', '⚠ $title'),
-    '  Their tests share what is set up once, so each file ran in one worker',
-    '  while other workers had nothing to do.',
-    '',
-    for (final file in files) '  ${paint(_cyan, '${file.path}:${file.line}'.padRight(width))}  ${file.description}',
-    if (more > 0) paint(_dim, '  and $more more, --verbose lists them'),
-    '',
-    '  ${paint(_green, '✓')} ${paint(_dim, 'Fine for a resource the tests share on purpose, like a database.')}',
-    '  ${paint(_cyan, '→')} ${paint(_dim, 'Otherwise set up in each test, and the file runs in parallel again.')}',
-  ].join('\n');
 }
 
 /// The result of a run in one line, colored for a terminal.

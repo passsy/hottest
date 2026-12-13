@@ -128,10 +128,9 @@ class Options {
         },
     ];
     final isolation = switch (value('isolation')) {
-      'file' => Isolation.file,
+      'file' || null => Isolation.file,
       'test' => Isolation.test,
-      null => Isolation.test,
-      final other => throw UsageException('--isolation takes test or file, got $other'),
+      final other => throw UsageException('--isolation takes file or test, got $other'),
     };
     final explicitWorkers = int.tryParse(value('workers') ?? '');
     return Options(

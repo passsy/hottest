@@ -28,10 +28,10 @@ void main() {
       _writeTests(fixture);
     });
 
-    /// Per-test isolation, the default, and `--isolation=file`.
+    /// Per-file isolation, the default, and `--isolation=test`.
     const modes = {
-      'test isolation': <String>[],
-      '--isolation=file': ['--isolation=file'],
+      'file isolation': <String>[],
+      '--isolation=test': ['--isolation=test'],
     };
 
     for (final MapEntry(key: mode, value: modeArgs) in modes.entries) {
@@ -53,7 +53,7 @@ void main() {
           expect(run_.tests, {'fails then skips on retry': failed});
           // File isolation reruns the failure, which then skips itself.
           // Per-test isolation runs every test once.
-          expect(fixture.runCounts(), {'failed': 1, if (modeArgs.isNotEmpty) 'skipped': 1});
+          expect(fixture.runCounts(), {'failed': 1, if (!modeArgs.contains('--isolation=test')) 'skipped': 1});
         });
 
         test('skip: and markTestSkipped are skipped, never passed or dropped', () async {
@@ -133,7 +133,7 @@ void main() {
           });
           final aPids = File('${fixture.root}/.font_a_pids').readAsLinesSync().toSet();
           final bPid = File('${fixture.root}/.font_b_pid').readAsStringSync().trim();
-          final perFile = modeArgs.contains('--isolation=file');
+          final perFile = !modeArgs.contains('--isolation=test');
           expect(
             aPids,
             hasLength(perFile ? 1 : 2),
@@ -184,27 +184,24 @@ void main() {
         expect(fixture.runCounts(), {for (var i = 0; i < 4; i++) 'broken $i': 2});
       });
 
-      test(
-        'default per-test isolation runs every test once and reports a test that relies on an earlier one',
-        () async {
-          fixture.runCounts();
-          final perFile = await fixture.run(['--isolation=file', '--workers=1', 'test/order_dependent_test.dart']);
-          expect(perFile.exitCode, 0, reason: perFile.combined);
-          expect(perFile.tests, {'sets state': passed, 'relies on state': passed});
-          expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
+      test('--isolation=test runs every test once and reports a test that relies on an earlier one', () async {
+        fixture.runCounts();
+        final perFile = await fixture.run(['--workers=1', 'test/order_dependent_test.dart']);
+        expect(perFile.exitCode, 0, reason: perFile.combined);
+        expect(perFile.tests, {'sets state': passed, 'relies on state': passed});
+        expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
 
-          final perTest = await fixture.run(['--workers=1', 'test/order_dependent_test.dart']);
-          expect(perTest.exitCode, 1, reason: perTest.combined);
-          expect(perTest.tests, {'sets state': passed, 'relies on state': failed});
-          expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
+        final perTest = await fixture.run(['--isolation=test', '--workers=1', 'test/order_dependent_test.dart']);
+        expect(perTest.exitCode, 1, reason: perTest.combined);
+        expect(perTest.tests, {'sets state': passed, 'relies on state': failed});
+        expect(fixture.runCounts(), {'sets state': 1, 'relies on state': 1});
 
-          fixture.runCounts();
-          final broken = await fixture.run(['--workers=1', 'test/broken_test.dart']);
-          expect(broken.exitCode, 1, reason: broken.combined);
-          expect(broken.tests, {for (var i = 0; i < 4; i++) 'broken $i': failed});
-          expect(fixture.runCounts(), {for (var i = 0; i < 4; i++) 'broken $i': 1});
-        },
-      );
+        fixture.runCounts();
+        final broken = await fixture.run(['--isolation=test', '--workers=1', 'test/broken_test.dart']);
+        expect(broken.exitCode, 1, reason: broken.combined);
+        expect(broken.tests, {for (var i = 0; i < 4; i++) 'broken $i': failed});
+        expect(fixture.runCounts(), {for (var i = 0; i < 4; i++) 'broken $i': 1});
+      });
 
       test('reruns a file whose setUpAll binds a fixed port only after its engine released the port', () async {
         // A port free right now, not one an engine or VM service of the tests

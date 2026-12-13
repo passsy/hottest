@@ -23,11 +23,8 @@ class TestResult {
     this.isolationDependent = false,
     this.skipped = false,
     this.setUpAllMs = 0,
-    this.tearsDown = false,
-    this.reliesOnEarlierTests = false,
     this.ranAlone = false,
     this.passedAlone = false,
-    this.ranInOrder = false,
     this.infraFailure = false,
     this.notRun = false,
     this.flutterSettings = const {},
@@ -49,9 +46,6 @@ class TestResult {
 
   final int ms;
 
-  /// Its file takes down after the last test what it set up.
-  final bool tearsDown;
-
   /// For `HOTTEST_PROFILE`: CPU of the worker process so far, and which one.
   final int? processCpuMs;
   final WorkerId? worker;
@@ -66,12 +60,8 @@ class TestResult {
   final bool skipped;
 
   /// Failed, then passed on a rerun in a fresh engine or isolate, see
-  /// [ranAlone], [ranInOrder] and [infraFailure] for how it first ran.
+  /// [ranAlone] and [infraFailure] for how it first ran.
   final bool isolationDependent;
-
-  /// Failed without the tests its file declares before it, passed after
-  /// them, which `dart test` and `flutter test` always run first.
-  final bool reliesOnEarlierTests;
 
   /// Under file/test isolation: this test ran as the first test of its
   /// engine or isolate, so no earlier test in the same engine could have
@@ -82,12 +72,8 @@ class TestResult {
   /// order and passed when rerun alone in a fresh engine or isolate.
   final bool passedAlone;
 
-  /// Under file isolation: its engine or isolate ran its file's tests from
-  /// the first one in order, as flutter test / dart test does.
-  final bool ranInOrder;
-
   /// Failed because the worker/engine hung, exited, or failed to start (rather
-  /// than a test assertion). Never classified as relying on earlier tests.
+  /// than a test assertion).
   final bool infraFailure;
 
   /// Never started: its worker exited in the tearDownAll of an earlier
@@ -99,9 +85,9 @@ class TestResult {
   /// one at the start of the test, see `_changedSettings` in `worker.dart`.
   final Map<String, List<String?>> flutterSettings;
 
-  /// For [reliesOnEarlierTests] and [passedAlone]: how the Flutter settings
-  /// at the start of the test differed between its run alone and its run
-  /// after the earlier tests of its file, see [differingSettings].
+  /// For [passedAlone]: how the Flutter settings at the start of the test
+  /// differed between its run alone and its run after the earlier tests of its
+  /// file, see [differingSettings].
   final List<String> differingSettings;
 
   /// Whether this test (or its file's `setUpAll`) loaded custom fonts into
@@ -114,9 +100,6 @@ class TestResult {
   TestOutcome get outcome {
     if (skipped) {
       return TestOutcome.skipped;
-    }
-    if (reliesOnEarlierTests) {
-      return TestOutcome.passed;
     }
     if (isolationDependent) {
       return TestOutcome.flaky;

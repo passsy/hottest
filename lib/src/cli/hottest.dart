@@ -37,10 +37,11 @@ Run
   --watch                       Keep running: hot reload saved files and rerun.
   -j, --workers=<n>             Workers to start, by default 3 per 4 cores.
                                 Also --concurrency, like flutter test.
-  --isolation=<test|file>       test: every test in a fresh isolate or engine (default).
-                                file: a file's tests one after another in one, like
-                                flutter test. Faster for many tiny tests, but a test
-                                can see state the tests before it left behind.
+  --isolation=<file|test>       file: a file's tests one after another in a fresh
+                                isolate or engine, like flutter test (default).
+                                test: every test in a fresh isolate or engine of
+                                its own. Runs a file's tests in parallel and
+                                catches hidden dependencies between tests.
   --isolate-fonts               Recycle Flutter workers that loaded custom fonts
                                 (FontLoader / loadFontFromList) before the next
                                 test or file. Off by default for speed.

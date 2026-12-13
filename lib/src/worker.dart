@@ -556,10 +556,6 @@ class _FileEngine {
   /// The positions in [file] of the tests this engine ran, in order.
   final List<int> positions = [];
 
-  /// Whether it ran the file's tests from the first one in order, as
-  /// flutter test / dart test does, so a failure here is one they have too.
-  bool get ranInOrder => positions.indexed.every((it) => it.$1 == it.$2);
-
   /// Runs the test at [position] of [file] and returns its RESULT.
   Future<Map<String, Object?>> run(int index, int position, {String? expectedName}) {
     positions.add(position);
@@ -1306,7 +1302,6 @@ Future<void> _runWorker(
         },
       },
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
-      if (_tearingDown.contains(file)) 'tearsDown': true,
       if (hasTearDownAll) 'hasTearDownAll': true,
       if (autoClose) 'autoClosing': true,
       if (replyCommands != null) 'commands': replyCommands,
@@ -1458,7 +1453,6 @@ Future<void> _runWorker(
           final failed = (result['errors']! as List).isNotEmpty && result['skipped'] != true;
           if (failed) {
             result['ranAlone'] = engine!.positions.length == 1;
-            result['ranInOrder'] = engine!.ranInOrder;
           }
           send('RESULT', result);
           if (_isolatePerTest) {

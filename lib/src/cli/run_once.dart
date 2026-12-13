@@ -22,7 +22,6 @@ import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/resource_monitor.dart';
-import 'package:hottest/src/run/shared_set_ups.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/test_report.dart';
 
@@ -35,7 +34,6 @@ Future<int> runOnce(Options options) async {
     // An error that ends the run gets a line of its own, and the line's
     // timer no longer keeps the process alive.
     status.clear();
-    await projectAnalysis?.close();
   }
 }
 
@@ -85,10 +83,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     await assetsRebuilt.then((_) {}, onError: (_) {});
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
-  }
-  // The analyzer reads the tests while they compile.
-  if (mayShareFiles(options)) {
-    unawaited(sharedSetUpsFor(sdk).read(testFiles));
   }
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
@@ -288,6 +282,16 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     );
     if (hint != null) {
       stdout.writeln(hint);
+    }
+  } else {
+    final warning = slowFileWarning(
+      names: names,
+      results: results,
+      testsPhaseMs: phases['tests'] ?? 0,
+      workers: pool.workersUsed,
+    );
+    if (warning != null) {
+      stdout.writeln('\n$warning');
     }
   }
   // Where the time went, for logs and for --verbose.

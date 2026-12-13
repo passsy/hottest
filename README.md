@@ -127,10 +127,10 @@ By default, `flutter test` uses half your logical CPUs while `hottest` uses 3 wo
 
 Instead of changing how you write tests, `hottest` changes how the runner spends its time:
 
-### 1. Warm workers and work stealing
-`flutter test` starts a new `flutter_tester` OS process for every single test file, leaving one long file stuck on one core while the rest of your machine sits idle.
+### 1. Warm workers and longest-first scheduling
+`flutter test` starts a new `flutter_tester` OS process for every single test file.
 
-`hottest` starts as a native executable (no `flutter` CLI boot lag), keeps a small pool of warm `flutter_tester` and Dart VM workers alive, and resets Flutter's test state between files. Using timings from earlier runs, it launches the **failed files first** (so you see red immediately), starts the **longest files first**, and **moves remaining tests off a slow running file onto any worker that finishes early**.
+`hottest` starts as a native executable (no `flutter` CLI boot lag), keeps a small pool of warm `flutter_tester` and Dart VM workers alive, and runs each test file in its own fresh lightweight engine or isolate. Using timings from earlier runs, it runs **failed files first** (so you see red immediately) and schedules the **longest files first** so workers finish together. If one giant test file dominates a run while other workers sit idle, `hottest` warns you and suggests splitting it (or opting into `--isolation=test`).
 
 ### 2. Incremental compilation and two-tier kernel caching
 Instead of compiling each test file separately, `hottest` builds one combined entrypoint and compiles incrementally from the previous kernel, or skips compilation altogether when nothing changed. Test assets are bundled in parallel, and only when `pubspec.yaml`, `pubspec.lock`, or an asset changes.
@@ -146,16 +146,16 @@ Keep `hottest --watch` running while you code. Both the compiler and the workers
 
 ## Isolation and shared state
 
-By default, `hottest` runs every test in its own lightweight Flutter engine (`Spawn`) or Dart isolate (`Isolate.spawn`) inside warm workers, resetting `Directory.current` between tests. Each test starts with fresh Dart statics, singletons (like `GetIt`), and test bindings, so it passes or fails the same no matter which tests ran before it or which worker runs it, while sharing the compiled kernel and warm JIT.
+By default (`--isolation=file`), `hottest` runs every test file in its own fresh lightweight Flutter engine (`Spawn`) or Dart isolate (`Isolate.spawn`) inside warm workers, resetting `Directory.current` between files. A file's tests run strictly in order in that engine or isolate, matching `flutter test` and `dart test` (`setUpAll`, `tearDownAll`, and intra-file state behave the same), while files stay isolated from each other and share the compiled kernel and warm JIT.
 
-- **`--isolation=file`:** Runs the tests of a file one after another in one engine or isolate, like `flutter test` and `dart test`. Faster for suites of thousands of tests that take a millisecond each, but a test can see state the tests before it left behind. Files stay isolated from each other.
-- **`--isolate-fonts`:** `flutter_tester` shares its native `FontCollection` across spawned engines with no API to unload fonts ([flutter/flutter#78997](https://github.com/flutter/flutter/issues/78997), [flutter/flutter#186925](https://github.com/flutter/flutter/issues/186925), [passsy/hottest#39](https://github.com/passsy/hottest/issues/39)), so fonts loaded via `FontLoader` / `loadFontFromList` persist across tests by default to keep workers warm. Pass `--isolate-fonts` to recycle font-dirty Flutter workers at the active isolation boundary if a suite mixes custom font loading with tests that rely on Flutter's default square Ahem test font.
+- **`--isolation=test`:** Runs every test in its own fresh lightweight Flutter engine or Dart isolate. Tests within a file can run in parallel across workers (useful when one large file stalls a run), and hidden order dependencies fail reliably on every run. Note that `setUpAll` / `tearDownAll` run per test in this mode.
+- **`--isolate-fonts`:** `flutter_tester` shares its native `FontCollection` across spawned engines with no API to unload fonts ([flutter/flutter#78997](https://github.com/flutter/flutter/issues/78997), [flutter/flutter#186925](https://github.com/flutter/flutter/issues/186925), [passsy/hottest#39](https://github.com/passsy/hottest/issues/39)), so fonts loaded via `FontLoader` / `loadFontFromList` persist across files by default to keep workers warm. Pass `--isolate-fonts` to recycle font-dirty Flutter workers at the active isolation boundary if a suite mixes custom font loading with tests that rely on Flutter's default square Ahem test font.
 
-### A test passes with `flutter test` but fails with `hottest`
+### Finding order-dependent tests with `--isolation=test`
 
-`flutter test` runs the tests of a file one after another in the same isolate.
-A test can then pass only because an earlier test in its file left something behind: a static field, a singleton, a logged-in user, a mocked platform channel or a changed `view.physicalSize`.
-`hottest` starts every test fresh, so that test fails, and it fails on every run, whichever worker runs it.
+`flutter test` and default `hottest` (`--isolation=file`) run the tests of a file one after another in the same isolate.
+A test can then pass only because an earlier test in its file left something behind: a static field, a singleton, a logged-in user, a mocked platform channel, or a changed `view.physicalSize`.
+Running `hottest --isolation=test` starts every test fresh, so those hidden dependencies fail on every run:
 
 ```dart
 late final Database db;
@@ -166,13 +166,12 @@ void main() {
   });
 
   test('reads a user', () async {
-    expect(await db.user(1), isNotNull); // fails with hottest: db was never set here
+    expect(await db.user(1), isNotNull); // fails with --isolation=test: db was never set here
   });
 }
 ```
 
-Make each test set up what it needs and clean it up with `addTearDown`.
-Until a test is fixed, `--isolation=file` runs the file like `flutter test` does.
+Make each test set up what it needs and clean it up with `addTearDown` (or `setUp` / `setUpAll`).
 
 ### Compatibility
 
@@ -239,7 +238,7 @@ Standard flags match `flutter test` and `dart test`: `--total-shards`, `--shard-
 
 Without a cache, every CI job is a cold run. Cache `~/.cache/hottest` (or `$XDG_CACHE_HOME/hottest` if set) between runs to preserve the last compiled kernel, per-package kernels, and test timings. `hottest` prunes the cache automatically: it keeps the 4 newest project kernels, and drops the least recently used package kernels when the cache grows past 5 GB.
 `hottest cache` shows its size, `hottest cache max-size 2GB` sets another limit, and `hottest cache clean` deletes it.
-On Windows the cache is in `%LOCALAPPDATA%\hottest`. Per-file isolation history stays in `build/hottest` and isn't cached, so CI re-learns it on each run.
+On Windows the cache is in `%LOCALAPPDATA%\hottest`.
 
 ```yaml
 jobs:

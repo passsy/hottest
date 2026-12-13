@@ -343,10 +343,8 @@ class Worker {
             map['output'] as String?,
             skipped: map['skipped'] == true,
             ranAlone: map['ranAlone'] == true,
-            ranInOrder: map['ranInOrder'] == true,
             infraFailure: map['infraFailure'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
-            tearsDown: map['tearsDown'] == true,
             flutterSettings: {
               for (final MapEntry(:key, :value) in ((map['flutterSettings'] as Map?) ?? const {}).entries)
                 key as String: (value as List).cast<String?>(),

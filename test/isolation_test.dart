@@ -407,17 +407,38 @@ void main() {
   });
 }
 ''');
+
+    // 16. Slow multi-test file alongside a fast file to verify straggler warning.
+    writeTest('slow_straggler_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  test('slow 1', () async {
+    await Future<void>.delayed(const Duration(milliseconds: 2600));
+  });
+  test('slow 2', () async {
+    await Future<void>.delayed(const Duration(milliseconds: 2600));
+  });
+}
+''');
+    writeTest('fast_neighbor_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  test('fast', () => expect(1, 1));
+}
+''');
   });
 
   Future<RunOutcome> runHottest(List<String> args) => fixture.run(args);
 
-  test('intra-file pollution passes by default (isolated) and fails with --isolation=file', () async {
-    final isolated = await runHottest(['--workers=1', 'test/intra_file_fail_test.dart']);
+  test('intra-file pollution fails by default (file isolation) and passes with --isolation=test', () async {
+    final isolated = await runHottest(['--isolation=test', '--workers=1', 'test/intra_file_fail_test.dart']);
     expect(isolated.exitCode, 0, reason: isolated.combined);
     expect(isolated.tests['first pollutes state'], (result: 'success', skipped: false));
     expect(isolated.tests['second fails in order and passes alone'], (result: 'success', skipped: false));
 
-    final run = await runHottest(['--isolation=file', '--workers=1', 'test/intra_file_fail_test.dart']);
+    final run = await runHottest(['--workers=1', 'test/intra_file_fail_test.dart']);
     expect(run.exitCode, 1, reason: run.combined);
     expect(run.tests.keys, unorderedEquals(['first pollutes state', 'second fails in order and passes alone']));
     expect(run.tests['first pollutes state'], (result: 'success', skipped: false));
@@ -483,12 +504,12 @@ void main() {
     expect(run.tests['must fail'], (result: 'failure', skipped: false));
   });
 
-  test('every test in a broken file runs once by default and all failures are reported', () async {
+  test('every test in a broken file runs once under --isolation=test and all failures are reported', () async {
     final runsFile = File('$projectRoot/.broken_runs');
     if (runsFile.existsSync()) {
       runsFile.deleteSync();
     }
-    final run = await runHottest(['--workers=1', 'test/broken_test.dart']);
+    final run = await runHottest(['--isolation=test', '--workers=1', 'test/broken_test.dart']);
     expect(run.exitCode, 1, reason: run.combined);
     expect(run.tests.keys, unorderedEquals(['broken 0', 'broken 1', 'broken 2', 'broken 3']));
     for (final entry in run.tests.entries) {
@@ -505,7 +526,7 @@ void main() {
 
   for (final mode in [
     const <String>[],
-    ['--isolation=file'],
+    ['--isolation=test'],
   ]) {
     test(
       'a file that only declares alone runs in a fresh isolate, one that never declares fails ${mode.join(' ')}',
@@ -532,18 +553,18 @@ void main() {
     );
   }
 
-  test('default per-test isolation catches order-dependent tests in a single run with no replay', () async {
+  test('order-dependent tests pass by default and fail in a single run under --isolation=test', () async {
     final runsFile = File('$projectRoot/.order_runs');
     if (runsFile.existsSync()) {
       runsFile.deleteSync();
     }
-    final perFile = await runHottest(['--isolation=file', '--workers=1', 'test/order_dependent_test.dart']);
+    final perFile = await runHottest(['--workers=1', 'test/order_dependent_test.dart']);
     expect(perFile.exitCode, 0, reason: perFile.combined);
     expect(perFile.tests['sets state'], (result: 'success', skipped: false));
     expect(perFile.tests['relies on state'], (result: 'success', skipped: false));
 
     runsFile.deleteSync();
-    final perTest = await runHottest(['--workers=1', 'test/order_dependent_test.dart']);
+    final perTest = await runHottest(['--isolation=test', '--workers=1', 'test/order_dependent_test.dart']);
     expect(perTest.exitCode, 1, reason: perTest.combined);
     expect(perTest.tests['sets state'], (result: 'success', skipped: false));
     expect(perTest.tests['relies on state'], (result: 'failure', skipped: false));
@@ -654,12 +675,12 @@ void main() {
     expect(section, contains('DA:1,1'));
   });
 
-  test('group tearDownAll runs when leaving a group before the next sibling group (--isolation=file)', () async {
+  test('group tearDownAll runs when leaving a group before the next sibling group (default file isolation)', () async {
     final log = File('$projectRoot/.group_lifecycle');
     if (log.existsSync()) {
       log.deleteSync();
     }
-    final run = await runHottest(['--isolation=file', '--workers=1', 'test/group_teardown_all_test.dart']);
+    final run = await runHottest(['--workers=1', 'test/group_teardown_all_test.dart']);
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.tests.values, everyElement((result: 'success', skipped: false)));
     expect(run.tests, hasLength(3));
@@ -679,12 +700,12 @@ void main() {
     ]);
   });
 
-  test('group tearDownAll still runs cleanly under default per-test isolation', () async {
+  test('group tearDownAll still runs cleanly under --isolation=test', () async {
     final log = File('$projectRoot/.group_lifecycle');
     if (log.existsSync()) {
       log.deleteSync();
     }
-    final run = await runHottest(['--workers=1', 'test/group_teardown_all_test.dart']);
+    final run = await runHottest(['--isolation=test', '--workers=1', 'test/group_teardown_all_test.dart']);
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.tests.values, everyElement((result: 'success', skipped: false)));
     expect(run.tests, hasLength(3));
@@ -692,5 +713,14 @@ void main() {
     expect(events.where((e) => e == 'outer:tearDownAll'), hasLength(3));
     expect(events.where((e) => e == 'innerA:tearDownAll'), hasLength(2));
     expect(events.where((e) => e == 'innerB:tearDownAll'), hasLength(1));
+  });
+
+  test('warns when a single file dominates a multi-file run on multiple workers', () async {
+    final run = await runHottest(['--workers=2', 'test/slow_straggler_test.dart', 'test/fast_neighbor_test.dart']);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests, hasLength(3));
+    expect(run.stdout, contains('⚠ test/slow_straggler_test.dart (2 tests) took'));
+    expect(run.stdout, contains('on 1 of 2 workers'));
+    expect(run.stdout, contains('Split it into smaller test files'));
   });
 }

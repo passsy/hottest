@@ -1,42 +1,9 @@
 import 'dart:io';
-import 'package:hottest/src/analysis.dart';
+import 'dart:math';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
-
-/// Says which files run in one worker because of [sharedSetUps].
-void reportSharedSetUps(List<SharedSetUp> sharedSetUps, {required bool verbose}) {
-  final shown = sharedSetUps.take(verbose ? sharedSetUps.length : 5).toList();
-  final warning = sharedSetUpWarning(shown, more: sharedSetUps.length - shown.length, color: isInteractiveTerminal());
-  stdout.writeln('\n$warning');
-}
-
-/// Says that [file] runs in one worker because [test] relies on [reliesOn],
-/// or on several tests before it when that is null. [settings] are the
-/// Flutter settings that differed at its start, see [differingSettings].
-void reportOrdered(
-  String file,
-  String test,
-  String? reliesOn, {
-  required bool isNew,
-  List<String> settings = const [],
-}) {
-  final cause = reliesOn == null ? 'the tests before it' : '"$reliesOn"';
-  if (!isNew) {
-    stdout.writeln('\n↪ $file runs in one worker in order, "$test" relies on $cause. Fix it for parallel speed.');
-    return;
-  }
-  stdout
-    ..writeln('\n↪ relies on earlier tests: $file "$test"')
-    ..writeln('  It fails without $cause and passes after, as dart test and flutter test always run them first.');
-  _settingsLines(settings).forEach(stdout.writeln);
-  stdout
-    ..writeln('  The file now runs in one worker in order, until it changes, which costs the parallel speedup.')
-    ..writeln(
-      '  Let each test create what it needs itself and clean it up with addTearDown, to run its tests in parallel again.',
-    );
-}
 
 /// The Flutter settings that differed between a test's run alone and in
 /// order, and how a test puts them back.
@@ -60,7 +27,6 @@ String flakyStatement(List<String> names, TestResult result, {bool flutter = tru
     return 'It failed as the first test of its file, and passed on a rerun in a fresh $unit.\n'
         'It may be flaky.';
   }
-  // Only a test that ran in file order gets the in-order rerun.
   return 'It failed in file order, and passed on an in-order rerun in a fresh $unit.\n'
       'It may be flaky.';
 }
@@ -140,6 +106,60 @@ String testLabel(String fullName) {
 (String, String) splitTestName(String name) {
   final space = name.indexOf(' ');
   return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));
+}
+
+/// Returns a warning when a single file dominated a multi-file file-isolation
+/// run while other workers sat idle, suggesting splitting the file (or using
+/// `--isolation=test`) to save execution time. Returns null otherwise.
+String? slowFileWarning({
+  required List<String> names,
+  required Map<int, TestResult> results,
+  required int testsPhaseMs,
+  required int workers,
+}) {
+  if (workers <= 1 || testsPhaseMs < 5000) {
+    return null;
+  }
+  final byFile = <String, ({int tests, int ms})>{};
+  var totalTestMs = 0;
+  for (final MapEntry(key: index, value: result) in results.entries) {
+    if (result.skipped) {
+      continue;
+    }
+    final file = splitTestName(names[index]).$1;
+    final prev = byFile[file];
+    byFile[file] = (tests: (prev?.tests ?? 0) + 1, ms: (prev?.ms ?? 0) + result.ms);
+    totalTestMs += result.ms;
+  }
+  if (byFile.length <= 1 || totalTestMs <= 0) {
+    return null;
+  }
+  final evenShareMs = totalTestMs / workers;
+  final bottlenecks = [
+    for (final MapEntry(key: file, value: stats) in byFile.entries)
+      if (stats.tests >= 2 && stats.ms >= testsPhaseMs * 0.75 && stats.ms > evenShareMs * 1.25)
+        (file: file, tests: stats.tests, ms: stats.ms),
+  ]..sort((a, b) => b.ms.compareTo(a.ms));
+  if (bottlenecks.isEmpty) {
+    return null;
+  }
+  final phaseLabel = formatDuration(Duration(milliseconds: testsPhaseMs));
+  if (bottlenecks.length == 1) {
+    final b = bottlenecks.single;
+    final fileLabel = formatDuration(Duration(milliseconds: min(b.ms, testsPhaseMs)));
+    return '⚠ ${b.file} (${b.tests} tests) took $fileLabel of the $phaseLabel test run on 1 of $workers workers.\n'
+        '  Split it into smaller test files to run it across workers and save time, '
+        'or pass --isolation=test if its tests are independent.';
+  }
+  final shown = bottlenecks.take(3).toList();
+  final more = bottlenecks.length - shown.length;
+  return [
+    '⚠ ${bottlenecks.length} files took most of the $phaseLabel test run on $workers workers:',
+    for (final b in shown)
+      '  ${b.file} (${b.tests} tests, ${formatDuration(Duration(milliseconds: min(b.ms, testsPhaseMs)))})',
+    if (more > 0) '  and $more more',
+    '  Split them into smaller test files to run them across workers and save time, or pass --isolation=test if their tests are independent.',
+  ].join('\n');
 }
 
 /// Returns a tip suggesting `--isolation=file` when a per-test run executed

@@ -13,7 +13,7 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
-import 'package:hottest/src/run/shared_set_ups.dart';
+import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/test_report.dart';
 
@@ -127,9 +127,6 @@ Future<({String? filter, bool restart})> _watchSession(
   final testFiles = selectTestFiles(options);
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
-  if (mayShareFiles(options)) {
-    unawaited(sharedSetUpsFor(sdk).read(testFiles));
-  }
   status.show('compiling ${testFiles.length} test files');
   final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
   status.clear();

@@ -42,7 +42,7 @@ void main() {
         'test/a_test.dart': {0: 42},
       },
     );
-    history.save(isolatePerTest: true);
+    history.save();
     expect(loadHistory().timingMs('test/a_test.dart', 0), 42);
   });
 
@@ -60,7 +60,7 @@ void main() {
         'test/deleted_test.dart': {0: 50},
       },
     );
-    first.save(isolatePerTest: true);
+    first.save();
 
     // Isolate-per-test mode writes only timings.json.
     expect(File('$historyDir/timings.json').existsSync(), isTrue);
@@ -82,7 +82,7 @@ void main() {
         'test/a_test.dart': {1: 25},
       },
     );
-    second.save(isolatePerTest: true);
+    second.save();
 
     final reloaded = loadHistory();
     // Unrun position 0 of a_test.dart and untouched b_test.dart are kept; deleted_test.dart is pruned.
@@ -115,7 +115,7 @@ void main() {
           'test/b_test.dart': {0},
         },
       );
-      first.save(isolatePerTest: true);
+      first.save();
 
       expect(File('$historyDir/failed.json').existsSync(), isFalse);
       final afterFirst = loadHistory();
@@ -141,7 +141,7 @@ void main() {
           'test/a_test.dart': {0, 1},
         },
       );
-      afterFirst.save(isolatePerTest: true);
+      afterFirst.save();
 
       final afterSecond = loadHistory();
       expect(afterSecond.timingMs('test/a_test.dart', 0), 50);

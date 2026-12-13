@@ -19,65 +19,6 @@ import 'dart:io';
 
 import 'analysis_helper.dart' as helper;
 
-/// Test files that touch every part of the analysis, by name.
-const _samples = {
-  'setUpAll': '''
-void main() {
-  late App app;
-  setUpAll(() {
-    app = App();
-  });
-  test('a', () => app.tap());
-}
-''',
-  'reset': '''
-void main() {
-  late App app;
-  var count = 0;
-  final events = <String>[];
-  setUp(() => app = App());
-  tearDown(events.clear);
-  addTearDown(() => count = 0);
-  test('a', () { app = App(); count++; events.add('a'); });
-}
-''',
-  'leaks': '''
-void main() {
-  var count = 0;
-  final cache = <String, int>{};
-  final list = [1];
-  test('a', () { count++; cache['a'] = 1; list..add(2)..sort(); });
-  test('b', () => expect(count, 0));
-}
-''',
-  'named arguments': '''
-void main() {
-  final start = DateTime(2025);
-  final events = <String>[];
-  test('a', () { check(at: start.add(const Duration(seconds: 1))); events.add('a'); }, timeout: Timeout.none);
-  testWidgets('b', (tester) async { await tester.pump(duration: start.add(Duration.zero)); });
-}
-''',
-  'groups and shadowing': '''
-void main() {
-  group('outer', () {
-    late Server server;
-    setUpAll(() => server = Server());
-    group('inner', () {
-      final calls = <int>[];
-      robotTest('a', (robot) async => calls.add(1));
-      test('b', () { final calls = <int>[]; calls.add(2); });
-      for (var i = 0; i < 3; i++) {
-        test('\$i', () => calls.add(i));
-      }
-    });
-  });
-}
-''',
-  'no main': 'void helper() {}',
-  'broken': 'void main() {',
-};
-
 /// Before and after a save, for the initializers hot reload keeps.
 const _saves = {
   'members': (
@@ -137,17 +78,10 @@ Future<String?> checkAnalyzerVersion(String version, {String dart = 'dart'}) asy
   final helperFile = File('${_root.path}/tool/analysis_helper.dart');
   final temp = Directory.systemTemp.createTempSync('hottest_analyzer_$version-');
   try {
-    final samples = Directory('${temp.path}/samples')..createSync();
-    final paths = {
-      for (final MapEntry(key: name, value: source) in _samples.entries)
-        name: (File('${samples.path}/${name.replaceAll(' ', '_')}_test.dart')..writeAsStringSync(source)).path,
-    };
     final requests = [
-      {'op': 'sharedTestVariables', 'paths': paths.values.toList()},
-      {'op': 'sharedSetUps', 'paths': paths.values.toList()},
       for (final save in _saves.values) {'op': 'changedInitializers', 'before': save.before, 'after': save.after},
     ];
-    final labels = ['sharedTestVariables', 'sharedSetUps', for (final name in _saves.keys) 'changedInitializers $name'];
+    final labels = [for (final name in _saves.keys) 'changedInitializers $name'];
     final expected = [for (final request in requests) _normalize(helper.handle(request), temp)];
 
     final package = Directory('${temp.path}/package')..createSync();
