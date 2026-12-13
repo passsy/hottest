@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -431,6 +432,34 @@ void main() {
   });
 
   Future<RunOutcome> runHottest(List<String> args) => fixture.run(args);
+
+  test('timeline preserves failing results and embeds safe, offline test and resource data', () async {
+    const file = 'test/timeline_test.dart';
+    fixture.write(file, '''
+import 'package:test/test.dart';
+
+void main() {
+  test('passes </script><script>unexpected()</script>', () {});
+  test('fails', () => fail('expected failure'));
+}
+''');
+    final run = await runHottest(['--timeline', '--workers=1', '--isolation=test', file]);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.stdout, contains('Timeline: build/hottest/timeline.html'));
+    final html = File('$projectRoot/build/hottest/timeline.html').readAsStringSync();
+    expect(html, isNot(contains('<script>unexpected()')));
+    final data =
+        jsonDecode(html.split('''<script type='application/json' id='data'>''').last.split('</script>').first) as Map;
+    final tests = (data['tests'] as List).cast<Map>();
+    expect(tests.map((test) => test['outcome']), unorderedEquals(['passed', 'failed']));
+    expect(tests.map((test) => test['name']), contains(contains('</script>')));
+    for (final entry in tests) {
+      expect(entry['worker'], 0);
+      expect(entry['file'], file);
+      expect(entry['endMs'], greaterThanOrEqualTo(entry['startMs'] as int));
+    }
+    expect(data['samples'], isNotEmpty);
+  });
 
   test('intra-file pollution fails by default (file isolation) and passes with --isolation=test', () async {
     final isolated = await runHottest(['--isolation=test', '--workers=1', 'test/intra_file_fail_test.dart']);

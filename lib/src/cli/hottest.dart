@@ -55,6 +55,9 @@ Report
   --verbose                     Print where the time went.
   --coverage                    Write coverage/lcov.info.
   --coverage-path=<path>        Write the coverage there instead.
+  --timeline                    Write build/hottest/timeline.html with test spans,
+                                worker CPU and memory. Refreshes on watch runs.
+  --timeline-path=<path>        Write the timeline there instead.
   --file-reporter=<json|junit>:<path>
                                 Also write the results to a file, repeatable.
 

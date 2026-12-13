@@ -13,6 +13,8 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/report/timeline.dart';
+import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/test_report.dart';
@@ -144,7 +146,14 @@ Future<({String? filter, bool restart})> _watchSession(
 
   phase = Stopwatch()..start();
   status.show('starting ${options.workers} workers');
-  final pool = WorkerPool(sdk, dill, options, testFiles);
+  final stopwatch = Stopwatch();
+  final pool = WorkerPool(
+    sdk,
+    dill,
+    options,
+    testFiles,
+    timelineClock: options.timelinePath == null ? null : stopwatch,
+  );
   var names = await pool.start();
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
@@ -152,8 +161,20 @@ Future<({String? filter, bool restart})> _watchSession(
 
   var filter = initialFilter;
   Future<void> runSelected() async {
-    final stopwatch = Stopwatch()..start();
-    final results = await pool.runAll(names, filter);
+    pool.timeline.clear();
+    stopwatch
+      ..reset()
+      ..start();
+    final monitor = options.timelinePath == null
+        ? null
+        : (ResourceMonitor(clock: stopwatch, liveWorkers: () => pool.liveWorkerPids)..start());
+    final results = await pool.runAll(names, filter).whenComplete(() async {
+      await monitor?.stop();
+    });
+    stopwatch.stop();
+    if (options.timelinePath case final path?) {
+      writeTimeline(path, pool.timeline, monitor!, pool.workersUsed);
+    }
     reportFailures(names, results, flutter: sdk.isFlutter);
     reportTearDownCrashes();
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length;

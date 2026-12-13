@@ -21,6 +21,7 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/file_reports.dart';
+import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/test_report.dart';
@@ -163,13 +164,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phase = Stopwatch()..start();
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
-  final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: resourceDir != null ? total : null);
-  final monitorResources = resourceDir != null || options.autoScaleWorkers;
+  final recordTimeline = resourceDir != null || options.timelinePath != null;
+  final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: recordTimeline ? total : null);
+  final monitorResources = recordTimeline || options.autoScaleWorkers;
   final resourceMonitor = monitorResources
       ? (ResourceMonitor(
           clock: total,
           liveWorkers: () => pool.liveWorkerPids,
-          interval: resourceDir != null ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
+          interval: recordTimeline ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
         )..start())
       : null;
   final names = await pool.start();
@@ -204,6 +206,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   await pool.exit();
   kernelCache.storeTimings();
 
+  if (options.timelinePath case final path?) {
+    writeTimeline(path, pool.timeline, resourceMonitor!, pool.workersUsed);
+  }
   if (resourceDir != null && resourceMonitor != null) {
     File('$resourceDir/resources.json')
       ..parent.createSync(recursive: true)

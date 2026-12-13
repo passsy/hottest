@@ -2,6 +2,8 @@
 @Timeout.factor(4)
 library;
 
+import 'dart:io';
+
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -79,8 +81,10 @@ void main() {
 }
 ''');
 
-  final watch = await fixture.watch(['--workers=1', 'test/answer_test.dart']);
+  final watch = await fixture.watch(['--workers=1', '--timeline-path=reports/watch.html', 'test/answer_test.dart']);
+  final timeline = File('${fixture.root}/reports/watch.html');
   await watch.nextSummary(failed: 1, passed: 1);
+  expect(timeline.readAsStringSync(), contains('starts with fresh statics'));
   await watch.next('Watching ');
 
   // Each edit hot reloads into the running workers, a restart of the watch
@@ -96,6 +100,8 @@ void main() {
   await watch.nextSummary(passed: 1, filter: 'starts with fresh statics');
   watch.send('answers');
   await watch.nextSummary(passed: 1, filter: 'answers');
+  expect(timeline.readAsStringSync(), isNot(contains('starts with fresh statics')));
+  expect(timeline.readAsStringSync(), contains('answers 2'));
 
   fixture.write('lib/answer.dart', 'int answer() {\n  return 3;\n}\n');
   await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));

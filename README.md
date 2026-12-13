@@ -226,6 +226,7 @@ No changes to your project's `pubspec.yaml` or tests are needed:
 cd my_flutter_app
 
 hottest                               # run all tests in test/
+hottest --timeline                    # visualize how workers share the tests
 hottest --watch                       # hot-reload on every save
 hottest --watch --name="checkout"     # only matching tests
 hottest test/widgets test/a_test.dart # specific paths
@@ -235,6 +236,12 @@ hottest e2e                           # tests in another folder
 Standard flags match `flutter test` and `dart test`: `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage`, `--dart-define`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.
 
 ---
+
+## Worker timeline
+
+Run `hottest --timeline` and open `build/hottest/timeline.html` in a browser. The report works offline. Each row shows one worker, with test spans colored by file. Hover for timings, drag to zoom, or search for a test or file. The CPU and memory charts show totals across workers on the same time axis, sampled every 250 ms. Very short runs may finish between samples.
+
+Spans show the initial run, before diagnostic retries. Gaps mean no test was recorded, not necessarily that the worker was idle. `--watch --timeline` replaces the report after each run. Use `--timeline-path=reports/tests.html` to choose another output file.
 
 ## On CI, with a cache
 
