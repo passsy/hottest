@@ -226,6 +226,36 @@ MemFree:        16000000 kB
     );
   });
 
+  test('does not falsely roll back near-zero-CPU I/O or sleep suites', () {
+    final scaler = AdaptiveWorkerScaler(processors: 18, baseWorkers: 13, totalMemoryBytes: 64 * gb, isFlutter: false);
+    // Pure sleep tests: 13 workers use only 0.15 cores total (~0.01/worker).
+    final first = scaler.decide(
+      elapsedMs: 7000,
+      activeWorkers: 13,
+      liveWorkerCount: 13,
+      remainingWorkMs: 1500000,
+      samples: [
+        _sample(tMs: 6000, cpuCores: 0.15, systemCpuCores: 0.6, rssBytes: 1 * gb, workerCount: 13),
+        _sample(tMs: 7000, cpuCores: 0.15, systemCpuCores: 0.6, rssBytes: 1 * gb, workerCount: 13),
+      ],
+    );
+    expect(first, (delta: 7, retireParked: false));
+
+    // After cooldown: 20 workers still use ~0.25 cores total. Must keep scaling up, NOT roll back!
+    final second = scaler.decide(
+      elapsedMs: 12000,
+      activeWorkers: 20,
+      liveWorkerCount: 20,
+      remainingWorkMs: 1200000,
+      samples: [
+        _sample(tMs: 11000, cpuCores: 0.25, systemCpuCores: 0.7, rssBytes: 2 * gb, workerCount: 20),
+        _sample(tMs: 12000, cpuCores: 0.25, systemCpuCores: 0.7, rssBytes: 2 * gb, workerCount: 20),
+      ],
+    );
+    expect(second.delta, greaterThan(0));
+    expect(scaler.effectiveMaxWorkers, scaler.maxWorkers);
+  });
+
   test('uses systemCpuCores to avoid scaling into external load and scales down if external load spikes', () {
     final scaler = AdaptiveWorkerScaler(processors: 10, baseWorkers: 7, totalMemoryBytes: 32 * gb, isFlutter: true);
     // Workers only get 4.5 cores, but another app uses 4.5 cores -> systemCpu = 9.0 / 10.

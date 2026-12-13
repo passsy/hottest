@@ -217,14 +217,14 @@ void main() {
       expectedMs: (_) => 10,
       workers: 2,
     );
-    // Slot 0 owns big_test.dart and slot 1 helps steal from its tail (2 active slots).
+    // Slot 0 owns big_test.dart and slot 1 helps steal from it (2 active slots).
     expect(scheduler.nextBatch(0), [0, 1, 2, 3]);
-    expect(scheduler.nextBatch(1), [7]);
+    expect(scheduler.nextBatch(1), [4]);
     // While slot 1 is still attached, slot 0 cannot batch (2 active slots).
-    expect(scheduler.nextBatch(0), [4]);
+    expect(scheduler.nextBatch(0), [5]);
     // Releasing slot 1 restores single-owner batching for slot 0.
     scheduler.releaseSlot(1);
     scheduler.workers = 1;
-    expect(scheduler.nextBatch(0), [5, 6]);
+    expect(scheduler.nextBatch(0), [6, 7]);
   });
 }

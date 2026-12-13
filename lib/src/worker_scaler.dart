@@ -183,14 +183,18 @@ class AdaptiveWorkerScaler {
     // 3. Post-scale-up marginal-gain check: if a recent scale-up step did not
     // meaningfully increase worker CPU (and neither saturation nor external
     // machine load explains it), we hit thermal throttling or a shared
-    // bottleneck. Roll back the step and cap further scale-ups at this ceiling.
+    // bottleneck. Only evaluate when workers were using meaningful CPU before
+    // scaling up; near-zero-CPU wait/sleep suites cannot show a CPU delta even
+    // when scaling up improves throughput linearly.
     final probe = _pendingProbe;
     if (probe != null && elapsedMs - probe.atMs >= cooldownMs) {
       _pendingProbe = null;
       final externalContention = avgSystemCpu != null && avgSystemCpu >= targetCpuCores;
-      if (!externalContention && activeWorkers >= probe.beforeActive + probe.added) {
+      final beforePerWorker = probe.beforeWorkerCpu / max(1, probe.beforeActive);
+      final expectedGainFloor = min(minMarginalGainPerWorker, beforePerWorker * 0.40);
+      if (!externalContention && beforePerWorker >= 0.25 && activeWorkers >= probe.beforeActive + probe.added) {
         final marginalGain = (avgWorkerCpu - probe.beforeWorkerCpu) / probe.added;
-        if (marginalGain < minMarginalGainPerWorker && avgWorkerCpu < targetCpuCores * 0.95) {
+        if (marginalGain < expectedGainFloor && avgWorkerCpu < targetCpuCores * 0.95) {
           final remove = min(probe.added, activeWorkers - baseWorkers);
           if (remove > 0) {
             _lastDecisionMs = elapsedMs;
