@@ -208,4 +208,23 @@ void main() {
     // Once all priority files are claimed, slot 2 claims the passing file.
     expect(scheduler.nextBatch(2), [2]);
   });
+
+  test('releaseSlot removes a paused slot from activeSlots so the remaining owner can batch again', () {
+    final scheduler = TestScheduler(
+      {
+        'big_test.dart': [0, 1, 2, 3, 4, 5, 6, 7],
+      },
+      expectedMs: (_) => 10,
+      workers: 2,
+    );
+    // Slot 0 owns big_test.dart and slot 1 helps steal from its tail (2 active slots).
+    expect(scheduler.nextBatch(0), [0, 1, 2, 3]);
+    expect(scheduler.nextBatch(1), [7]);
+    // While slot 1 is still attached, slot 0 cannot batch (2 active slots).
+    expect(scheduler.nextBatch(0), [4]);
+    // Releasing slot 1 restores single-owner batching for slot 0.
+    scheduler.releaseSlot(1);
+    scheduler.workers = 1;
+    expect(scheduler.nextBatch(0), [5, 6]);
+  });
 }

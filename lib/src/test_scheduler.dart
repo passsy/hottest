@@ -26,6 +26,10 @@ abstract interface class Scheduler {
   /// in [FileScheduler]) that must finish before [slot] can pause.
   bool hasOwnedWork(int slot);
 
+  /// Releases any soft affinity/active-slot tracking for [slot] when it parks
+  /// or retires so other workers can batch and balance files accurately.
+  void releaseSlot(int slot);
+
   /// Returns [indices] from a worker that stopped before running them.
   void giveBack(List<int> indices);
 
@@ -97,6 +101,9 @@ class TestScheduler implements Scheduler {
 
   @override
   bool hasOwnedWork(int slot) => false;
+
+  @override
+  void releaseSlot(int slot) => _release(slot);
 
   @override
   Future<void> get changed => _changed.future;

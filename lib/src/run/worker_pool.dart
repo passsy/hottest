@@ -529,6 +529,7 @@ class WorkerPool {
             final parkedWorker = _workers[slot];
             if (parkedWorker.hasExited) {
               await _salvageCoverage(parkedWorker);
+              scheduler.releaseSlot(slot);
               pausedSlots.remove(slot);
               retireSlots.remove(slot);
               retiredSlots.add(slot);
@@ -536,6 +537,7 @@ class WorkerPool {
               return;
             }
             if (!parked) {
+              scheduler.releaseSlot(slot);
               if (isolation == Isolation.file && parkedWorker.isIdle) {
                 final closed = await parkedWorker.closeEngine(beforeKill: () => _salvageCoverage(parkedWorker));
                 if (parkedWorker.hasExited) {
@@ -578,6 +580,7 @@ class WorkerPool {
               parked = true;
             }
             if (retireSlots.contains(slot) && !keepsWorkers) {
+              scheduler.releaseSlot(slot);
               await _retire(parkedWorker);
               pausedSlots.remove(slot);
               retireSlots.remove(slot);
@@ -597,7 +600,11 @@ class WorkerPool {
               await replacement.ready;
               enginesOnSlot[slot] = 0;
             } on Object catch (error) {
+              if (scheduler.hasOwnedWork(slot) || liveDrives.length == 1) {
+                rethrow;
+              }
               stderr.writeln('Worker ${_workers[slot].id} did not restart, its tests run on the others: $error');
+              scheduler.releaseSlot(slot);
               pausedSlots.remove(slot);
               retireSlots.remove(slot);
               retiredSlots.add(slot);
@@ -743,6 +750,7 @@ class WorkerPool {
           }
         }
       } finally {
+        scheduler.releaseSlot(slot);
         liveDrives.remove(slot);
         if (!scheduler.isDrained && liveDrives.difference(pausedSlots).isEmpty && liveDrives.isNotEmpty) {
           final wake = liveDrives.first;

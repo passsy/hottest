@@ -343,55 +343,8 @@ Set<int>? parseAllowedCpuIds(String? status) {
   return ids.isEmpty ? null : ids;
 }
 
-/// Parses the cgroup v2 hierarchy path from Linux `/proc/self/cgroup`
-/// (the `0::<path>` entry), or null if absent.
-String? parseCgroupV2Path(String? procSelfCgroup) {
-  for (final line in (procSelfCgroup ?? '').split('\n')) {
-    if (line.startsWith('0::')) {
-      final path = line.substring(3).trim();
-      return path.isEmpty ? '/' : path;
-    }
-  }
-  return null;
-}
-
-/// Walks from this process's cgroup v2 directory up to [cgroupRoot] and
-/// returns the nearest directory whose `cpu.max` defines a finite numeric
-/// quota, or null if no cgroup CPU quota applies.
-String? resolveQuotaCgroupDir({
-  required String? procSelfCgroup,
-  required String? Function(String dir) readCpuMax,
-  String cgroupRoot = '/sys/fs/cgroup',
-}) {
-  final rel = parseCgroupV2Path(procSelfCgroup);
-  if (rel == null) {
-    return null;
-  }
-  final root = cgroupRoot.endsWith('/') ? cgroupRoot.substring(0, cgroupRoot.length - 1) : cgroupRoot;
-  var current = rel == '/' ? root : '$root$rel';
-  while (true) {
-    final raw = readCpuMax(current);
-    if (raw != null) {
-      final parts = raw.trim().split(RegExp(r'\s+'));
-      final quotaUs = parts.isNotEmpty ? int.tryParse(parts[0]) : null;
-      final periodUs = parts.length > 1 ? int.tryParse(parts[1]) : null;
-      if (quotaUs != null && periodUs != null && quotaUs > 0 && periodUs > 0) {
-        return current;
-      }
-    }
-    if (current == root) {
-      return null;
-    }
-    final slash = current.lastIndexOf('/');
-    if (slash < root.length) {
-      current = root;
-    } else {
-      current = current.substring(0, slash);
-    }
-  }
-}
-
-/// Parses Linux `/proc/stat` into `(active, total)` kernel jiffies.
+/// Parses the aggregate `cpu` line (or affinity-allowed per-CPU lines) of
+/// Linux `/proc/stat` into `(active, total)` kernel jiffies.
 ///
 /// When [allowedCpus] is provided, sums only the per-CPU lines (`cpu<id>`)
 /// belonging to [allowedCpus], falling back to the aggregate `cpu` line if
@@ -523,7 +476,7 @@ final _macFree = DynamicLibrary.process().lookupFunction<Void Function(Pointer<V
   'free',
 );
 final _machHostSelf = DynamicLibrary.process().lookupFunction<Uint32 Function(), int Function()>('mach_host_self');
-final _taskSelfTrap = DynamicLibrary.process().lookupFunction<Uint32 Function(), int Function()>('task_self_trap');
+final int _macTaskSelf = DynamicLibrary.process().lookup<Uint32>('mach_task_self_').value;
 final _machPortDeallocate = DynamicLibrary.process()
     .lookupFunction<Int32 Function(Uint32, Uint32), int Function(int, int)>('mach_port_deallocate');
 final _hostStatistics = DynamicLibrary.process()
@@ -559,16 +512,92 @@ final _hostStatistics = DynamicLibrary.process()
     return null;
   } finally {
     if (host != 0) {
-      _machPortDeallocate(_taskSelfTrap(), host);
+      _machPortDeallocate(_macTaskSelf, host);
     }
     _macFree(info.cast());
     _macFree(count.cast());
   }
 }
 
+/// Parses Linux `/proc/<pid>/stat` into a [ProcessStat] with 10ms tick
+/// precision (`utime + stime`), avoiding `ps time`'s 1-second truncation.
+ProcessStat? parseProcPidStat(
+  String content, {
+  required int pid,
+  int clockTicksPerSecond = 100,
+  int pageSizeBytes = 4096,
+}) {
+  final closeParen = content.lastIndexOf(')');
+  if (closeParen < 0 || closeParen + 2 >= content.length) {
+    return null;
+  }
+  // Fields after ') ' start at field 3 (state = index 0):
+  // field 14 = utime (index 11), field 15 = stime (index 12), field 24 = rss pages (index 21).
+  final fields = content.substring(closeParen + 2).trim().split(RegExp(r'\s+'));
+  if (fields.length <= 21) {
+    return null;
+  }
+  final utime = int.tryParse(fields[11]);
+  final stime = int.tryParse(fields[12]);
+  final rssPages = int.tryParse(fields[21]);
+  if (utime == null || stime == null || rssPages == null || clockTicksPerSecond <= 0) {
+    return null;
+  }
+  final cpuTimeMs = ((utime + stime) * 1000) ~/ clockTicksPerSecond;
+  return (pid: pid, rssBytes: max(0, rssPages) * pageSizeBytes, pcpu: 0.0, cpuTimeMs: cpuTimeMs);
+}
+
+int? _linuxClockTicks;
+int? _linuxPageSize;
+
+void _initLinuxSysconf() {
+  if (_linuxClockTicks != null && _linuxPageSize != null) {
+    return;
+  }
+  int query(String name, int fallback) {
+    try {
+      final result = Process.runSync('getconf', [name]);
+      if (result.exitCode == 0) {
+        final parsed = int.tryParse((result.stdout as String).trim());
+        if (parsed != null && parsed > 0) {
+          return parsed;
+        }
+      }
+    } on ProcessException {
+      // Fall back to Linux defaults.
+    }
+    return fallback;
+  }
+
+  _linuxClockTicks ??= query('CLK_TCK', 100);
+  _linuxPageSize ??= query('PAGESIZE', 4096);
+}
+
 Future<List<ProcessStat>> _readProcessStats(List<int> pids) async {
   if (pids.isEmpty) {
     return const [];
+  }
+  if (Platform.isLinux) {
+    _initLinuxSysconf();
+    final stats = <ProcessStat>[];
+    for (final processId in pids) {
+      final raw = _readFileOrNull('/proc/$processId/stat');
+      if (raw == null) {
+        continue;
+      }
+      final parsed = parseProcPidStat(
+        raw,
+        pid: processId,
+        clockTicksPerSecond: _linuxClockTicks!,
+        pageSizeBytes: _linuxPageSize!,
+      );
+      if (parsed != null) {
+        stats.add(parsed);
+      }
+    }
+    if (stats.isNotEmpty) {
+      return stats;
+    }
   }
   try {
     final result = await Process.run('ps', ['-o', 'pid=,rss=,pcpu=,time=', '-p', pids.join(',')]);

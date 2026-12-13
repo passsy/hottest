@@ -109,6 +109,15 @@ system_usec 23456789
     expect(cores, closeTo(7.5, 1e-6));
   });
 
+  test('parseProcPidStat parses 10ms utime/stime ticks and rss pages even with spaces/parens in comm', () {
+    const raw =
+        '4242 (flutter tester (1)) S 1 4242 4242 0 -1 4194304 100 0 0 0 '
+        '125 25 0 0 20 0 4 0 1000 5000000 1024 18446744073709551615 '
+        '0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0';
+    final stat = parseProcPidStat(raw, pid: 4242);
+    expect(stat, (pid: 4242, rssBytes: 1024 * 4096, pcpu: 0.0, cpuTimeMs: 1500));
+  });
+
   test('ResourceMonitor samples live processes, system CPU, and serializes summary JSON', () async {
     if (Platform.isWindows) {
       return;
@@ -119,7 +128,13 @@ system_usec 23456789
       liveWorkers: () => const [],
       interval: const Duration(milliseconds: 50),
     )..start();
-    await Future<void>.delayed(const Duration(milliseconds: 220));
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (DateTime.now().isBefore(deadline)) {
+      if (monitor.samples.length >= 2 && monitor.samples.any((s) => s.systemCpuCores != null)) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
     await monitor.stop();
 
     expect(monitor.samples.length, greaterThanOrEqualTo(2));

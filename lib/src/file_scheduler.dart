@@ -81,6 +81,13 @@ class FileScheduler implements Scheduler {
     return owned != null && _files[owned]!.remaining.isNotEmpty;
   }
 
+  @override
+  void releaseSlot(int slot) {
+    if (!hasOwnedWork(slot)) {
+      _owned.remove(slot);
+    }
+  }
+
   /// Completes when a test finished or the last one was handed out, when a
   /// worker without a test may find one.
   ///
