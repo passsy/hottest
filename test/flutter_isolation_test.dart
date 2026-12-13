@@ -103,10 +103,18 @@ void main() {
         });
 
         test('loading custom fonts reuses workers by default and recycles with --isolate-fonts', () async {
-          fixture
-            ..delete('.font_a_pids')
-            ..delete('.font_b_pid')
-            ..delete('build/hottest/timings.json');
+          // Make both font tests fit in one warm batch, regardless of host speed.
+          void resetFontRun() {
+            fixture
+              ..delete('.font_a_pids')
+              ..delete('.font_b_pid')
+              ..write(
+                'build/hottest/timings.json',
+                '{"version":1,"files":{"test/font_loader_a_test.dart":[1,1],"test/font_loader_b_test.dart":[1]}}',
+              );
+          }
+
+          resetFontRun();
           final shared = await run(['test/font_loader_a_test.dart', 'test/font_loader_b_test.dart']);
           expect(shared.exitCode, 0, reason: shared.combined);
           expect(shared.stdout, _noFlaky);
@@ -115,10 +123,7 @@ void main() {
           expect(sharedAPids, hasLength(1), reason: 'workers stay warm across font loads by default');
           expect(sharedBPid, sharedAPids.single, reason: 'workers are not recycled for fonts without --isolate-fonts');
 
-          fixture
-            ..delete('.font_a_pids')
-            ..delete('.font_b_pid')
-            ..delete('build/hottest/timings.json');
+          resetFontRun();
           final isolated = await run([
             '--isolate-fonts',
             'test/font_loader_a_test.dart',

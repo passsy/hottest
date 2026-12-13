@@ -534,7 +534,10 @@ class WorkerPool {
             }
             continue;
           }
-          final batch = scheduler.nextBatch(slot);
+          // A font load can require a fresh process for the very next test.
+          // Wait for that result before sending another RUN to this worker.
+          final checkFontsPerTest = _sdk.isFlutter && _options.isolateFonts && isolation == Isolation.test;
+          final batch = checkFontsPerTest ? scheduler.nextBatch(slot, maxCount: 1) : scheduler.nextBatch(slot);
           if (batch.isEmpty) {
             // Every file is claimed; wake on scheduler progress or concurrency changes.
             await scheduler.changed;
