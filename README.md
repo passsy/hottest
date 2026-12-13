@@ -142,6 +142,8 @@ Kernels live in `~/.cache/hottest`:
 ### 3. Hot-reloading `--watch` mode
 Keep `hottest --watch` running while you code. Both the compiler and the workers stay alive. Save a file in your project, a path dependency, the pub cache, or even the Flutter SDK, and `hottest` compiles just the diff and **hot-reloads it straight into the running workers**. If a change can't safely hot-reload (like a modified `final` initializer), the workers restart automatically.
 
+See [Ideas we tried and dropped](doc/discarded_ideas.md) for why we stopped splitting slow files automatically and which cache hits made compilation slower.
+
 ---
 
 ## Isolation and shared state

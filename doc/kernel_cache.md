@@ -118,8 +118,9 @@ The `lib/` libraries then have the same URI in every checkout, so B reuses A's k
 
 **Test timings have a looser key.**
 The test durations of the last run are stored per project, keyed only by the root package's name and the current directory relative to the repository root, in `kernel/project-<key>.timings.json`.
-A run without timings of its own, in a new worktree or after `rm -rf build`, therefore starts the longest tests first and splits them across the workers by time, instead of running them in declaration order.
+A new worktree or a run after `rm -rf build` can therefore schedule long files early.
 That holds even when the kernel misses, after a dependency bump, a Flutter upgrade or with other `--dart-define`s: timings only order the tests, stale ones can't make a run wrong.
+By default, [each file stays on one worker](discarded_ideas.md#split-a-slow-file-across-workers-automatically).
 On lichess the tests phase takes 40.2 s with timings and 51.5 s without.
 
 ## Level 3: package kernels
