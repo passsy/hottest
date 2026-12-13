@@ -684,7 +684,7 @@ class WorkerPool {
     }
     Timer? scalerTimer;
     var drivesFinished = false;
-    if (_options.autoScaleWorkers && resourceMonitor != null && !Platform.isWindows) {
+    if (_options.autoScaleWorkers && resourceMonitor != null) {
       final scaler = AdaptiveWorkerScaler(
         processors: availableProcessors(),
         baseWorkers: slots,

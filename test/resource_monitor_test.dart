@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/windows_resources.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -100,10 +101,14 @@ system_usec 23456789
     expect(stat, (pid: 4242, rssBytes: 1024 * 4096, pcpu: 0.0, cpuTimeMs: 1500));
   });
 
+  test('Windows reports physical memory and ignores an exited worker', () async {
+    expect(availableMemoryBytes(), greaterThan(0));
+    final child = await Process.start('cmd.exe', ['/d', '/c', 'exit', '0']);
+    await child.exitCode;
+    expect(windowsProcessStat(child.pid), isNull);
+  }, testOn: 'windows');
+
   test('ResourceMonitor samples live processes, system CPU, and serializes summary JSON', () async {
-    if (Platform.isWindows) {
-      return;
-    }
     final clock = Stopwatch()..start();
     final monitor = ResourceMonitor(
       clock: clock,

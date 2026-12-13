@@ -1143,6 +1143,7 @@ Future<void> _runWorker(
       return;
     }
     send('READY', {
+      'pid': pid,
       'tests': [
         for (final t in tests)
           if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},

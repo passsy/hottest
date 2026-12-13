@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:hottest/src/windows_resources.dart';
+
 /// The processors this process may use: [Platform.numberOfProcessors]
 /// counts those of the machine, also in a container that may use fewer.
 int availableProcessors() {
@@ -116,6 +118,9 @@ int? availableMemoryBytes() {
     return _cachedMemoryBytes;
   }
   _memoryChecked = true;
+  if (Platform.isWindows) {
+    return _cachedMemoryBytes = windowsPhysicalMemory();
+  }
   if (Platform.isMacOS) {
     try {
       final result = Process.runSync('sysctl', ['-n', 'hw.memsize']);

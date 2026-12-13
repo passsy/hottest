@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:hottest/src/processors.dart';
+import 'package:hottest/src/windows_resources.dart';
 
 /// One point-in-time CPU and RAM sample across the coordinator, all live
 /// worker processes, and (when available) total system CPU.
@@ -38,7 +39,7 @@ class ResourceSample {
 
   /// Total active CPU cores across the entire machine (or container cgroup)
   /// during this interval, including processes outside hottest, or null when
-  /// unavailable (e.g. first sample or Windows).
+  /// unavailable (e.g. first sample).
   final double? systemCpuCores;
 
   Map<String, Object?> toJson() => {
@@ -89,7 +90,7 @@ class TestTimelineEntry {
   };
 }
 
-/// Raw OS sample of one process from `ps`.
+/// Raw OS sample of one process.
 typedef ProcessStat = ({int pid, int rssBytes, double pcpu, int cpuTimeMs});
 
 /// Periodically samples CPU core usage and RSS memory of the coordinator,
@@ -117,7 +118,7 @@ class ResourceMonitor {
   bool _stopped = false;
 
   void start() {
-    if (Platform.isWindows || _timer != null) {
+    if (_timer != null) {
       return;
     }
     _stopped = false;
@@ -145,6 +146,7 @@ class ResourceMonitor {
       workersByPid[entry.pid] = entry.workerId;
     }
     final pids = [pid, ...workersByPid.keys];
+    _prev.removeWhere((processId, _) => processId != pid && !workersByPid.containsKey(processId));
     final tMs = clock.elapsedMilliseconds;
     final rawSystemCpu = _systemCpu.sample(tMs);
     final stats = await _readProcessStats(pids);
@@ -236,7 +238,7 @@ class ResourceMonitor {
   };
 }
 
-/// Samples total active CPU cores on macOS (via Mach `host_statistics`) and
+/// Samples total active CPU cores on Windows, macOS (via Mach `host_statistics`) and
 /// Linux (via the tightest quota-bearing cgroup v2 `cpu.stat`, or `/proc/stat`
 /// filtered to affinity-allowed CPUs).
 class _SystemCpuSampler {
@@ -247,6 +249,9 @@ class _SystemCpuSampler {
   ({int active, int total})? _prevProc;
   ({int tMs, int usageUsec})? _prevCgroup;
   double? sample(int tMs) {
+    if (Platform.isWindows) {
+      return _sampleCounters(windowsSystemTimes(), processors);
+    }
     if (Platform.isMacOS) {
       return _sampleMac();
     }
@@ -282,7 +287,13 @@ class _SystemCpuSampler {
         return null;
       }
     }
-    final now = _readProcStatCpu(allowedCpus: linuxCpuLimits.allowed);
+    return _sampleCounters(
+      _readProcStatCpu(allowedCpus: linuxCpuLimits.allowed),
+      linuxCpuLimits.allowed?.length ?? processors,
+    );
+  }
+
+  double? _sampleCounters(({int active, int total})? now, int capacity) {
     if (now == null) {
       return null;
     }
@@ -291,7 +302,7 @@ class _SystemCpuSampler {
     if (prev == null) {
       return null;
     }
-    return procStatCpuCoresFromDelta(prev: prev, now: now, processors: linuxCpuLimits.allowed?.length ?? processors);
+    return procStatCpuCoresFromDelta(prev: prev, now: now, processors: capacity);
   }
 }
 
@@ -526,6 +537,9 @@ void _initLinuxSysconf() {
 }
 
 Future<List<ProcessStat>> _readProcessStats(List<int> pids) async {
+  if (Platform.isWindows) {
+    return [for (final processId in pids) ?windowsProcessStat(processId)];
+  }
   if (pids.isEmpty) {
     return const [];
   }

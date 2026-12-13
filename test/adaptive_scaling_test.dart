@@ -2,6 +2,7 @@
 @Timeout(Duration(minutes: 2))
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -12,11 +13,7 @@ import 'src/e2e.dart';
 
 void main() {
   final processors = availableProcessors();
-  final skipReason = Platform.isWindows
-      ? 'ResourceMonitor autoscaling is disabled on Windows.'
-      : processors <= 1
-      ? 'Need >1 processor to test adaptive worker scaling.'
-      : false;
+  final skipReason = processors <= 1 ? 'Need >1 processor to test adaptive worker scaling.' : false;
 
   group('Adaptive worker scaling e2e', skip: skipReason, () {
     late Fixture fixture;
@@ -25,6 +22,27 @@ void main() {
       fixture = await Fixture.dart('hottest_adaptive_scaling_');
       addTearDown(fixture.dispose);
     });
+
+    test('samples the busy Dart VM rather than its Windows launcher', () async {
+      fixture.write('test/busy_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  test('busy', () {
+    final timer = Stopwatch()..start();
+    while (timer.elapsedMilliseconds < 1500) {}
+  });
+}
+''');
+      final run = await fixture.run(['test/busy_test.dart'], extraEnvironment: {'HOTTEST_RESOURCES': fixture.root});
+      expect(run.exitCode, 0, reason: run.combined);
+      final report = jsonDecode(File('${fixture.root}/resources.json').readAsStringSync()) as Map;
+      final samples = (report['samples'] as List).cast<Map>();
+      expect(
+        samples.where((sample) => (sample['cpuCores'] as num) > 0 && (sample['rssBytes'] as int) > 0).length,
+        greaterThanOrEqualTo(2),
+      );
+    }, testOn: 'windows');
 
     test('recovers cleanly when a worker crashes during a --isolation=test run', () async {
       final baseWorkers = max(1, processors * 3 ~/ 4);
