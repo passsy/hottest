@@ -18,7 +18,7 @@ Future<void> runBuildHooks(Sdk sdk) async {
   final file = File('$outDir/native_assets.json');
   final built = File('${file.path}.new');
   final hasHooks = await buildNativeAssets(
-    dartExecutable: '${sdk.dartSdk}/bin/dart',
+    dartExecutable: sdk.dart,
     packageConfigPath: packageConfigPath,
     runPackage: packageName(),
     nativeAssetsFile: built,
