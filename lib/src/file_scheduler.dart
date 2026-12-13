@@ -22,7 +22,10 @@ class FileScheduler implements Scheduler {
        _files = {
          for (final MapEntry(:key, :value) in testsByFile.entries) key: _FileTests([...value]),
        },
-       _unclaimed = testsByFile.keys.toList(),
+       _unclaimed = [
+         for (final entry in testsByFile.entries)
+           if (entry.value.isNotEmpty) entry.key,
+       ],
        _left = testsByFile.values.fold(0, (sum, tests) => sum + tests.length) {
     for (final MapEntry(key: file, value: tests) in testsByFile.entries) {
       for (final index in tests) {
@@ -76,17 +79,20 @@ class FileScheduler implements Scheduler {
   bool get isDrained => _left == 0;
 
   @override
-  bool hasOwnedWork(int slot) {
+  int get claimableWork => _unclaimed.length;
+
+  @override
+  bool tryReleaseSlot(int slot) {
     final owned = _owned[slot];
-    return owned != null && _files[owned]!.remaining.isNotEmpty;
+    if (owned != null && _files[owned]!.remaining.isNotEmpty) {
+      return false;
+    }
+    _owned.remove(slot);
+    return true;
   }
 
   @override
-  void releaseSlot(int slot) {
-    if (!hasOwnedWork(slot)) {
-      _owned.remove(slot);
-    }
-  }
+  void notifyChanged() => _notify();
 
   /// Completes when a test finished or the last one was handed out, when a
   /// worker without a test may find one.
@@ -112,22 +118,14 @@ class FileScheduler implements Scheduler {
     if (owned != null && _files[owned]!.remaining.isNotEmpty) {
       return _take(owned, _files[owned]!.remaining.removeAt(0), firstOfFile: false);
     }
+    if (_unclaimed.isEmpty) {
+      return null;
+    }
     final declared = _declared[slot] ?? const {};
-    final ownAt = _unclaimed.indexWhere((file) => declared.contains(file) && _files[file]!.remaining.isNotEmpty);
-    if (ownAt >= 0) {
-      final file = _unclaimed.removeAt(ownAt);
-      _owned[slot] = file;
-      return _take(file, _files[file]!.remaining.removeAt(0), firstOfFile: true);
-    }
-    while (_unclaimed.isNotEmpty) {
-      final file = _unclaimed.removeAt(0);
-      if (_files[file]!.remaining.isEmpty) {
-        continue;
-      }
-      _owned[slot] = file;
-      return _take(file, _files[file]!.remaining.removeAt(0), firstOfFile: true);
-    }
-    return null;
+    final ownAt = _unclaimed.indexWhere(declared.contains);
+    final file = _unclaimed.removeAt(max(0, ownAt));
+    _owned[slot] = file;
+    return _take(file, _files[file]!.remaining.removeAt(0), firstOfFile: true);
   }
 
   /// [next], followed by more tests of the same file while they are
@@ -237,10 +235,9 @@ class FileScheduler implements Scheduler {
   }
 
   void _notify() {
-    if (!_changed.isCompleted) {
-      _changed.complete();
-      _changed = Completer<void>();
-    }
+    final changed = _changed;
+    _changed = Completer<void>();
+    changed.complete();
   }
 }
 

@@ -17,12 +17,10 @@ typedef ScaleDecision = ({int delta, bool retireParked});
 /// Scales active concurrency up during wait-bound phases (tests spending most
 /// of their wall time on timers, I/O, or subprocesses), and scales back down
 /// toward [baseWorkers] when:
-/// - total worker RSS exceeds [ramBudgetBytes] (retiring parked workers to
-///   reclaim memory),
-/// - a recent scale-up step failed to increase worker CPU meaningfully
-///   (catching thermal throttling, lock contention, or hidden CPU starvation),
+/// - total worker RSS exceeds [ramBudgetBytes] (retiring parked workers first,
+///   then retiring excess active workers between files to reclaim memory), or
 /// - observed CPU saturates [scaleDownThresholdCpu] (e.g. when a suite shifts
-///   from wait-bound files to 100% CPU-bound files, or external load arrives).
+///   from wait-bound files to CPU-bound files, or external load arrives).
 ///
 /// Uses total system CPU (when available in [ResourceSample.systemCpuCores]) so
 /// external machine load reduces available headroom instead of triggering a
@@ -37,10 +35,8 @@ class AdaptiveWorkerScaler {
     this.cooldownMs = 4000,
     this.windowMs = 2500,
     this.minRemainingWallMs = 6000,
-    this.minMarginalGainPerWorker = 0.20,
   }) : maxWorkers = max(baseWorkers, min(baseWorkers * 3, processors * 2)),
-       maxStep = max(2, (baseWorkers + 1) ~/ 2),
-       _effectiveMaxWorkers = max(baseWorkers, min(baseWorkers * 3, processors * 2));
+       maxStep = max(2, (baseWorkers + 1) ~/ 2);
 
   final int processors;
   final int baseWorkers;
@@ -61,24 +57,13 @@ class AdaptiveWorkerScaler {
   /// wall time remains for the active workers.
   final int minRemainingWallMs;
 
-  /// Minimum average CPU core gain per added worker expected after a scale-up
-  /// step; lower gain indicates a CPU/thermal/contention wall and triggers
-  /// rollback.
-  final double minMarginalGainPerWorker;
-
-  /// Initial upper bound on active workers regardless of CPU headroom.
+  /// Upper bound on active workers regardless of CPU headroom.
   final int maxWorkers;
 
   /// Maximum workers to add or pause in a single scaling step.
   final int maxStep;
 
-  int _effectiveMaxWorkers;
   int? _lastDecisionMs;
-  ({int atMs, double beforeWorkerCpu, int beforeActive, int added})? _pendingProbe;
-
-  /// Current effective upper bound on active workers (lowered when a scale-up
-  /// probe hits a CPU/contention wall or RAM pressure forces a scale-down).
-  int get effectiveMaxWorkers => _effectiveMaxWorkers;
 
   /// Target active CPU cores (leaves ~22% headroom for GC, JIT, and OS).
   double get targetCpuCores => processors * 0.78;
@@ -103,15 +88,21 @@ class AdaptiveWorkerScaler {
   ///
   /// [activeWorkers] is the number of currently unpaused slots claiming work;
   /// [liveWorkerCount] is the total number of live worker processes (including
-  /// soft-parked warm workers holding 0% CPU).
+  /// soft-parked warm workers holding 0% CPU); [claimableWork], when provided,
+  /// caps scale-up so workers are never added when no unclaimed files/tests
+  /// exist for them to claim.
   ScaleDecision decide({
     required int elapsedMs,
     required int activeWorkers,
     required int liveWorkerCount,
     required int remainingWorkMs,
     required List<ResourceSample> samples,
+    int? claimableWork,
   }) {
     if (processors <= 1 || activeWorkers <= 0 || samples.isEmpty) {
+      return _hold;
+    }
+    if (_lastDecisionMs != null && elapsedMs - _lastDecisionMs! < cooldownMs) {
       return _hold;
     }
     final latestT = samples.last.tMs;
@@ -139,7 +130,6 @@ class AdaptiveWorkerScaler {
         : systemSamples.fold<double>(0, (sum, c) => sum + c) / systemSamples.length;
     final effectiveCpu = avgSystemCpu == null ? avgWorkerCpu : max(avgWorkerCpu, avgSystemCpu);
     final latestRss = recent.last.rssBytes;
-    final inCooldown = _lastDecisionMs != null && elapsedMs - _lastDecisionMs! < cooldownMs;
 
     // 1. RAM pressure: first retire any already-parked workers to free memory
     // without cutting active concurrency; if still over budget, scale down
@@ -147,67 +137,34 @@ class AdaptiveWorkerScaler {
     final budget = ramBudgetBytes;
     if (budget != null && latestRss > budget) {
       if (liveWorkerCount > activeWorkers) {
-        if (!inCooldown) {
-          _lastDecisionMs = elapsedMs;
-          _pendingProbe = null;
-          return (delta: 0, retireParked: true);
-        }
-        return _hold;
+        _lastDecisionMs = elapsedMs;
+        return (delta: 0, retireParked: true);
       }
-      if (activeWorkers > baseWorkers && !inCooldown) {
+      if (activeWorkers > baseWorkers) {
         final excessBytes = latestRss - budget;
         final perWorkerBytes = max(_minPerWorkerBytes, latestRss ~/ max(1, liveWorkerCount));
         final remove = max(1, (excessBytes / perWorkerBytes).ceil()).clamp(1, activeWorkers - baseWorkers);
         _lastDecisionMs = elapsedMs;
-        _pendingProbe = null;
-        _effectiveMaxWorkers = min(_effectiveMaxWorkers, activeWorkers - remove);
         return (delta: -remove, retireParked: true);
       }
     }
 
-    if (inCooldown) {
-      return _hold;
-    }
-
-    // 2. CPU saturation scale-down: handle saturation before evaluating any
-    // pending scale-up probe so temporary external load scales back down
-    // smoothly without permanently lowering _effectiveMaxWorkers.
+    // 2. CPU saturation scale-down: step back down toward baseWorkers when
+    // total CPU reaches the saturation threshold, soft-parking warm workers.
     if (activeWorkers > baseWorkers && effectiveCpu >= scaleDownThresholdCpu) {
       final excess = activeWorkers - baseWorkers;
       final remove = max(1, min(maxStep, (excess + 1) ~/ 2));
       _lastDecisionMs = elapsedMs;
-      _pendingProbe = null;
       return (delta: -remove, retireParked: false);
     }
 
-    // 3. Post-scale-up marginal-gain check: if a recent scale-up step did not
-    // meaningfully increase worker CPU (and neither saturation nor external
-    // machine load explains it), we hit thermal throttling or a shared
-    // bottleneck. Only evaluate when workers were using meaningful CPU before
-    // scaling up; near-zero-CPU wait/sleep suites cannot show a CPU delta even
-    // when scaling up improves throughput linearly.
-    final probe = _pendingProbe;
-    if (probe != null && elapsedMs - probe.atMs >= cooldownMs) {
-      _pendingProbe = null;
-      final externalContention = avgSystemCpu != null && avgSystemCpu >= targetCpuCores;
-      final beforePerWorker = probe.beforeWorkerCpu / max(1, probe.beforeActive);
-      final expectedGainFloor = min(minMarginalGainPerWorker, beforePerWorker * 0.40);
-      if (!externalContention && beforePerWorker >= 0.25 && activeWorkers >= probe.beforeActive + probe.added) {
-        final marginalGain = (avgWorkerCpu - probe.beforeWorkerCpu) / probe.added;
-        if (marginalGain < expectedGainFloor && avgWorkerCpu < targetCpuCores * 0.95) {
-          final remove = min(probe.added, activeWorkers - baseWorkers);
-          if (remove > 0) {
-            _lastDecisionMs = elapsedMs;
-            _effectiveMaxWorkers = min(_effectiveMaxWorkers, activeWorkers - remove);
-            return (delta: -remove, retireParked: false);
-          }
-        }
-      }
+    // 3. Scale-up: add workers only after warmup, when CPU headroom exists,
+    // claimable work and remaining wall time warrant it, and RAM allows any
+    // new spawns.
+    if (elapsedMs < warmupMs || activeWorkers >= maxWorkers) {
+      return _hold;
     }
-
-    // 4. Scale-up: add workers only after warmup, when CPU headroom exists,
-    // enough remaining work warrants it, and RAM allows any new spawns.
-    if (elapsedMs < warmupMs || activeWorkers >= _effectiveMaxWorkers) {
+    if (claimableWork != null && claimableWork <= 0) {
       return _hold;
     }
     if (remainingWorkMs ~/ activeWorkers < minRemainingWallMs) {
@@ -227,10 +184,13 @@ class AdaptiveWorkerScaler {
     }
 
     // Never exceed what the remaining work can actually keep busy for at least
-    // minRemainingWallMs/2 per worker.
+    // minRemainingWallMs/2 per worker, nor the number of claimable work items.
     final usefulWorkers = max(activeWorkers, remainingWorkMs ~/ max(1, minRemainingWallMs ~/ 2));
     add = min(add, usefulWorkers - activeWorkers);
-    add = min(add, _effectiveMaxWorkers - activeWorkers);
+    if (claimableWork != null) {
+      add = min(add, claimableWork);
+    }
+    add = min(add, maxWorkers - activeWorkers);
     add = min(add, maxStep);
     if (add <= 0) {
       return _hold;
@@ -256,7 +216,6 @@ class AdaptiveWorkerScaler {
       return _hold;
     }
     _lastDecisionMs = elapsedMs;
-    _pendingProbe = (atMs: elapsedMs, beforeWorkerCpu: avgWorkerCpu, beforeActive: activeWorkers, added: add);
     return (delta: add, retireParked: false);
   }
 }

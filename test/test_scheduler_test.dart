@@ -209,7 +209,7 @@ void main() {
     expect(scheduler.nextBatch(2), [2]);
   });
 
-  test('releaseSlot removes a paused slot from activeSlots so the remaining owner can batch again', () {
+  test('tryReleaseSlot removes a paused slot from activeSlots so the remaining owner can batch again', () {
     final scheduler = TestScheduler(
       {
         'big_test.dart': [0, 1, 2, 3, 4, 5, 6, 7],
@@ -223,7 +223,7 @@ void main() {
     // While slot 1 is still attached, slot 0 cannot batch (2 active slots).
     expect(scheduler.nextBatch(0), [5]);
     // Releasing slot 1 restores single-owner batching for slot 0.
-    scheduler.releaseSlot(1);
+    expect(scheduler.tryReleaseSlot(1), isTrue);
     scheduler.workers = 1;
     expect(scheduler.nextBatch(0), [6, 7]);
   });

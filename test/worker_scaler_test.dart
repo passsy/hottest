@@ -1,6 +1,8 @@
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/file_scheduler.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:test/test.dart';
 
@@ -180,80 +182,77 @@ MemFree:        16000000 kB
     );
   });
 
-  test('rolls back and caps maxWorkers when a scale-up produces negligible CPU gain', () {
-    // Models thermal throttling or hidden contention on a 10-core machine:
-    // 7 workers get 4.5 cores, scaling up to 11 workers still gets only 4.8 cores.
-    final scaler = AdaptiveWorkerScaler(processors: 10, baseWorkers: 7, totalMemoryBytes: 32 * gb, isFlutter: true);
-    final up = scaler.decide(
-      elapsedMs: 6000,
-      activeWorkers: 7,
-      liveWorkerCount: 7,
-      remainingWorkMs: 500000,
-      samples: [
-        _sample(tMs: 5000, cpuCores: 4.5, rssBytes: 4 * gb, workerCount: 7),
-        _sample(tMs: 6000, cpuCores: 4.5, rssBytes: 4 * gb, workerCount: 7),
-      ],
+  test('parks between files and reuses warm slots as CPU demand changes', () {
+    final scheduler = FileScheduler(
+      {
+        for (var i = 0; i < 10; i++) '$i.dart': [2 * i, 2 * i + 1],
+      },
+      expectedMs: (_) => 10000,
+      workers: 2,
     );
-    expect(up.delta, 4); // 7 -> 11
-
-    // After cooldown: CPU only rose +0.3 cores for +4 workers (0.075/worker < 0.20).
-    final rollback = scaler.decide(
-      elapsedMs: 11000,
-      activeWorkers: 11,
-      liveWorkerCount: 11,
-      remainingWorkMs: 450000,
-      samples: [
-        _sample(tMs: 10000, cpuCores: 4.8, rssBytes: 6 * gb, workerCount: 11),
-        _sample(tMs: 11000, cpuCores: 4.8, rssBytes: 6 * gb, workerCount: 11),
-      ],
-    );
-    expect(rollback, (delta: -4, retireParked: false));
-    expect(scaler.effectiveMaxWorkers, 7);
-
-    // Subsequent ticks do not re-enter a scale-up spiral.
-    expect(
+    final pool = WorkerConcurrency(scheduler, live: 2);
+    final scaler = AdaptiveWorkerScaler(processors: 4, baseWorkers: 2, totalMemoryBytes: null, isFlutter: false);
+    int tick(int time, double cpu) => pool.apply(
       scaler.decide(
-        elapsedMs: 16000,
-        activeWorkers: 7,
-        liveWorkerCount: 11,
-        remainingWorkMs: 400000,
+        elapsedMs: time,
+        activeWorkers: pool.active,
+        liveWorkerCount: pool.live,
+        remainingWorkMs: scheduler.remainingMs,
+        claimableWork: scheduler.claimableWork,
         samples: [
-          _sample(tMs: 15000, cpuCores: 4.5, rssBytes: 6 * gb, workerCount: 11),
-          _sample(tMs: 16000, cpuCores: 4.5, rssBytes: 6 * gb, workerCount: 11),
+          for (final t in [time - 500, time]) _sample(tMs: t, cpuCores: cpu, rssBytes: 0, workerCount: pool.live),
         ],
       ),
-      (delta: 0, retireParked: false),
     );
+    expect(tick(6000, 0.8), 2);
+    pool
+      ..started()
+      ..started();
+    expect(pool.active, 4);
+    expect(tick(11000, 0.04), 2); // A drop in CPU can mean more waiting.
+    pool
+      ..started()
+      ..started();
+    expect(pool.active, 6);
+    scheduler.next(0);
+    expect(tick(16000, 3.9), 0);
+    expect(pool.tryPark(0), isFalse);
+    scheduler.next(0);
+    expect(pool.tryPark(0), isTrue);
+    expect(pool.tryPark(1), isTrue);
+    expect(pool.tryPark(2), isFalse);
+    expect(pool.active, 4);
+    expect(pool.live, 6);
+    expect(tick(21000, 0.2), 0);
+    expect(pool.tryResume(0), isTrue);
+    expect(pool.tryResume(1), isTrue);
+    expect(pool.active, 6);
   });
 
-  test('does not falsely roll back near-zero-CPU I/O or sleep suites', () {
-    final scaler = AdaptiveWorkerScaler(processors: 18, baseWorkers: 13, totalMemoryBytes: 64 * gb, isFlutter: false);
-    // Pure sleep tests: 13 workers use only 0.15 cores total (~0.01/worker).
-    final first = scaler.decide(
-      elapsedMs: 7000,
-      activeWorkers: 13,
-      liveWorkerCount: 13,
-      remainingWorkMs: 1500000,
-      samples: [
-        _sample(tMs: 6000, cpuCores: 0.15, systemCpuCores: 0.6, rssBytes: 1 * gb, workerCount: 13),
-        _sample(tMs: 7000, cpuCores: 0.15, systemCpuCores: 0.6, rssBytes: 1 * gb, workerCount: 13),
-      ],
-    );
-    expect(first, (delta: 7, retireParked: false));
-
-    // After cooldown: 20 workers still use ~0.25 cores total. Must keep scaling up, NOT roll back!
-    final second = scaler.decide(
-      elapsedMs: 12000,
-      activeWorkers: 20,
-      liveWorkerCount: 20,
-      remainingWorkMs: 1200000,
-      samples: [
-        _sample(tMs: 11000, cpuCores: 0.25, systemCpuCores: 0.7, rssBytes: 2 * gb, workerCount: 20),
-        _sample(tMs: 12000, cpuCores: 0.25, systemCpuCores: 0.7, rssBytes: 2 * gb, workerCount: 20),
-      ],
-    );
-    expect(second.delta, greaterThan(0));
-    expect(scaler.effectiveMaxWorkers, scaler.maxWorkers);
+  test('only adds workers for unclaimed files even if owned files have hours left', () {
+    final scheduler = FileScheduler({
+      'a': [0, 1],
+      'b': [2, 3],
+      'c': [4, 5],
+    }, expectedMs: (_) => 3600000);
+    scheduler
+      ..next(0)
+      ..next(1);
+    int growth() => AdaptiveWorkerScaler(processors: 4, baseWorkers: 2, totalMemoryBytes: null, isFlutter: false)
+        .decide(
+          elapsedMs: 6000,
+          activeWorkers: 2,
+          liveWorkerCount: 2,
+          remainingWorkMs: scheduler.remainingMs,
+          claimableWork: scheduler.claimableWork,
+          samples: [
+            for (final t in [5000, 6000]) _sample(tMs: t, cpuCores: 0.1, rssBytes: 0, workerCount: 2),
+          ],
+        )
+        .delta;
+    expect(growth(), 1);
+    scheduler.next(2);
+    expect(growth(), 0);
   });
 
   test('uses systemCpuCores to avoid scaling into external load and scales down if external load spikes', () {
@@ -287,7 +286,6 @@ MemFree:        16000000 kB
     expect(up.delta, 4);
 
     // External build starts while scaled up: workers have 5.5 cores, systemCpu = 9.4 >= 9.0 -> scales down!
-    // Because saturation runs before probe evaluation, effectiveMaxWorkers is NOT permanently capped.
     final down = scaler.decide(
       elapsedMs: 17000,
       activeWorkers: 11,
@@ -300,7 +298,6 @@ MemFree:        16000000 kB
     );
     expect(down.delta, lessThan(0));
     expect(down.retireParked, isFalse);
-    expect(scaler.effectiveMaxWorkers, scaler.maxWorkers);
 
     // Once the external build ends, the scaler can scale back up again.
     final recovered = scaler.decide(
@@ -392,7 +389,6 @@ MemFree:        16000000 kB
     );
     expect(retireActive.delta, lessThan(0));
     expect(retireActive.retireParked, isTrue);
-    expect(scaler.effectiveMaxWorkers, 12 + retireActive.delta);
   });
 
   test('does not scale up when little remaining work is left', () {

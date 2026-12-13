@@ -379,48 +379,20 @@ class WorkerPool {
     // never boots workers it has no tests for.
     // Counted when they start, so ramping up never passes the slots.
     var spawned = _workers.length;
-    final baseSlots = slots;
-    // Slots temporarily paused between files when the adaptive scaler steps
-    // down concurrency, holding 0% CPU while keeping their warm JIT.
-    final pausedSlots = <int>{};
-    // Paused slots marked for retirement under RAM pressure.
-    final retireSlots = <int>{};
-    // Slots whose worker already retired early due to RAM pressure.
-    final retiredSlots = <int>{};
-    // Slots currently running inside driveSlot (used to guarantee returned work
-    // always has an active consumer even if other slots exited when drained).
-    final liveDrives = <int>{};
-    var concurrencyChanged = Completer<void>();
-    void notifyConcurrency() {
-      if (!concurrencyChanged.isCompleted) {
-        concurrencyChanged.complete();
-        concurrencyChanged = Completer<void>();
-      }
-    }
-
-    void giveBackAndEnsureConsumer(int slot, List<int> remaining) {
-      if (remaining.isEmpty) {
-        return;
-      }
-      scheduler.giveBack(remaining);
-      if (liveDrives.difference(pausedSlots).isEmpty) {
-        pausedSlots.remove(slot);
-        retireSlots.remove(slot);
-        scheduler.workers = max(1, spawned - pausedSlots.length - retiredSlots.length);
-        notifyConcurrency();
-      }
-    }
+    final concurrency = WorkerConcurrency(scheduler, live: spawned);
 
     void rampUp() {
       if (spawned >= slots || scheduler.isDrained) {
         return;
       }
       spawned++;
+      concurrency.started();
       drives.add(
         _spawn().then((worker) {
           _workers.add(worker);
           _shards.add(const {});
-          return drive(_workers.length - 1);
+          final slot = _workers.length - 1;
+          return drive(slot);
         }),
       );
     }
@@ -442,6 +414,37 @@ class WorkerPool {
     // exhausts RAM (see flutterEnginesBeforeRecycle).
     final enginesOnSlot = <int, int>{};
     final totalMemoryBytes = _sdk.isFlutter && isolation == Isolation.test ? availableMemoryBytes() : null;
+
+    Future<bool> closeFileEngine(int slot) async {
+      final worker = _workers[slot];
+      final closed = await worker.closeEngine(beforeKill: () => _salvageCoverage(worker));
+      if (worker.hasExited) {
+        // Crashed in a tearDownAll: what ran before counts.
+        await _salvageCoverage(worker);
+      }
+      if (!closed) {
+        final lastIdx = lastIndexOnSlot[slot];
+        if (lastIdx != null) {
+          final prev = results[lastIdx];
+          if (prev != null && prev.passed) {
+            results[lastIdx] = TestResult(
+              prev.ms,
+              ['tearDownAll timed out while closing file engine'],
+              worker.log,
+              infraFailure: true,
+              setUpAllMs: prev.setUpAllMs,
+              cpuMs: prev.cpuMs,
+              processCpuMs: prev.processCpuMs,
+              worker: prev.worker,
+              at: prev.at,
+              seq: prev.seq,
+            );
+          }
+        }
+      }
+      return closed && !worker.hasExited;
+    }
+
     drive = (int slot) async {
       await driveSlot(slot);
       if (!_workers[slot].isIdle) {
@@ -457,40 +460,8 @@ class WorkerPool {
       }
       // Close the file engine so its tearDownAll releases resources before
       // any retry spawns another engine of the same file.
-      final worker = _workers[slot];
-      final closed = await worker.closeEngine(beforeKill: () => _salvageCoverage(worker));
-      if (worker.hasExited) {
-        // Crashed in a tearDownAll: what ran before counts.
-        await _salvageCoverage(worker);
-      }
-      if (!closed) {
-        final lastIdx = lastIndexOnSlot[slot];
-        if (lastIdx != null) {
-          final prev = results[lastIdx];
-          if (prev != null && prev.passed) {
-            results[lastIdx] = TestResult(
-              prev.ms,
-              ['tearDownAll timed out while closing file engine'],
-              _workers[slot].log,
-              infraFailure: true,
-              setUpAllMs: prev.setUpAllMs,
-              cpuMs: prev.cpuMs,
-              processCpuMs: prev.processCpuMs,
-              worker: prev.worker,
-              at: prev.at,
-              seq: prev.seq,
-            );
-          }
-        }
-        if (keepsWorkers) {
-          final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
-          await replacement.ready;
-        }
-        return;
-      }
-      if (_workers[slot].hasExited) {
-        // Its tearDownAll crashed it, which the run reports at the end, see
-        // tearDownCrashes. The results of its tests stand.
+      if (!await closeFileEngine(slot)) {
+        // Timed out or crashed in tearDownAll (reported via tearDownCrashes).
         if (keepsWorkers) {
           final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
           await replacement.ready;
@@ -508,7 +479,6 @@ class WorkerPool {
       }
     };
     driveSlot = (int slot) async {
-      liveDrives.add(slot);
       try {
         final starting = _workers[slot];
         if (!starting.isReady) {
@@ -516,81 +486,37 @@ class WorkerPool {
             await Future.any([starting.ready, scheduler.drained]);
           } on Object catch (error) {
             stderr.writeln('Worker ${starting.id} did not start, its tests run on the others: $error');
-            pausedSlots.remove(slot);
-            retireSlots.remove(slot);
-            retiredSlots.add(slot);
             return;
           }
         }
         var rampUps = 2;
-        var parked = false;
         while (!scheduler.isDrained) {
-          if (pausedSlots.contains(slot) && !scheduler.hasOwnedWork(slot)) {
+          if (concurrency.tryPark(slot)) {
             final parkedWorker = _workers[slot];
             if (parkedWorker.hasExited) {
               await _salvageCoverage(parkedWorker);
-              scheduler.releaseSlot(slot);
-              pausedSlots.remove(slot);
-              retireSlots.remove(slot);
-              retiredSlots.add(slot);
               progress.stopped(parkedWorker.id);
               return;
             }
-            if (!parked) {
-              scheduler.releaseSlot(slot);
-              if (isolation == Isolation.file && parkedWorker.isIdle) {
-                final closed = await parkedWorker.closeEngine(beforeKill: () => _salvageCoverage(parkedWorker));
-                if (parkedWorker.hasExited) {
-                  await _salvageCoverage(parkedWorker);
-                }
-                if (!closed) {
-                  final lastIdx = lastIndexOnSlot[slot];
-                  if (lastIdx != null) {
-                    final prev = results[lastIdx];
-                    if (prev != null && prev.passed) {
-                      results[lastIdx] = TestResult(
-                        prev.ms,
-                        ['tearDownAll timed out while closing file engine'],
-                        parkedWorker.log,
-                        infraFailure: true,
-                        setUpAllMs: prev.setUpAllMs,
-                        cpuMs: prev.cpuMs,
-                        processCpuMs: prev.processCpuMs,
-                        worker: prev.worker,
-                        at: prev.at,
-                        seq: prev.seq,
-                      );
-                    }
-                  }
-                }
-                if (!closed || parkedWorker.hasExited) {
-                  pausedSlots.remove(slot);
-                  retireSlots.remove(slot);
-                  retiredSlots.add(slot);
-                  progress.stopped(parkedWorker.id);
-                  return;
-                }
-                // Concurrency or drain state may have changed while awaiting closeEngine().
-                if (!pausedSlots.contains(slot) || scheduler.isDrained) {
-                  parked = false;
-                  continue;
-                }
+            if (isolation == Isolation.file && parkedWorker.isIdle) {
+              if (!await closeFileEngine(slot)) {
+                progress.stopped(parkedWorker.id);
+                return;
               }
-              progress.stopped(parkedWorker.id);
-              parked = true;
             }
-            if (retireSlots.contains(slot) && !keepsWorkers) {
-              scheduler.releaseSlot(slot);
-              await _retire(parkedWorker);
-              pausedSlots.remove(slot);
-              retireSlots.remove(slot);
-              retiredSlots.add(slot);
-              return;
+            progress.stopped(parkedWorker.id);
+            while (!scheduler.isDrained) {
+              if (concurrency.tryResume(slot)) {
+                break;
+              }
+              if (concurrency.retireParked && !keepsWorkers) {
+                await _retire(parkedWorker);
+                return;
+              }
+              await scheduler.changed;
             }
-            await Future.any([concurrencyChanged.future, scheduler.drained]);
             continue;
           }
-          parked = false;
           // Guard against a worker dying (e.g. OOM-killed) while parked before
           // claiming or dispatching the next batch.
           if (_workers[slot].hasExited) {
@@ -600,23 +526,18 @@ class WorkerPool {
               await replacement.ready;
               enginesOnSlot[slot] = 0;
             } on Object catch (error) {
-              if (scheduler.hasOwnedWork(slot) || liveDrives.length == 1) {
+              if (!scheduler.tryReleaseSlot(slot) || concurrency.live <= 1) {
                 rethrow;
               }
               stderr.writeln('Worker ${_workers[slot].id} did not restart, its tests run on the others: $error');
-              scheduler.releaseSlot(slot);
-              pausedSlots.remove(slot);
-              retireSlots.remove(slot);
-              retiredSlots.add(slot);
               return;
             }
             continue;
           }
           final batch = scheduler.nextBatch(slot);
           if (batch.isEmpty) {
-            // Every file is claimed; wake on either scheduler progress or
-            // concurrency/retirement changes.
-            await Future.any([scheduler.changed, concurrencyChanged.future]);
+            // Every file is claimed; wake on scheduler progress or concurrency changes.
+            await scheduler.changed;
             continue;
           }
           var worker = _workers[slot];
@@ -638,7 +559,7 @@ class WorkerPool {
             enginesOnSlot[slot] = 0;
           }
           if (worker.hasExited) {
-            giveBackAndEnsureConsumer(slot, batch);
+            scheduler.giveBack(batch);
             continue;
           }
           if (rampUps > 0) {
@@ -666,7 +587,7 @@ class WorkerPool {
               // tearDownCrashes. This test and the rest of the batch run in
               // its replacement, as if nothing happened.
               progress.stopped(worker.id);
-              giveBackAndEnsureConsumer(slot, batch.sublist(i));
+              scheduler.giveBack(batch.sublist(i));
               break;
             }
             // Its worker crashed under it, not after it passed.
@@ -676,7 +597,7 @@ class WorkerPool {
             if (crashed && isolation == Isolation.test) {
               if (crashRetried.add(index)) {
                 progress.stopped(worker.id);
-                giveBackAndEnsureConsumer(slot, batch.sublist(i));
+                scheduler.giveBack(batch.sublist(i));
                 break;
               }
             }
@@ -712,7 +633,7 @@ class WorkerPool {
             );
             if (hung || worker.hasExited) {
               // The rest of the batch never ran in it.
-              giveBackAndEnsureConsumer(slot, batch.sublist(i + 1));
+              scheduler.giveBack(batch.sublist(i + 1));
               break;
             }
           }
@@ -739,9 +660,6 @@ class WorkerPool {
             await _salvageCoverage(worker);
             await (worker.isIdle ? worker.exit() : worker.kill());
             if (!keepsWorkers && scheduler.isDrained) {
-              pausedSlots.remove(slot);
-              retireSlots.remove(slot);
-              retiredSlots.add(slot);
               return;
             }
             final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
@@ -750,15 +668,7 @@ class WorkerPool {
           }
         }
       } finally {
-        scheduler.releaseSlot(slot);
-        liveDrives.remove(slot);
-        if (!scheduler.isDrained && liveDrives.difference(pausedSlots).isEmpty && liveDrives.isNotEmpty) {
-          final wake = liveDrives.first;
-          pausedSlots.remove(wake);
-          retireSlots.remove(wake);
-          scheduler.workers = max(1, spawned - pausedSlots.length - retiredSlots.length);
-          notifyConcurrency();
-        }
+        concurrency.finished(slot);
       }
     };
 
@@ -774,7 +684,7 @@ class WorkerPool {
     if (_options.autoScaleWorkers && resourceMonitor != null && !Platform.isWindows) {
       final scaler = AdaptiveWorkerScaler(
         processors: availableProcessors(),
-        baseWorkers: baseSlots,
+        baseWorkers: slots,
         totalMemoryBytes: availableMemoryBytes(),
         isFlutter: _sdk.isFlutter,
       );
@@ -784,64 +694,19 @@ class WorkerPool {
           scalerTimer?.cancel();
           return;
         }
-        final activeCount = spawned - pausedSlots.length - retiredSlots.length;
-        final liveCount = spawned - retiredSlots.length - retireSlots.length;
         final decision = scaler.decide(
           elapsedMs: runClock.elapsedMilliseconds,
-          activeWorkers: activeCount,
-          liveWorkerCount: liveCount,
+          activeWorkers: concurrency.active,
+          liveWorkerCount: concurrency.live,
           remainingWorkMs: scheduler.remainingMs,
+          claimableWork: scheduler.claimableWork,
           samples: resourceMonitor.samples,
         );
-        if (decision.delta == 0 && !decision.retireParked) {
-          return;
+        final extra = concurrency.apply(decision);
+        slots = max(slots, spawned + extra);
+        for (var i = 0; i < extra; i++) {
+          rampUp();
         }
-        if (decision.delta > 0) {
-          var remaining = decision.delta;
-          // Unpark warm paused slots first (0ms wakeup, 0 extra RAM).
-          final toUnpark = [
-            for (final s in pausedSlots)
-              if (!retireSlots.contains(s) && !retiredSlots.contains(s)) s,
-          ]..sort();
-          for (final s in toUnpark) {
-            if (remaining <= 0) {
-              break;
-            }
-            pausedSlots.remove(s);
-            remaining--;
-          }
-          if (remaining > 0) {
-            slots += remaining;
-            for (var i = 0; i < remaining; i++) {
-              rampUp();
-            }
-          }
-          scheduler.workers = spawned - pausedSlots.length - retiredSlots.length;
-          notifyConcurrency();
-          return;
-        }
-        if (decision.retireParked) {
-          for (final s in pausedSlots) {
-            if (!retiredSlots.contains(s)) {
-              retireSlots.add(s);
-            }
-          }
-        }
-        if (decision.delta < 0) {
-          var toPause = -decision.delta;
-          for (var s = spawned - 1; s >= baseSlots && toPause > 0; s--) {
-            if (pausedSlots.contains(s) || retiredSlots.contains(s)) {
-              continue;
-            }
-            pausedSlots.add(s);
-            if (decision.retireParked) {
-              retireSlots.add(s);
-            }
-            toPause--;
-          }
-        }
-        scheduler.workers = max(1, spawned - pausedSlots.length - retiredSlots.length);
-        notifyConcurrency();
       });
     }
     try {
@@ -852,7 +717,7 @@ class WorkerPool {
     } finally {
       drivesFinished = true;
       scalerTimer?.cancel();
-      notifyConcurrency();
+      scheduler.notifyChanged();
     }
     if (_options.watch) {
       // Reloads and reruns go to every worker.
@@ -1283,3 +1148,49 @@ class WorkerPool {
 /// Identifies a [WorkerPool] in [Progress]: the id of its first worker, from
 /// which the ids of its workers count up.
 extension type const PoolId(int value) {}
+
+/// Tracks active drives, including pending starts. A slot can only park
+/// between batches, after releasing any file it owns.
+class WorkerConcurrency {
+  WorkerConcurrency(this.scheduler, {required this._live});
+
+  final Scheduler scheduler;
+  final _parked = <int>{};
+  int _live;
+  int get live => _live;
+  int get active => live - _parked.length;
+  bool retireParked = false;
+
+  void started() => _live++;
+
+  void finished(int slot) {
+    scheduler.tryReleaseSlot(slot);
+    _live--;
+    _parked.remove(slot);
+    if (!scheduler.isDrained && active < scheduler.workers && _parked.isNotEmpty) {
+      scheduler.notifyChanged();
+    }
+  }
+
+  bool tryPark(int slot) {
+    if (active <= scheduler.workers || !scheduler.tryReleaseSlot(slot)) {
+      return false;
+    }
+    return _parked.add(slot);
+  }
+
+  bool tryResume(int slot) => active < scheduler.workers && _parked.remove(slot);
+
+  /// Returns how many new processes are needed after reusing parked slots.
+  int apply(ScaleDecision decision) {
+    if (decision.delta == 0 && !decision.retireParked) {
+      return 0;
+    }
+    retireParked = decision.retireParked;
+    if (decision.delta != 0) {
+      scheduler.workers = active + decision.delta;
+    }
+    scheduler.notifyChanged();
+    return max(0, decision.delta - _parked.length);
+  }
+}

@@ -237,7 +237,7 @@ class ResourceMonitor {
 }
 
 /// Samples total active CPU cores on macOS (via Mach `host_statistics`) and
-/// Linux (via the nearest quota-bearing cgroup v2 `cpu.stat`, or `/proc/stat`
+/// Linux (via the tightest quota-bearing cgroup v2 `cpu.stat`, or `/proc/stat`
 /// filtered to affinity-allowed CPUs).
 class _SystemCpuSampler {
   _SystemCpuSampler({required this.processors});
@@ -246,29 +246,6 @@ class _SystemCpuSampler {
   ({int user, int system, int idle, int nice})? _prevMac;
   ({int active, int total})? _prevProc;
   ({int tMs, int usageUsec})? _prevCgroup;
-  bool _linuxConfigChecked = false;
-  Set<int>? _allowedCpus;
-  String? _quotaCgroupStatPath;
-
-  void _initLinuxConfig() {
-    if (_linuxConfigChecked) {
-      return;
-    }
-    _linuxConfigChecked = true;
-    final status = _readFileOrNull('/proc/self/status');
-    final allowed = parseAllowedCpuIds(status);
-    if (allowed != null && allowed.length < Platform.numberOfProcessors) {
-      _allowedCpus = allowed;
-    }
-    final quotaDir = resolveQuotaCgroupDir(
-      procSelfCgroup: _readFileOrNull('/proc/self/cgroup'),
-      readCpuMax: (dir) => _readFileOrNull('$dir/cpu.max'),
-    );
-    if (quotaDir != null) {
-      _quotaCgroupStatPath = '$quotaDir/cpu.stat';
-    }
-  }
-
   double? sample(int tMs) {
     if (Platform.isMacOS) {
       return _sampleMac();
@@ -293,9 +270,9 @@ class _SystemCpuSampler {
   }
 
   double? _sampleLinux(int tMs) {
-    _initLinuxConfig();
-    if (_quotaCgroupStatPath case final statPath?) {
-      final usageUsec = _readCgroupCpuUsec(statPath);
+    final dir = linuxCpuLimits.quotaDir;
+    if (dir != null) {
+      final usageUsec = _readCgroupCpuUsec('$dir/cpu.stat');
       if (usageUsec != null) {
         final prev = _prevCgroup;
         _prevCgroup = (tMs: tMs, usageUsec: usageUsec);
@@ -305,7 +282,7 @@ class _SystemCpuSampler {
         return null;
       }
     }
-    final now = _readProcStatCpu(allowedCpus: _allowedCpus);
+    final now = _readProcStatCpu(allowedCpus: linuxCpuLimits.allowed);
     if (now == null) {
       return null;
     }
@@ -314,33 +291,8 @@ class _SystemCpuSampler {
     if (prev == null) {
       return null;
     }
-    return procStatCpuCoresFromDelta(prev: prev, now: now, processors: _allowedCpus?.length ?? processors);
+    return procStatCpuCoresFromDelta(prev: prev, now: now, processors: linuxCpuLimits.allowed?.length ?? processors);
   }
-}
-
-/// Parses `Cpus_allowed_list` from Linux `/proc/self/status` into the set of
-/// allowed logical CPU IDs (e.g. `0-3,6` -> `{0, 1, 2, 3, 6}`).
-Set<int>? parseAllowedCpuIds(String? status) {
-  final raw = RegExp(r'^Cpus_allowed_list:\s*(\S+)', multiLine: true).firstMatch(status ?? '')?.group(1);
-  if (raw == null || raw.isEmpty) {
-    return null;
-  }
-  final ids = <int>{};
-  for (final range in raw.split(',')) {
-    final parts = range.split('-');
-    if (parts.isEmpty || parts.length > 2) {
-      return null;
-    }
-    final start = int.tryParse(parts[0]);
-    final end = parts.length == 1 ? start : int.tryParse(parts[1]);
-    if (start == null || end == null || end < start) {
-      return null;
-    }
-    for (var id = start; id <= end; id++) {
-      ids.add(id);
-    }
-  }
-  return ids.isEmpty ? null : ids;
 }
 
 /// Parses the aggregate `cpu` line (or affinity-allowed per-CPU lines) of

@@ -2,6 +2,33 @@ import 'package:hottest/src/processors.dart';
 import 'package:test/test.dart';
 
 void main() {
+  int usableProcessors({required int online, String? status, String? cpuMax}) {
+    return resolveLinuxCpuLimits(
+      online: online,
+      status: status,
+      procSelfCgroup: null,
+      readCpuMax: (_) => cpuMax,
+    ).processors;
+  }
+
+  test('nested CPU quotas use the tightest budget and include siblings on ties', () {
+    for (final child in ['200000 100000', '800000 100000', 'max 100000', '100000 100000']) {
+      final limits = resolveLinuxCpuLimits(
+        online: 8,
+        status: null,
+        procSelfCgroup: '0::/parent/child',
+        readCpuMax: (dir) => dir.endsWith('/parent')
+            ? '100000 50000'
+            : dir.endsWith('/child')
+            ? child
+            : null,
+      );
+      final tighter = child == '100000 100000';
+      expect(limits.processors, tighter ? 1 : 2);
+      expect(limits.quotaDir, tighter ? '/sys/fs/cgroup/parent/child' : '/sys/fs/cgroup/parent');
+    }
+  });
+
   test('all online processors without limits', () {
     expect(usableProcessors(online: 18), 18);
   });

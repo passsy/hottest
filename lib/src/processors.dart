@@ -7,15 +7,40 @@ int availableProcessors() {
   if (!Platform.isLinux) {
     return Platform.numberOfProcessors;
   }
-  final quotaDir = resolveQuotaCgroupDir(
-    procSelfCgroup: _read('/proc/self/cgroup'),
-    readCpuMax: (dir) => _read('$dir/cpu.max'),
-  );
-  return usableProcessors(
-    online: Platform.numberOfProcessors,
-    status: _read('/proc/self/status'),
-    cpuMax: quotaDir == null ? _read('/sys/fs/cgroup/cpu.max') : _read('$quotaDir/cpu.max'),
-  );
+  return linuxCpuLimits.processors;
+}
+
+/// Use the same affinity and quota snapshot for worker sizing and sampling.
+final linuxCpuLimits = resolveLinuxCpuLimits(
+  online: Platform.numberOfProcessors,
+  status: _read('/proc/self/status'),
+  procSelfCgroup: _read('/proc/self/cgroup'),
+  readCpuMax: (dir) => _read('$dir/cpu.max'),
+);
+
+/// Parses `Cpus_allowed_list` from Linux `/proc/self/status` into the set of
+/// allowed logical CPU IDs (e.g. `0-3,6` -> `{0, 1, 2, 3, 6}`).
+Set<int>? parseAllowedCpuIds(String? status) {
+  final raw = RegExp(r'^Cpus_allowed_list:\s*(\S+)', multiLine: true).firstMatch(status ?? '')?.group(1);
+  if (raw == null || raw.isEmpty) {
+    return null;
+  }
+  final ids = <int>{};
+  for (final range in raw.split(',')) {
+    final parts = range.split('-');
+    if (parts.isEmpty || parts.length > 2) {
+      return null;
+    }
+    final start = int.tryParse(parts[0]);
+    final end = parts.length == 1 ? start : int.tryParse(parts[1]);
+    if (start == null || end == null || end < start) {
+      return null;
+    }
+    for (var id = start; id <= end; id++) {
+      ids.add(id);
+    }
+  }
+  return ids.isEmpty ? null : ids;
 }
 
 /// Parses the cgroup v2 hierarchy path from Linux `/proc/self/cgroup`
@@ -30,40 +55,47 @@ String? parseCgroupV2Path(String? procSelfCgroup) {
   return null;
 }
 
-/// Walks from this process's cgroup v2 directory up to [cgroupRoot] and
-/// returns the nearest directory whose `cpu.max` defines a finite numeric
-/// quota, or null if no cgroup CPU quota applies.
-String? resolveQuotaCgroupDir({
+/// Prefer the outermost equally tight quota so the sampled usage includes
+/// siblings competing for the same CPU budget.
+({int processors, Set<int>? allowed, String? quotaDir}) resolveLinuxCpuLimits({
+  required int online,
+  required String? status,
   required String? procSelfCgroup,
   required String? Function(String dir) readCpuMax,
-  String cgroupRoot = '/sys/fs/cgroup',
 }) {
-  final rel = parseCgroupV2Path(procSelfCgroup);
-  if (rel == null) {
+  final allowed = parseAllowedCpuIds(status);
+  final capacity = min(online, allowed?.length ?? online);
+  var limit = capacity.toDouble();
+  String? quotaDir;
+  var dir = '/sys/fs/cgroup';
+  final path = parseCgroupV2Path(procSelfCgroup) ?? '/';
+  for (final part in ['', ...path.split('/').where((part) => part.isNotEmpty)]) {
+    if (part == '..') {
+      break;
+    }
+    if (part.isNotEmpty) {
+      dir = '$dir/$part';
+    }
+    final quota = _quota(readCpuMax(dir));
+    if (quota != null && (quota < limit || (quota == limit && quotaDir == null))) {
+      limit = quota;
+      quotaDir = dir;
+    }
+  }
+  return (processors: max(1, limit.ceil()), allowed: allowed, quotaDir: quotaDir);
+}
+
+double? _quota(String? raw) {
+  final parts = raw?.trim().split(RegExp(r'\s+'));
+  if (parts == null || parts.length < 2) {
     return null;
   }
-  final root = cgroupRoot.endsWith('/') ? cgroupRoot.substring(0, cgroupRoot.length - 1) : cgroupRoot;
-  var current = rel == '/' ? root : '$root$rel';
-  while (true) {
-    final raw = readCpuMax(current);
-    if (raw != null) {
-      final parts = raw.trim().split(RegExp(r'\s+'));
-      final quotaUs = parts.isNotEmpty ? int.tryParse(parts[0]) : null;
-      final periodUs = parts.length > 1 ? int.tryParse(parts[1]) : null;
-      if (quotaUs != null && periodUs != null && quotaUs > 0 && periodUs > 0) {
-        return current;
-      }
-    }
-    if (current == root) {
-      return null;
-    }
-    final slash = current.lastIndexOf('/');
-    if (slash < root.length) {
-      current = root;
-    } else {
-      current = current.substring(0, slash);
-    }
+  final quota = int.tryParse(parts[0]);
+  final period = int.tryParse(parts[1]);
+  if (quota == null || period == null || quota <= 0 || period <= 0) {
+    return null;
   }
+  return quota / period;
 }
 
 String? _read(String path) {
@@ -72,29 +104,6 @@ String? _read(String path) {
   } on FileSystemException {
     return null;
   }
-}
-
-/// The fewest of [online] processors, those the `Cpus_allowed_list` of
-/// [status] (`/proc/self/status`) allows, and the quota of [cpuMax] (cgroup
-/// v2 `cpu.max`, like `800000 100000` for 8).
-int usableProcessors({required int online, String? status, String? cpuMax}) {
-  var usable = online;
-  final allowed = RegExp(r'^Cpus_allowed_list:\s*(\S+)', multiLine: true).firstMatch(status ?? '')?.group(1);
-  if (allowed != null) {
-    var count = 0;
-    for (final range in allowed.split(',')) {
-      final [first, ...rest] = range.split('-').map(int.parse).toList();
-      count += (rest.isEmpty ? first : rest.single) - first + 1;
-    }
-    usable = min(usable, count);
-  }
-  final [quota, period, ...] = [...(cpuMax ?? '').trim().split(' '), '', ''];
-  final quotaUs = int.tryParse(quota);
-  final periodUs = int.tryParse(period);
-  if (quotaUs != null && periodUs != null && periodUs > 0) {
-    usable = min(usable, max(1, (quotaUs / periodUs).ceil()));
-  }
-  return max(1, usable);
 }
 
 int? _cachedMemoryBytes;
