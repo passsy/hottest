@@ -27,9 +27,7 @@ Future<void> main() async {
   File('declaring').createSync();
   await waitFor('ready');
   test('work $index', () async {
-    File('starting_$index')
-    ..writeAsStringSync(pid.toString())
-    ..renameSync('running_$index');
+    File('running_${index}_\$pid').createSync();
     await waitFor('release_$index');
   });
 }
@@ -96,12 +94,25 @@ Future<void> main() async {
     final results = pool.runAll(names, null);
     final seen = <int>{};
     Future<({int index, int pid})> nextWorker() async {
-      int? next() =>
-          files.asMap().keys.where((index) => !seen.contains(index) && File('running_$index').existsSync()).firstOrNull;
-      await waitUntil(() => next() != null);
-      final index = next()!;
-      seen.add(index);
-      return (index: index, pid: int.parse(File('running_$index').readAsStringSync()));
+      // Windows can expose a renamed file before its handle allows reads.
+      // Identify the worker by the marker name without opening the file.
+      final marker = RegExp(r'^running_(\d+)_(\d+)$');
+      ({int index, int pid})? next;
+      await waitUntil(() {
+        for (final entry in Directory.current.listSync()) {
+          final match = marker.firstMatch(entry.uri.pathSegments.last);
+          if (match == null) {
+            continue;
+          }
+          final index = int.parse(match[1]!);
+          if (seen.add(index)) {
+            next = (index: index, pid: int.parse(match[2]!));
+            return true;
+          }
+        }
+        return false;
+      });
+      return next!;
     }
 
     final first = await nextWorker();
