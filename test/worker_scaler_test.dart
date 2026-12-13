@@ -223,6 +223,7 @@ MemFree:        16000000 kB
           ],
         );
     expect(decide(4 * gb), (delta: 0, retireParked: false));
+    expect(decide(4 * gb, active: 9), (delta: 0, retireParked: false));
     expect(decide(12 * gb), (delta: -3, retireParked: true));
     expect(decide(12 * gb, active: 11), (delta: 0, retireParked: true));
   });

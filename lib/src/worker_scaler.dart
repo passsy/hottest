@@ -152,7 +152,9 @@ class AdaptiveWorkerScaler {
     // 3. Scale-up: add workers only after warmup, when CPU headroom exists,
     // claimable work and remaining wall time warrant it, and RAM allows any
     // new spawns.
-    if (elapsedMs < warmupMs || activeWorkers >= maxWorkers) {
+    if (elapsedMs < warmupMs ||
+        activeWorkers >= maxWorkers ||
+        recent.any((sample) => sample.workers.length < liveWorkerCount)) {
       return _hold;
     }
     if (claimableWork != null && claimableWork <= 0) {

@@ -100,15 +100,17 @@ class ResourceMonitor {
     required this.clock,
     required this.liveWorkers,
     this.interval = const Duration(milliseconds: 250),
-    int? processors,
+    num? processors,
   }) : cpuCapacity = processors?.toDouble() ?? availableCpuCapacity(),
-       _systemCpu = _SystemCpuSampler(processors: processors ?? availableProcessors());
+       _systemCpu = _SystemCpuSampler(processors: processors?.ceil() ?? availableProcessors());
 
   final Stopwatch clock;
   final Iterable<({int workerId, int pid})> Function() liveWorkers;
   final Duration interval;
   final double cpuCapacity;
   final _SystemCpuSampler _systemCpu;
+
+  double? clampSystemCpu(double? cores) => cores?.clamp(0.0, cpuCapacity);
 
   final List<ResourceSample> samples = [];
   final Map<int, ({int tMs, int cpuTimeMs})> _prev = {};
@@ -184,7 +186,7 @@ class ResourceMonitor {
     // Preserve raw system CPU without per-sample max against worker ps deltas
     // (Linux `ps time` has 1-second resolution and oscillates per 500ms sample;
     // AdaptiveWorkerScaler compares window averages instead).
-    final systemCpu = rawSystemCpu?.clamp(0.0, cpuCapacity);
+    final systemCpu = clampSystemCpu(rawSystemCpu);
     samples.add(
       ResourceSample(
         tMs: tMs,

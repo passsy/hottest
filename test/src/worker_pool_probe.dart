@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/run/worker_pool.dart';
@@ -10,7 +11,7 @@ import 'package:test/test.dart';
 
 void main() {
   test('worker pool lifecycle', () async {
-    final files = [for (var index = 0; index < 6; index++) 'test/pool/file_${index}_test.dart'];
+    final files = [for (var index = 0; index < 7; index++) 'test/pool/file_${index}_test.dart'];
     for (final (index, file) in files.indexed) {
       (File(file)..createSync(recursive: true)).writeAsStringSync('''
 import 'dart:io';
@@ -36,9 +37,30 @@ Future<void> main() async {
     }
     final sdk = Sdk.dart(dartSdkOfHottest());
     final options = Options.parse(['--workers=1']);
+    await writeEntry(files, sdk: sdk);
+    final wrapper = File('build/hottest/probe.dart')
+      ..writeAsStringSync('''
+import 'dart:io';
+import 'entry.dart' as entry;
+
+Future<void> main() async {
+  if (File('block_start').existsSync()) {
+    File('pending').createSync();
+    while (File('block_start').existsSync() && !File('finish').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    exit(3);
+  }
+  await entry.main();
+}
+''');
     final dill = File('build/hottest/pool.dill');
-    final compiled = await compileTestFiles(sdk, dill, options, files);
-    await compiled.compiler.quit();
+    final compiler = await FrontendServer.start(sdk, dill, options);
+    try {
+      await compiler.compile(wrapper);
+    } finally {
+      await compiler.quit();
+    }
     final decisions = StreamController<ScaleDecision>.broadcast(sync: true);
     final pool = WorkerPool(
       sdk,
@@ -84,12 +106,21 @@ Future<void> main() async {
 
     final first = await nextWorker();
     expect(first.pid, original.pid);
+    File('block_start').createSync();
+    decisions.add((delta: 1, retireParked: false));
+    await waitUntil(File('pending').existsSync);
+    decisions.add((delta: -1, retireParked: true));
+    File('release_${first.index}').createSync();
+    final survivor = await nextWorker();
+    expect(survivor.pid, first.pid);
+    File('block_start').deleteSync();
+    await waitUntil(() => pool.liveSlots == 1);
     decisions.add((delta: 1, retireParked: false));
     final second = await nextWorker();
     expect(second.pid, isNot(first.pid));
     decisions.add((delta: -1, retireParked: false));
-    File('release_${first.index}').createSync();
-    await waitUntil(() => pool.timeline.isNotEmpty);
+    File('release_${survivor.index}').createSync();
+    await waitUntil(() => pool.timeline.length == 2);
     File('release_${second.index}').createSync();
     expect((await nextWorker()).pid, second.pid);
     decisions.add((delta: 1, retireParked: false));
@@ -97,13 +128,14 @@ Future<void> main() async {
     expect(resumed.pid, first.pid);
     decisions.add((delta: -1, retireParked: true));
     File('release_${resumed.index}').createSync();
-    await waitUntil(() => pool.liveWorkerPids.length == 1);
+    await waitUntil(() => pool.liveSlots == 1);
     expect(pool.liveWorkerPids.single.pid, second.pid);
     decisions.add((delta: 1, retireParked: false));
     await nextWorker();
-    expect(pool.liveWorkerPids.map((entry) => entry.workerId), unorderedEquals([1, 2]));
+    expect(pool.liveWorkerPids.map((entry) => entry.workerId), unorderedEquals([2, 3]));
     File('finish').createSync();
     final completed = await results;
+    expect(decisions.hasListener, isFalse);
     expect(completed, hasLength(files.length));
     expect(completed.values.every((result) => result.passed), isTrue);
     expect(pool.workersUsed, 2);

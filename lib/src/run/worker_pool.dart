@@ -78,6 +78,8 @@ class WorkerPool {
 
   int get workersUsed => _peakWorkers;
   int _peakWorkers = 0;
+  WorkerConcurrency? _runningConcurrency;
+  int get liveSlots => _runningConcurrency?.live ?? 0;
 
   /// The tests of the program, in declaration order.
   List<Declaration> declarations = const [];
@@ -379,6 +381,8 @@ class WorkerPool {
     // never boots workers it has no tests for.
     // Counted when they start, so ramping up never passes the slots.
     final concurrency = WorkerConcurrency(scheduler, live: _workers.length);
+    _runningConcurrency = concurrency;
+    final readySlots = <int>{};
 
     void rampUp() {
       if (concurrency.live >= scheduler.workers || scheduler.isDrained) {
@@ -487,9 +491,13 @@ class WorkerPool {
             return;
           }
         }
+        readySlots.add(slot);
         var rampUps = 2;
         while (!scheduler.isDrained) {
-          if (concurrency.tryPark(slot)) {
+          if (concurrency.active > scheduler.workers &&
+              readySlots.any((other) => other != slot && _workers[other].isReady && !_workers[other].hasExited) &&
+              concurrency.tryPark(slot)) {
+            readySlots.remove(slot);
             final parkedWorker = _workers[slot];
             if (parkedWorker.hasExited) {
               await _salvageCoverage(parkedWorker);
@@ -505,6 +513,7 @@ class WorkerPool {
             progress.stopped(parkedWorker.id);
             while (!scheduler.isDrained) {
               if (concurrency.tryResume(slot)) {
+                readySlots.add(slot);
                 break;
               }
               if (concurrency.retireParked && !keepsWorkers) {
@@ -650,6 +659,7 @@ class WorkerPool {
                 final replacement = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
                 await replacement.ready;
                 enginesOnSlot[slot] = 0;
+                continue;
               }
             }
           }
@@ -668,6 +678,7 @@ class WorkerPool {
           }
         }
       } finally {
+        readySlots.remove(slot);
         concurrency.finished(slot);
       }
     };
@@ -714,8 +725,12 @@ class WorkerPool {
       for (var i = 0; i < drives.length; i++) {
         await drives[i];
       }
+      if (!scheduler.isDrained) {
+        throw StateError('All workers stopped with tests still queued.');
+      }
     } finally {
       _peakWorkers = concurrency.peakLive;
+      _runningConcurrency = null;
       await scaling?.cancel();
       scheduler.notifyChanged();
     }

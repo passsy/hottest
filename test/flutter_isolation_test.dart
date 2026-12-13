@@ -3,6 +3,7 @@
 @Tags(['flutter'])
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -26,6 +27,47 @@ void main() {
       // In setUpAll, it runs after the last test of the group.
       addTearDown(fixture.dispose);
       _writeTests(fixture);
+    });
+
+    test('engine recycling starts exactly one replacement per retired worker', () async {
+      const file = 'test/recycle_test.dart';
+      const count = 202;
+      fixture
+        ..write(file, '''
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  for (var index = 0; index < $count; index++) {
+    test('engine \$index', () {});
+  }
+}
+''')
+        ..write(
+          'build/hottest/timings.json',
+          jsonEncode({
+            'version': 1,
+            'files': {file: List.filled(count, 3000)},
+          }),
+        );
+      final run = await Process.run(
+        Platform.resolvedExecutable,
+        [
+          '--packages=${File('.dart_tool/package_config.json').absolute.path}',
+          fixture.hottest,
+          '--workers=1',
+          '--isolation=test',
+          '--isolate-fonts',
+          file,
+        ],
+        workingDirectory: fixture.root,
+        environment: {...fixture.environment, 'HOTTEST_RESOURCES': fixture.root},
+      );
+      expect(run.exitCode, 0, reason: '${run.stdout}\n${run.stderr}');
+      final report = jsonDecode(File('${fixture.root}/resources.json').readAsStringSync()) as Map;
+      expect(report['tests'], hasLength(count));
+      final workers = (report['tests'] as List).cast<Map>().map((entry) => entry['worker'] as int).toSet();
+      expect(workers.length, greaterThan(1));
+      expect(workers, orderedEquals(List.generate(workers.length, (index) => index)));
     });
 
     /// Per-file isolation, the default, and `--isolation=test`.

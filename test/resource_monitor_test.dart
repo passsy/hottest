@@ -7,6 +7,13 @@ import 'package:hottest/src/windows_resources.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('system CPU samples retain fractional quota limits', () {
+    final monitor = ResourceMonitor(clock: Stopwatch(), liveWorkers: () => const [], processors: 2.5);
+    expect(monitor.clampSystemCpu(3), 2.5);
+    expect(monitor.clampSystemCpu(2.25), 2.25);
+    expect(monitor.clampSystemCpu(null), isNull);
+  });
+
   test('parsePsTimeMs handles MM:SS.cc, HH:MM:SS, and D-HH:MM:SS formats', () {
     expect(parsePsTimeMs('0:00.01'), 10);
     expect(parsePsTimeMs('1:23.45'), 83450);
