@@ -5,12 +5,9 @@ import 'package:hottest/src/windows_resources.dart';
 
 /// The processors this process may use: [Platform.numberOfProcessors]
 /// counts those of the machine, also in a container that may use fewer.
-int availableProcessors() {
-  if (!Platform.isLinux) {
-    return Platform.numberOfProcessors;
-  }
-  return linuxCpuLimits.processors;
-}
+int availableProcessors() => Platform.isLinux ? linuxCpuLimits.processors : Platform.numberOfProcessors;
+
+double availableCpuCapacity() => Platform.isLinux ? linuxCpuLimits.capacity : Platform.numberOfProcessors.toDouble();
 
 /// Use the same affinity and quota snapshot for worker sizing and sampling.
 final linuxCpuLimits = resolveLinuxCpuLimits(
@@ -59,7 +56,7 @@ String? parseCgroupV2Path(String? procSelfCgroup) {
 
 /// Prefer the outermost equally tight quota so the sampled usage includes
 /// siblings competing for the same CPU budget.
-({int processors, Set<int>? allowed, String? quotaDir}) resolveLinuxCpuLimits({
+({int processors, double capacity, Set<int>? allowed, String? quotaDir}) resolveLinuxCpuLimits({
   required int online,
   required String? status,
   required String? procSelfCgroup,
@@ -84,7 +81,7 @@ String? parseCgroupV2Path(String? procSelfCgroup) {
       quotaDir = dir;
     }
   }
-  return (processors: max(1, limit.ceil()), allowed: allowed, quotaDir: quotaDir);
+  return (processors: max(1, limit.ceil()), capacity: limit, allowed: allowed, quotaDir: quotaDir);
 }
 
 double? _quota(String? raw) {

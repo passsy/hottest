@@ -35,10 +35,10 @@ class AdaptiveWorkerScaler {
     this.cooldownMs = 4000,
     this.windowMs = 2500,
     this.minRemainingWallMs = 6000,
-  }) : maxWorkers = max(baseWorkers, min(baseWorkers * 3, processors * 2)),
+  }) : maxWorkers = max(baseWorkers, min(baseWorkers * 3, processors.ceil() * 2)),
        maxStep = max(2, (baseWorkers + 1) ~/ 2);
 
-  final int processors;
+  final double processors;
   final int baseWorkers;
   final int? totalMemoryBytes;
   final bool isFlutter;
@@ -105,31 +105,7 @@ class AdaptiveWorkerScaler {
     if (_lastDecisionMs != null && elapsedMs - _lastDecisionMs! < cooldownMs) {
       return _hold;
     }
-    final latestT = samples.last.tMs;
-    final cutoff = latestT - windowMs;
-    final recent = [
-      for (final sample in samples)
-        if (sample.tMs >= cutoff && sample.workers.isNotEmpty) sample,
-    ];
-    // Need at least 2 samples in the window with all active workers reporting.
-    if (recent.length < 2) {
-      return _hold;
-    }
-    final minLive = recent.map((s) => s.workers.length).reduce(min);
-    if (minLive < activeWorkers) {
-      return _hold;
-    }
-
-    final avgWorkerCpu = recent.fold<double>(0, (sum, s) => sum + s.cpuCores) / recent.length;
-    final systemSamples = [
-      for (final s in recent)
-        if (s.systemCpuCores != null) s.systemCpuCores!,
-    ];
-    final avgSystemCpu = systemSamples.isEmpty
-        ? null
-        : systemSamples.fold<double>(0, (sum, c) => sum + c) / systemSamples.length;
-    final effectiveCpu = avgSystemCpu == null ? avgWorkerCpu : max(avgWorkerCpu, avgSystemCpu);
-    final latestRss = recent.last.rssBytes;
+    final latestRss = samples.last.rssBytes;
 
     // 1. RAM pressure: first retire any already-parked workers to free memory
     // without cutting active concurrency; if still over budget, scale down
@@ -148,6 +124,21 @@ class AdaptiveWorkerScaler {
         return (delta: -remove, retireParked: true);
       }
     }
+
+    final cutoff = samples.last.tMs - windowMs;
+    final recent = samples.where((sample) => sample.tMs >= cutoff).toList();
+    if (recent.length < 2 || recent.any((sample) => sample.workers.length < activeWorkers)) {
+      return _hold;
+    }
+    final avgWorkerCpu = recent.fold<double>(0, (sum, s) => sum + s.cpuCores) / recent.length;
+    final systemSamples = [
+      for (final s in recent)
+        if (s.systemCpuCores != null) s.systemCpuCores!,
+    ];
+    final avgSystemCpu = systemSamples.isEmpty
+        ? null
+        : systemSamples.fold<double>(0, (sum, c) => sum + c) / systemSamples.length;
+    final effectiveCpu = avgSystemCpu == null ? avgWorkerCpu : max(avgWorkerCpu, avgSystemCpu);
 
     // 2. CPU saturation scale-down: step back down toward baseWorkers when
     // total CPU reaches the saturation threshold, soft-parking warm workers.

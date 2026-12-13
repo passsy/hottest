@@ -182,6 +182,68 @@ MemFree:        16000000 kB
     );
   });
 
+  test('fractional quotas round up worker sizing but not the CPU saturation threshold', () {
+    final limits = resolveLinuxCpuLimits(
+      online: 16,
+      status: null,
+      procSelfCgroup: null,
+      readCpuMax: (_) => '250000 100000',
+    );
+    expect(limits.processors, 3);
+    expect(limits.capacity, 2.5);
+    final scaler = AdaptiveWorkerScaler(
+      processors: limits.capacity,
+      baseWorkers: 2,
+      totalMemoryBytes: null,
+      isFlutter: false,
+    );
+    expect(scaler.maxWorkers, 6);
+    final decision = scaler.decide(
+      elapsedMs: 6000,
+      activeWorkers: 6,
+      liveWorkerCount: 6,
+      remainingWorkMs: 90000,
+      samples: [
+        for (final time in [5500, 6000]) _sample(tMs: time, cpuCores: 2.5, rssBytes: 0, workerCount: 6),
+      ],
+    );
+    expect(decision, (delta: -2, retireParked: false));
+  });
+
+  test('incomplete samples block growth but not retirement under RAM pressure', () {
+    ScaleDecision decide(int rss, {int active = 12}) =>
+        AdaptiveWorkerScaler(processors: 16, baseWorkers: 9, totalMemoryBytes: 16 * gb, isFlutter: true).decide(
+          elapsedMs: 6000,
+          activeWorkers: active,
+          liveWorkerCount: 12,
+          remainingWorkMs: 120000,
+          samples: [
+            _sample(tMs: 5500, cpuCores: 1, rssBytes: rss, workerCount: 12),
+            _sample(tMs: 6000, cpuCores: 1, rssBytes: rss, workerCount: 10),
+          ],
+        );
+    expect(decide(4 * gb), (delta: 0, retireParked: false));
+    expect(decide(12 * gb), (delta: -3, retireParked: true));
+    expect(decide(12 * gb, active: 11), (delta: 0, retireParked: true));
+  });
+
+  test('growth during initial ramp-up never lowers the concurrency target', () {
+    final scheduler = FileScheduler(
+      {
+        'file': [0],
+      },
+      expectedMs: (_) => null,
+      workers: 14,
+    );
+    final pool = WorkerConcurrency(scheduler, live: 3);
+    expect(pool.apply((delta: 7, retireParked: false)), 7);
+    expect(scheduler.workers, 14);
+    while (pool.live < 14) {
+      pool.started();
+    }
+    expect(pool.tryPark(0), isFalse);
+  });
+
   test('parks between files and reuses warm slots as CPU demand changes', () {
     final scheduler = FileScheduler(
       {
@@ -402,6 +464,29 @@ MemFree:        16000000 kB
       scaler.decide(elapsedMs: 7000, activeWorkers: 13, liveWorkerCount: 13, remainingWorkMs: 40000, samples: samples),
       (delta: 0, retireParked: false),
     );
+  });
+
+  test('Flutter recycling uses live workers for both RAM and remaining work after retirement', () {
+    final scheduler = FileScheduler(
+      {
+        'first': [0],
+        'second': [1],
+      },
+      expectedMs: (_) => 5000,
+      workers: 4,
+    );
+    final pool = WorkerConcurrency(scheduler, live: 4);
+    bool recycle(int engines) => pool.shouldRecycleFlutterWorker(engines: engines, totalMemoryBytes: 8 * gb);
+    expect(recycle(100), isTrue);
+    pool
+      ..finished(2)
+      ..finished(3);
+    expect(pool.peakLive, 4);
+    expect(pool.live, 2);
+    expect(recycle(100), isFalse);
+    scheduler.next(0);
+    expect(scheduler.remainingMs, 5000);
+    expect(recycle(200), isTrue);
   });
 
   test('flutterEnginesBeforeRecycle scales with available RAM and worker count', () {

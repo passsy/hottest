@@ -163,8 +163,7 @@ class Worker {
   final WorkerId id;
   final Process _process;
 
-  /// OS process ID of this worker.
-  int get pid => _vmPid ?? _process.pid;
+  int? get samplingPid => hasExited ? null : _vmPid ?? (Platform.isWindows ? null : _process.pid);
   int? _vmPid;
   final bool _hasCustomProfilePeriod;
   final _ready = Completer<Declared>();

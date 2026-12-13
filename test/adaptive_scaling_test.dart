@@ -23,6 +23,16 @@ void main() {
       addTearDown(fixture.dispose);
     });
 
+    test('samples only ready Windows VMs and counts peak workers across park, resume, retire and regrow', () async {
+      final result = await Process.run(
+        Platform.resolvedExecutable,
+        ['--packages=.dart_tool/package_config.json', File('test/src/worker_pool_probe.dart').absolute.path],
+        workingDirectory: fixture.root,
+        environment: fixture.environment,
+      );
+      expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+    });
+
     test('samples the busy Dart VM rather than its Windows launcher', () async {
       fixture.write('test/busy_test.dart', '''
 import 'package:test/test.dart';

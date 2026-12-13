@@ -30,7 +30,7 @@ import 'package:vm_service/vm_service.dart' as vm;
 /// in a fresh engine or isolate of its own in the worker, see `_isolation`
 /// in worker.dart, so files with different test bindings share workers.
 class WorkerPool {
-  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles, {this.timelineClock})
+  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles, {this.timelineClock, this.scaleDecisions})
     : allFiles = [...testFiles];
 
   /// Every test file of the program, relative to the project, in the order the
@@ -38,6 +38,7 @@ class WorkerPool {
   final List<String> allFiles;
 
   final Stopwatch? timelineClock;
+  final Stream<ScaleDecision>? scaleDecisions;
 
   /// Execution spans of tests run in this pool when a [timelineClock] was
   /// provided (for `HOTTEST_RESOURCES` / `HOTTEST_PROFILE`).
@@ -46,7 +47,7 @@ class WorkerPool {
   /// Live worker process IDs, for periodic CPU and RAM sampling.
   Iterable<({int workerId, int pid})> get liveWorkerPids => [
     for (final worker in _allWorkers)
-      if (!worker.hasExited) (workerId: worker.id.value, pid: worker.pid),
+      if (worker.samplingPid case final processId?) (workerId: worker.id.value, pid: processId),
   ];
 
   /// The files each worker declared when it started, by its slot. A worker
@@ -75,9 +76,8 @@ class WorkerPool {
   /// counts as a failed test.
   final Map<String, String> undeclarable = {};
 
-  /// The workers that ran tests at the same time, fewer than [slots] when
-  /// the ramp up was faster than the suite.
-  int get workersUsed => min(slots, _workers.length);
+  int get workersUsed => _peakWorkers;
+  int _peakWorkers = 0;
 
   /// The tests of the program, in declaration order.
   List<Declaration> declarations = const [];
@@ -378,14 +378,12 @@ class WorkerPool {
     // the workers grow 1, 3, 7, 15 while tests are left, and a small suite
     // never boots workers it has no tests for.
     // Counted when they start, so ramping up never passes the slots.
-    var spawned = _workers.length;
-    final concurrency = WorkerConcurrency(scheduler, live: spawned);
+    final concurrency = WorkerConcurrency(scheduler, live: _workers.length);
 
     void rampUp() {
-      if (spawned >= slots || scheduler.isDrained) {
+      if (concurrency.live >= scheduler.workers || scheduler.isDrained) {
         return;
       }
-      spawned++;
       concurrency.started();
       drives.add(
         _spawn().then((worker) {
@@ -647,8 +645,7 @@ class WorkerPool {
             // per spawned engine, only freed when the worker process exits).
             if (_sdk.isFlutter && isolation == Isolation.test && !scheduler.isDrained) {
               final count = enginesOnSlot[slot] = (enginesOnSlot[slot] ?? 0) + batch.length;
-              final limit = flutterEnginesBeforeRecycle(totalMemoryBytes: totalMemoryBytes, workers: max(1, spawned));
-              if (count >= limit && scheduler.remainingMs ~/ max(1, spawned) >= 2000) {
+              if (concurrency.shouldRecycleFlutterWorker(engines: count, totalMemoryBytes: totalMemoryBytes)) {
                 await _retire(worker);
                 final replacement = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
                 await replacement.ready;
@@ -679,47 +676,47 @@ class WorkerPool {
     // Known times tell how many workers the tests keep busy, those start
     // right away instead of one test at a time.
     final busy = min(slots, scheduler.remainingMs ~/ 1500);
-    while (spawned < busy) {
+    while (concurrency.live < busy && !scheduler.isDrained) {
       rampUp();
     }
-    Timer? scalerTimer;
-    var drivesFinished = false;
-    if (_options.autoScaleWorkers && resourceMonitor != null) {
+    var decisions = scaleDecisions;
+    if (decisions == null && _options.autoScaleWorkers && resourceMonitor != null) {
       final scaler = AdaptiveWorkerScaler(
-        processors: availableProcessors(),
+        processors: resourceMonitor.cpuCapacity,
         baseWorkers: slots,
         totalMemoryBytes: availableMemoryBytes(),
         isFlutter: _sdk.isFlutter,
       );
       final runClock = Stopwatch()..start();
-      scalerTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (drivesFinished || scheduler.isDrained) {
-          scalerTimer?.cancel();
-          return;
-        }
-        final decision = scaler.decide(
+      decisions = Stream.periodic(
+        const Duration(seconds: 1),
+        (_) => scaler.decide(
           elapsedMs: runClock.elapsedMilliseconds,
           activeWorkers: concurrency.active,
           liveWorkerCount: concurrency.live,
           remainingWorkMs: scheduler.remainingMs,
           claimableWork: scheduler.claimableWork,
           samples: resourceMonitor.samples,
-        );
-        final extra = concurrency.apply(decision);
-        slots = max(slots, spawned + extra);
-        for (var i = 0; i < extra; i++) {
-          rampUp();
-        }
-      });
+        ),
+      );
     }
+    final scaling = decisions?.listen((decision) {
+      if (scheduler.isDrained) {
+        return;
+      }
+      final extra = concurrency.apply(decision);
+      for (var index = 0; index < extra; index++) {
+        rampUp();
+      }
+    });
     try {
       // Ramping up adds drives while they run.
       for (var i = 0; i < drives.length; i++) {
         await drives[i];
       }
     } finally {
-      drivesFinished = true;
-      scalerTimer?.cancel();
+      _peakWorkers = concurrency.peakLive;
+      await scaling?.cancel();
       scheduler.notifyChanged();
     }
     if (_options.watch) {
@@ -1155,16 +1152,21 @@ extension type const PoolId(int value) {}
 /// Tracks active drives, including pending starts. A slot can only park
 /// between batches, after releasing any file it owns.
 class WorkerConcurrency {
-  WorkerConcurrency(this.scheduler, {required this._live});
+  WorkerConcurrency(this.scheduler, {required int live}) : _live = live, _peakLive = live;
 
   final Scheduler scheduler;
   final _parked = <int>{};
   int _live;
+  int _peakLive;
+  int get peakLive => _peakLive;
   int get live => _live;
   int get active => live - _parked.length;
   bool retireParked = false;
 
-  void started() => _live++;
+  void started() {
+    _live++;
+    _peakLive = max(_peakLive, live);
+  }
 
   void finished(int slot) {
     scheduler.tryReleaseSlot(slot);
@@ -1184,13 +1186,20 @@ class WorkerConcurrency {
 
   bool tryResume(int slot) => active < scheduler.workers && _parked.remove(slot);
 
+  bool shouldRecycleFlutterWorker({required int engines, required int? totalMemoryBytes}) =>
+      live > 0 &&
+      engines >= flutterEnginesBeforeRecycle(totalMemoryBytes: totalMemoryBytes, workers: live) &&
+      scheduler.remainingMs ~/ live >= 2000;
+
   /// Returns how many new processes are needed after reusing parked slots.
   int apply(ScaleDecision decision) {
     if (decision.delta == 0 && !decision.retireParked) {
       return 0;
     }
     retireParked = decision.retireParked;
-    if (decision.delta != 0) {
+    if (decision.delta > 0) {
+      scheduler.workers = max(scheduler.workers, active + decision.delta);
+    } else if (decision.delta < 0) {
       scheduler.workers = active + decision.delta;
     }
     scheduler.notifyChanged();
