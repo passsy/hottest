@@ -291,6 +291,18 @@ class WorkerPool {
       return first != null && _history.failedAt(file, index - first);
     }
 
+    // Snapshot slot IDs before recycling can replace a worker. Each drive
+    // captures its pick synchronously, before yielding to another drive.
+    Map<String, Object>? pick;
+    final clock = _options.timelinePath == null ? null : timelineClock;
+    void recordPick(PickReason reason, Set<int> others) {
+      pick = {
+        'atMs': clock!.elapsedMicroseconds / 1000,
+        'reason': reason.name,
+        'sharedWith': [for (final slot in others) _workers[slot].id.value],
+      };
+    }
+
     final Scheduler scheduler;
     if (isolation == Isolation.test) {
       final byFile = <String, List<int>>{};
@@ -332,6 +344,7 @@ class WorkerPool {
       scheduler = TestScheduler(
         {for (final file in files) file: byFile[file]!},
         expectedMs: expectedMs,
+        onPick: clock == null ? null : recordPick,
         workers: slots,
         declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
         priority: failedFiles,
@@ -366,6 +379,7 @@ class WorkerPool {
       scheduler = FileScheduler(
         {for (final file in files) file: byFile[file]!},
         expectedMs: expectedMs,
+        onPick: clock == null ? null : recordPick,
         workers: slots,
         declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
       );
@@ -551,6 +565,7 @@ class WorkerPool {
             continue;
           }
           var worker = _workers[slot];
+          final decision = pick;
           final batchFile = splitTestName(names[batch.first]).$1;
           final fontsStale =
               _options.isolateFonts &&
@@ -582,7 +597,7 @@ class WorkerPool {
             final index = batch[i];
             final (file, name) = splitTestName(names[index]);
             progress.started(worker.id, file, name);
-            final spanStartMs = timelineClock?.elapsedMilliseconds;
+            final spanStartUs = timelineClock?.elapsedMicroseconds;
             final roundTrip = Stopwatch()..start();
             TestResult onHung(Duration limit) {
               hung = true;
@@ -591,7 +606,7 @@ class WorkerPool {
 
             final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index));
             final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
-            final spanEndMs = timelineClock?.elapsedMilliseconds;
+            final spanEndUs = timelineClock?.elapsedMicroseconds;
             if (result.notRun) {
               // The tearDownAll of the file before crashed the worker, see
               // tearDownCrashes. This test and the rest of the batch run in
@@ -611,14 +626,28 @@ class WorkerPool {
                 break;
               }
             }
-            if (spanStartMs != null && spanEndMs != null) {
+            if (spanStartUs != null && spanEndUs != null) {
+              Map<String, Object>? schedule;
+              if (decision != null) {
+                final estimate = expectedMs(index);
+                schedule = {
+                  ...decision,
+                  'isolation': isolation.name,
+                  if (seed != null) 'seed': seed,
+                  if (failedLast(index)) 'failedLast': true,
+                  if (estimate != null) 'estimateMs': estimate,
+                  'position': i + 1,
+                  'batchSize': batch.length,
+                };
+              }
               timeline.add(
                 TestTimelineEntry(
                   name: names[index],
                   file: file,
                   worker: worker.id.value,
-                  startMs: spanStartMs,
-                  endMs: spanEndMs,
+                  schedule: schedule,
+                  startMs: spanStartUs / 1000,
+                  endMs: spanEndUs / 1000,
                   ms: result.ms,
                   cpuMs: result.cpuMs,
                   outcome: result.outcome.name,

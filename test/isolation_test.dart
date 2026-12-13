@@ -456,7 +456,11 @@ void main() {
     for (final entry in tests) {
       expect(entry['worker'], 0);
       expect(entry['file'], file);
-      expect(entry['endMs'], greaterThanOrEqualTo(entry['startMs'] as int));
+      final schedule = entry['schedule'] as Map;
+      expect(schedule['isolation'], 'test');
+      expect(schedule['atMs'], lessThanOrEqualTo(entry['startMs'] as num));
+      expect(schedule['sharedWith'], isEmpty);
+      expect(entry['endMs'], greaterThanOrEqualTo(entry['startMs'] as num));
     }
     expect(data['samples'], isNotEmpty);
   });

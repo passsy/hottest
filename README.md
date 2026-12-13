@@ -239,9 +239,24 @@ Standard flags match `flutter test` and `dart test`: `--total-shards`, `--shard-
 
 ## Worker timeline
 
-Run `hottest --timeline` and open `build/hottest/timeline.html` in a browser. The report works offline. Each row shows one worker, with test spans colored by file. Hover for timings, drag to zoom, or search for a test or file. The CPU and memory charts show totals across workers on the same time axis, sampled every 250 ms. Very short runs may finish between samples.
+Run `hottest --timeline` and open `build/hottest/timeline.html` in a browser.
+The report works offline.
+Each row shows one worker, with test spans colored by file.
+Drag across the timeline to zoom or use the + and − buttons.
+Search by test name or file and hover over a span or table row to see its result, timing, and why the scheduler picked it.
 
-Spans show the initial run, before diagnostic retries. Gaps mean no test was recorded, not necessarily that the worker was idle. `--watch --timeline` replaces the report after each run. Use `--timeline-path=reports/tests.html` to choose another output file.
+Under `--isolation=test`, a diamond marks when a worker takes queued work from a file another worker already owns.
+Select **Steals only** to see those decisions, including the pick time and the other workers sharing that file.
+Tests sent together in a batch share a pick time.
+
+The result belongs to the displayed execution.
+Separate diagnostic reruns are omitted.
+Gaps mean no test was recorded, even if the worker was busy.
+CPU and memory charts show totals across workers sampled every 250 ms.
+Very short runs may finish between samples.
+
+`--watch --timeline` replaces the report after each run.
+Use `--timeline-path=reports/tests.html` to choose another output file.
 
 ## On CI, with a cache
 

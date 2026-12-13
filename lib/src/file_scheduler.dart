@@ -17,6 +17,7 @@ class FileScheduler implements Scheduler {
     Map<String, List<int>> testsByFile, {
     required this._expectedMs,
     this.workers = 1,
+    this.onPick,
     Map<int, Set<String>> declared = const {},
   }) : _declared = {...declared},
        _files = {
@@ -34,6 +35,7 @@ class FileScheduler implements Scheduler {
     }
   }
 
+  final OnPick? onPick;
   final Map<String, _FileTests> _files;
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
@@ -116,6 +118,7 @@ class FileScheduler implements Scheduler {
   int? next(int slot) {
     final owned = _owned[slot];
     if (owned != null && _files[owned]!.remaining.isNotEmpty) {
+      onPick?.call(PickReason.continued, const {});
       return _take(owned, _files[owned]!.remaining.removeAt(0), firstOfFile: false);
     }
     if (_unclaimed.isEmpty) {
@@ -124,6 +127,7 @@ class FileScheduler implements Scheduler {
     final declared = _declared[slot] ?? const {};
     final ownAt = _unclaimed.indexWhere(declared.contains);
     final file = _unclaimed.removeAt(max(0, ownAt));
+    onPick?.call(ownAt >= 0 ? PickReason.declared : PickReason.queued, const {});
     _owned[slot] = file;
     return _take(file, _files[file]!.remaining.removeAt(0), firstOfFile: true);
   }

@@ -62,6 +62,7 @@ class TestScheduler implements Scheduler {
     required this._expectedMs,
     this.workers = 1,
     Map<int, Set<String>> declared = const {},
+    this.onPick,
     Set<String> priority = const {},
   }) : _declared = {...declared},
        _priority = {...priority},
@@ -81,6 +82,7 @@ class TestScheduler implements Scheduler {
   /// already-claimed file while unclaimed files remain.
   static const _minHelperShareMs = 1000;
 
+  final OnPick? onPick;
   final Map<String, _FileQueue> _files;
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
@@ -140,6 +142,7 @@ class TestScheduler implements Scheduler {
     final owned = _owned[slot];
     if (owned != null) {
       if (_files[owned]!.remaining.isNotEmpty) {
+        onPick?.call(PickReason.continued, const {});
         return _take(owned, _files[owned]!.remaining.removeAt(0));
       }
       _release(slot);
@@ -159,7 +162,7 @@ class TestScheduler implements Scheduler {
           final file = _unclaimed.removeAt(priorityAt);
           _priority.remove(file);
           _files[file]!.claimed = true;
-          _assign(slot, file);
+          _assign(slot, file, PickReason.priority);
           return _take(file, _files[file]!.remaining.removeAt(0));
         }
         _priority.clear();
@@ -168,14 +171,14 @@ class TestScheduler implements Scheduler {
       // still exceeds an even share across workers.
       final behind = _fileNeedingHelp(slot, evenShareMs: remainingMs ~/ max(1, workers));
       if (behind != null) {
-        _assign(slot, behind);
+        _assign(slot, behind, PickReason.balance);
         return _take(behind, _files[behind]!.remaining.removeAt(0));
       }
       final ownAt = _unclaimed.indexWhere((file) => declared.contains(file) && _files[file]!.remaining.isNotEmpty);
       if (ownAt >= 0) {
         final file = _unclaimed.removeAt(ownAt);
         _files[file]!.claimed = true;
-        _assign(slot, file);
+        _assign(slot, file, PickReason.declared);
         return _take(file, _files[file]!.remaining.removeAt(0));
       }
       while (_unclaimed.isNotEmpty) {
@@ -184,7 +187,7 @@ class TestScheduler implements Scheduler {
           continue;
         }
         _files[file]!.claimed = true;
-        _assign(slot, file);
+        _assign(slot, file, PickReason.queued);
         return _take(file, _files[file]!.remaining.removeAt(0));
       }
     }
@@ -192,7 +195,7 @@ class TestScheduler implements Scheduler {
     if (file == null) {
       return null;
     }
-    _assign(slot, file);
+    _assign(slot, file, _visited[slot]?.contains(file) == true ? PickReason.warmTail : PickReason.tail);
     return _take(file, _files[file]!.remaining.removeAt(0));
   }
 
@@ -255,7 +258,8 @@ class TestScheduler implements Scheduler {
     _notify();
   }
 
-  void _assign(int slot, String file) {
+  void _assign(int slot, String file, PickReason reason) {
+    onPick?.call(reason, _files[file]!.activeSlots);
     _release(slot);
     _owned[slot] = file;
     _files[file]!.activeSlots.add(slot);
@@ -367,3 +371,9 @@ class _FileQueue {
   final Set<int> activeSlots = {};
   ({int ms, int unknown}) left = (ms: 0, unknown: 0);
 }
+
+/// Called synchronously once per batch, before the new slot joins the file.
+/// The other slots still own the queue, only unassigned work can be stolen.
+typedef OnPick = void Function(PickReason reason, Set<int> otherSlots);
+
+enum PickReason { priority, declared, queued, continued, balance, warmTail, tail }

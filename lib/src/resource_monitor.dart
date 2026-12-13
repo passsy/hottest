@@ -62,6 +62,7 @@ class TestTimelineEntry {
     required this.name,
     required this.file,
     required this.worker,
+    this.schedule,
     required this.startMs,
     required this.endMs,
     required this.ms,
@@ -72,8 +73,9 @@ class TestTimelineEntry {
   final String name;
   final String file;
   final int worker;
-  final int startMs;
-  final int endMs;
+  final Map<String, Object>? schedule;
+  final num startMs;
+  final num endMs;
   final int ms;
   final int? cpuMs;
   final String outcome;
@@ -82,8 +84,8 @@ class TestTimelineEntry {
     'name': name,
     'file': file,
     'worker': worker,
-    'startMs': startMs,
-    'endMs': endMs,
+    'startMs': startMs.toInt(),
+    'endMs': endMs.toInt(),
     'ms': ms,
     if (cpuMs != null) 'cpuMs': cpuMs,
     'outcome': outcome,

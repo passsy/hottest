@@ -2,6 +2,42 @@ import 'package:hottest/src/test_scheduler.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('records the pick once per batch and distinguishes steals from continued work', () {
+    final picks = <(PickReason, List<int>)>[];
+    final scheduler = TestScheduler(
+      {
+        'long': [0, 1, 2, 3],
+        'short': [4, 5],
+      },
+      expectedMs: (i) => i < 4 ? 1000 : 5,
+      workers: 2,
+      priority: {'long'},
+      onPick: (reason, others) => picks.add((reason, others.toList())),
+    );
+    expect(scheduler.nextBatch(0), [0]);
+    expect(scheduler.nextBatch(1), [1]);
+    expect(scheduler.nextBatch(1), [2]);
+    expect(scheduler.nextBatch(0), [3]);
+    expect(scheduler.nextBatch(1, maxCount: 1), [4]);
+    expect(scheduler.nextBatch(0), [5]);
+    expect(picks.map((pick) => pick.$1), [
+      PickReason.priority,
+      PickReason.balance,
+      PickReason.continued,
+      PickReason.continued,
+      PickReason.queued,
+      PickReason.tail,
+    ]);
+    expect(picks.map((pick) => pick.$2), [
+      [],
+      [0],
+      [],
+      [],
+      [],
+      [1],
+    ]);
+  });
+
   test('workers claim files for JIT locality, preferring their declared shard', () {
     final scheduler = TestScheduler(
       {
