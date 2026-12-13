@@ -90,7 +90,7 @@ class TestScheduler implements Scheduler {
 
   var _finished = (ms: 0, count: 0);
   var _changed = Completer<void>();
-  final _drained = Completer<void>();
+  var _drained = Completer<void>();
 
   @override
   bool get isDrained => _left == 0;
@@ -226,6 +226,9 @@ class TestScheduler implements Scheduler {
         tests.claimed = false;
         _unclaimed.insert(0, file);
       }
+    }
+    if (_left > 0 && _drained.isCompleted) {
+      _drained = Completer<void>();
     }
     _notify();
   }

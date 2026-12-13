@@ -69,7 +69,7 @@ class FileScheduler implements Scheduler {
   final Map<int, String> _fileOf = {};
 
   var _changed = Completer<void>();
-  final _drained = Completer<void>();
+  var _drained = Completer<void>();
 
   /// Whether every test was handed out.
   @override
@@ -160,6 +160,9 @@ class FileScheduler implements Scheduler {
       _count(file, index, 1);
       _firsts.remove(index);
       _left++;
+    }
+    if (_left > 0 && _drained.isCompleted) {
+      _drained = Completer<void>();
     }
     _notify();
   }

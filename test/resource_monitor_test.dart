@@ -42,6 +42,52 @@ cpu  1600 100 700 8200 400 0 0 0 0 0
     expect(procStatCpuCoresFromDelta(prev: prev!, now: now!, processors: 8), closeTo(6.4, 1e-6));
   });
 
+  test('parseAllowedCpuIds and parseProcStatCpu filter to affinity-allowed CPUs', () {
+    const status = '''
+Name:	dart
+Cpus_allowed_list:	0-1,3
+''';
+    final allowed = parseAllowedCpuIds(status);
+    expect(allowed, {0, 1, 3});
+
+    // CPU 2 is 100% busy (outside affinity), CPUs 0,1,3 are 50% busy.
+    const prevRaw = '''
+cpu  0 0 0 0 0 0 0 0
+cpu0 100 0 0 100 0 0 0 0
+cpu1 100 0 0 100 0 0 0 0
+cpu2 1000 0 0 0 0 0 0 0
+cpu3 100 0 0 100 0 0 0 0
+''';
+    const nowRaw = '''
+cpu  0 0 0 0 0 0 0 0
+cpu0 150 0 0 150 0 0 0 0
+cpu1 150 0 0 150 0 0 0 0
+cpu2 2000 0 0 0 0 0 0 0
+cpu3 150 0 0 150 0 0 0 0
+''';
+    final prev = parseProcStatCpu(prevRaw, allowedCpus: allowed);
+    final now = parseProcStatCpu(nowRaw, allowedCpus: allowed);
+    expect(procStatCpuCoresFromDelta(prev: prev!, now: now!, processors: allowed!.length), closeTo(1.5, 1e-6));
+  });
+
+  test('resolveQuotaCgroupDir finds nearest quota-bearing cgroup and ignores affinity-only runs', () {
+    // Affinity-only: cpu.max is "max 100000" everywhere -> returns null (use /proc/stat).
+    expect(
+      resolveQuotaCgroupDir(
+        procSelfCgroup: '0::/user.slice/user-1000.slice/session-1.scope\n',
+        readCpuMax: (_) => 'max 100000\n',
+      ),
+      isNull,
+    );
+
+    // Container with quota on parent slice -> returns that slice directory.
+    final resolved = resolveQuotaCgroupDir(
+      procSelfCgroup: '0::/kubepods/burstable/pod123/container456\n',
+      readCpuMax: (dir) => dir == '/sys/fs/cgroup/kubepods/burstable/pod123' ? '400000 100000\n' : 'max 100000\n',
+    );
+    expect(resolved, '/sys/fs/cgroup/kubepods/burstable/pod123');
+  });
+
   test('parseCgroupCpuUsec parses usage_usec from cgroup v2 cpu.stat', () {
     const stat = '''
 usage_usec 123456789

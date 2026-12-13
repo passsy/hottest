@@ -165,14 +165,30 @@ class AdaptiveWorkerScaler {
       }
     }
 
-    // 2. Post-scale-up marginal-gain check: if a recent scale-up step did not
-    // meaningfully increase worker CPU (and we are still below target CPU), we
-    // hit thermal throttling, external contention, or a shared bottleneck.
-    // Roll back the step and cap further scale-ups at this ceiling.
+    if (inCooldown) {
+      return _hold;
+    }
+
+    // 2. CPU saturation scale-down: handle saturation before evaluating any
+    // pending scale-up probe so temporary external load scales back down
+    // smoothly without permanently lowering _effectiveMaxWorkers.
+    if (activeWorkers > baseWorkers && effectiveCpu >= scaleDownThresholdCpu) {
+      final excess = activeWorkers - baseWorkers;
+      final remove = max(1, min(maxStep, (excess + 1) ~/ 2));
+      _lastDecisionMs = elapsedMs;
+      _pendingProbe = null;
+      return (delta: -remove, retireParked: false);
+    }
+
+    // 3. Post-scale-up marginal-gain check: if a recent scale-up step did not
+    // meaningfully increase worker CPU (and neither saturation nor external
+    // machine load explains it), we hit thermal throttling or a shared
+    // bottleneck. Roll back the step and cap further scale-ups at this ceiling.
     final probe = _pendingProbe;
     if (probe != null && elapsedMs - probe.atMs >= cooldownMs) {
       _pendingProbe = null;
-      if (activeWorkers >= probe.beforeActive + probe.added) {
+      final externalContention = avgSystemCpu != null && avgSystemCpu >= targetCpuCores;
+      if (!externalContention && activeWorkers >= probe.beforeActive + probe.added) {
         final marginalGain = (avgWorkerCpu - probe.beforeWorkerCpu) / probe.added;
         if (marginalGain < minMarginalGainPerWorker && avgWorkerCpu < targetCpuCores * 0.95) {
           final remove = min(probe.added, activeWorkers - baseWorkers);
@@ -183,21 +199,6 @@ class AdaptiveWorkerScaler {
           }
         }
       }
-    }
-
-    if (inCooldown) {
-      return _hold;
-    }
-
-    // 3. CPU saturation scale-down: when extra workers above baseWorkers push
-    // observed CPU into the saturation zone (e.g. suite shifted from wait-bound
-    // to 100% CPU-bound files, or external load arrived), step active workers
-    // back down toward baseWorkers (parking them warm between files).
-    if (activeWorkers > baseWorkers && effectiveCpu >= scaleDownThresholdCpu) {
-      final excess = activeWorkers - baseWorkers;
-      final remove = max(1, min(maxStep, (excess + 1) ~/ 2));
-      _lastDecisionMs = elapsedMs;
-      return (delta: -remove, retireParked: false);
     }
 
     // 4. Scale-up: add workers only after warmup, when CPU headroom exists,

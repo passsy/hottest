@@ -163,7 +163,7 @@ void main() {
     expect(scheduler.isDrained, isTrue);
   });
 
-  test('drained completes when the last test is taken', () async {
+  test('drained completes when the last test is taken and resets after giveBack', () async {
     final scheduler = TestScheduler({
       'a_test.dart': [0],
     }, expectedMs: (_) => 10);
@@ -173,6 +173,16 @@ void main() {
     expect(scheduler.nextBatch(1), [0]);
     await wait;
     expect(done, isTrue);
+
+    scheduler.giveBack([0]);
+    expect(scheduler.isDrained, isFalse);
+    var redrained = false;
+    final waitAgain = scheduler.drained.then((_) => redrained = true);
+    await Future<void>.delayed(Duration.zero);
+    expect(redrained, isFalse);
+    expect(scheduler.nextBatch(1), [0]);
+    await waitAgain;
+    expect(redrained, isTrue);
   });
 
   test('claims priority files before passing declared files and early helpers', () {

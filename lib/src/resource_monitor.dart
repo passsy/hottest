@@ -179,9 +179,10 @@ class ResourceMonitor {
       totalRss += stat.rssBytes;
       perWorker[workerId] = (cpuCores: cpuCores, rssBytes: stat.rssBytes);
     }
-    final systemCpu = rawSystemCpu == null
-        ? null
-        : min(_processors.toDouble(), max(rawSystemCpu, totalCpu + coordinatorCpu));
+    // Preserve raw system CPU without per-sample max against worker ps deltas
+    // (Linux `ps time` has 1-second resolution and oscillates per 500ms sample;
+    // AdaptiveWorkerScaler compares window averages instead).
+    final systemCpu = rawSystemCpu?.clamp(0.0, _processors.toDouble());
     samples.add(
       ResourceSample(
         tMs: tMs,
@@ -236,7 +237,8 @@ class ResourceMonitor {
 }
 
 /// Samples total active CPU cores on macOS (via Mach `host_statistics`) and
-/// Linux (via `/sys/fs/cgroup/cpu.stat` when cgroup-throttled, or `/proc/stat`).
+/// Linux (via the nearest quota-bearing cgroup v2 `cpu.stat`, or `/proc/stat`
+/// filtered to affinity-allowed CPUs).
 class _SystemCpuSampler {
   _SystemCpuSampler({required this.processors});
 
@@ -244,6 +246,28 @@ class _SystemCpuSampler {
   ({int user, int system, int idle, int nice})? _prevMac;
   ({int active, int total})? _prevProc;
   ({int tMs, int usageUsec})? _prevCgroup;
+  bool _linuxConfigChecked = false;
+  Set<int>? _allowedCpus;
+  String? _quotaCgroupStatPath;
+
+  void _initLinuxConfig() {
+    if (_linuxConfigChecked) {
+      return;
+    }
+    _linuxConfigChecked = true;
+    final status = _readFileOrNull('/proc/self/status');
+    final allowed = parseAllowedCpuIds(status);
+    if (allowed != null && allowed.length < Platform.numberOfProcessors) {
+      _allowedCpus = allowed;
+    }
+    final quotaDir = resolveQuotaCgroupDir(
+      procSelfCgroup: _readFileOrNull('/proc/self/cgroup'),
+      readCpuMax: (dir) => _readFileOrNull('$dir/cpu.max'),
+    );
+    if (quotaDir != null) {
+      _quotaCgroupStatPath = '$quotaDir/cpu.stat';
+    }
+  }
 
   double? sample(int tMs) {
     if (Platform.isMacOS) {
@@ -269,8 +293,9 @@ class _SystemCpuSampler {
   }
 
   double? _sampleLinux(int tMs) {
-    if (processors < Platform.numberOfProcessors) {
-      final usageUsec = _readCgroupCpuUsec();
+    _initLinuxConfig();
+    if (_quotaCgroupStatPath case final statPath?) {
+      final usageUsec = _readCgroupCpuUsec(statPath);
       if (usageUsec != null) {
         final prev = _prevCgroup;
         _prevCgroup = (tMs: tMs, usageUsec: usageUsec);
@@ -280,7 +305,7 @@ class _SystemCpuSampler {
         return null;
       }
     }
-    final now = _readProcStatCpu();
+    final now = _readProcStatCpu(allowedCpus: _allowedCpus);
     if (now == null) {
       return null;
     }
@@ -289,19 +314,92 @@ class _SystemCpuSampler {
     if (prev == null) {
       return null;
     }
-    return procStatCpuCoresFromDelta(prev: prev, now: now, processors: processors);
+    return procStatCpuCoresFromDelta(prev: prev, now: now, processors: _allowedCpus?.length ?? processors);
   }
 }
 
-/// Parses the aggregate `cpu` line of Linux `/proc/stat` into `(active, total)`
-/// kernel jiffies.
-({int active, int total})? parseProcStatCpu(String content) {
-  for (final line in content.split('\n')) {
-    if (!line.startsWith('cpu ')) {
-      continue;
+/// Parses `Cpus_allowed_list` from Linux `/proc/self/status` into the set of
+/// allowed logical CPU IDs (e.g. `0-3,6` -> `{0, 1, 2, 3, 6}`).
+Set<int>? parseAllowedCpuIds(String? status) {
+  final raw = RegExp(r'^Cpus_allowed_list:\s*(\S+)', multiLine: true).firstMatch(status ?? '')?.group(1);
+  if (raw == null || raw.isEmpty) {
+    return null;
+  }
+  final ids = <int>{};
+  for (final range in raw.split(',')) {
+    final parts = range.split('-');
+    if (parts.isEmpty || parts.length > 2) {
+      return null;
     }
+    final start = int.tryParse(parts[0]);
+    final end = parts.length == 1 ? start : int.tryParse(parts[1]);
+    if (start == null || end == null || end < start) {
+      return null;
+    }
+    for (var id = start; id <= end; id++) {
+      ids.add(id);
+    }
+  }
+  return ids.isEmpty ? null : ids;
+}
+
+/// Parses the cgroup v2 hierarchy path from Linux `/proc/self/cgroup`
+/// (the `0::<path>` entry), or null if absent.
+String? parseCgroupV2Path(String? procSelfCgroup) {
+  for (final line in (procSelfCgroup ?? '').split('\n')) {
+    if (line.startsWith('0::')) {
+      final path = line.substring(3).trim();
+      return path.isEmpty ? '/' : path;
+    }
+  }
+  return null;
+}
+
+/// Walks from this process's cgroup v2 directory up to [cgroupRoot] and
+/// returns the nearest directory whose `cpu.max` defines a finite numeric
+/// quota, or null if no cgroup CPU quota applies.
+String? resolveQuotaCgroupDir({
+  required String? procSelfCgroup,
+  required String? Function(String dir) readCpuMax,
+  String cgroupRoot = '/sys/fs/cgroup',
+}) {
+  final rel = parseCgroupV2Path(procSelfCgroup);
+  if (rel == null) {
+    return null;
+  }
+  final root = cgroupRoot.endsWith('/') ? cgroupRoot.substring(0, cgroupRoot.length - 1) : cgroupRoot;
+  var current = rel == '/' ? root : '$root$rel';
+  while (true) {
+    final raw = readCpuMax(current);
+    if (raw != null) {
+      final parts = raw.trim().split(RegExp(r'\s+'));
+      final quotaUs = parts.isNotEmpty ? int.tryParse(parts[0]) : null;
+      final periodUs = parts.length > 1 ? int.tryParse(parts[1]) : null;
+      if (quotaUs != null && periodUs != null && quotaUs > 0 && periodUs > 0) {
+        return current;
+      }
+    }
+    if (current == root) {
+      return null;
+    }
+    final slash = current.lastIndexOf('/');
+    if (slash < root.length) {
+      current = root;
+    } else {
+      current = current.substring(0, slash);
+    }
+  }
+}
+
+/// Parses Linux `/proc/stat` into `(active, total)` kernel jiffies.
+///
+/// When [allowedCpus] is provided, sums only the per-CPU lines (`cpu<id>`)
+/// belonging to [allowedCpus], falling back to the aggregate `cpu` line if
+/// per-CPU entries are missing.
+({int active, int total})? parseProcStatCpu(String content, {Set<int>? allowedCpus}) {
+  ({int active, int total})? parseLine(String line) {
     final parts = line.trim().split(RegExp(r'\s+'));
-    // cpu user nice system idle [iowait irq softirq steal ...]
+    // cpu[N] user nice system idle [iowait irq softirq steal ...]
     if (parts.length < 5) {
       return null;
     }
@@ -320,6 +418,40 @@ class _SystemCpuSampler {
     final active = user + nice + system + irq + softirq + steal;
     final total = active + idle + iowait;
     return (active: active, total: total);
+  }
+
+  if (allowedCpus != null && allowedCpus.isNotEmpty) {
+    var active = 0;
+    var total = 0;
+    var matched = 0;
+    for (final line in content.split('\n')) {
+      if (!line.startsWith('cpu') || line.startsWith('cpu ')) {
+        continue;
+      }
+      final space = line.indexOf(' ');
+      if (space <= 3) {
+        continue;
+      }
+      final id = int.tryParse(line.substring(3, space));
+      if (id == null || !allowedCpus.contains(id)) {
+        continue;
+      }
+      final parsed = parseLine(line);
+      if (parsed != null) {
+        active += parsed.active;
+        total += parsed.total;
+        matched++;
+      }
+    }
+    if (matched > 0) {
+      return (active: active, total: total);
+    }
+  }
+
+  for (final line in content.split('\n')) {
+    if (line.startsWith('cpu ')) {
+      return parseLine(line);
+    }
   }
   return null;
 }
@@ -363,20 +495,22 @@ double? macCpuCoresFromTickDelta({
   return (dActive / dTotal).clamp(0.0, 1.0) * processors;
 }
 
-({int active, int total})? _readProcStatCpu() {
+String? _readFileOrNull(String path) {
   try {
-    return parseProcStatCpu(File('/proc/stat').readAsStringSync());
+    return File(path).readAsStringSync();
   } on FileSystemException {
     return null;
   }
 }
 
-int? _readCgroupCpuUsec() {
-  try {
-    return parseCgroupCpuUsec(File('/sys/fs/cgroup/cpu.stat').readAsStringSync());
-  } on FileSystemException {
-    return null;
-  }
+({int active, int total})? _readProcStatCpu({Set<int>? allowedCpus}) {
+  final content = _readFileOrNull('/proc/stat');
+  return content == null ? null : parseProcStatCpu(content, allowedCpus: allowedCpus);
+}
+
+int? _readCgroupCpuUsec(String path) {
+  final content = _readFileOrNull(path);
+  return content == null ? null : parseCgroupCpuUsec(content);
 }
 
 const _macHostCpuLoadInfo = 3; // HOST_CPU_LOAD_INFO
@@ -389,6 +523,9 @@ final _macFree = DynamicLibrary.process().lookupFunction<Void Function(Pointer<V
   'free',
 );
 final _machHostSelf = DynamicLibrary.process().lookupFunction<Uint32 Function(), int Function()>('mach_host_self');
+final _taskSelfTrap = DynamicLibrary.process().lookupFunction<Uint32 Function(), int Function()>('task_self_trap');
+final _machPortDeallocate = DynamicLibrary.process()
+    .lookupFunction<Int32 Function(Uint32, Uint32), int Function(int, int)>('mach_port_deallocate');
 final _hostStatistics = DynamicLibrary.process()
     .lookupFunction<
       Int32 Function(Uint32, Int32, Pointer<Uint32>, Pointer<Uint32>),
@@ -410,9 +547,10 @@ final _hostStatistics = DynamicLibrary.process()
     }
     return null;
   }
+  final host = _machHostSelf();
   try {
     count.value = _macHostCpuLoadInfoCount;
-    final kr = _hostStatistics(_machHostSelf(), _macHostCpuLoadInfo, info, count);
+    final kr = _hostStatistics(host, _macHostCpuLoadInfo, info, count);
     if (kr != 0 || count.value < _macHostCpuLoadInfoCount) {
       return null;
     }
@@ -420,6 +558,9 @@ final _hostStatistics = DynamicLibrary.process()
   } on Object {
     return null;
   } finally {
+    if (host != 0) {
+      _machPortDeallocate(_taskSelfTrap(), host);
+    }
     _macFree(info.cast());
     _macFree(count.cast());
   }

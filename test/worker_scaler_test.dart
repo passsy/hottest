@@ -257,18 +257,52 @@ MemFree:        16000000 kB
     expect(up.delta, 4);
 
     // External build starts while scaled up: workers have 5.5 cores, systemCpu = 9.4 >= 9.0 -> scales down!
+    // Because saturation runs before probe evaluation, effectiveMaxWorkers is NOT permanently capped.
     final down = scaler.decide(
       elapsedMs: 17000,
       activeWorkers: 11,
       liveWorkerCount: 11,
       remainingWorkMs: 450000,
       samples: [
-        _sample(tMs: 16000, cpuCores: 5.5, systemCpuCores: 9.4, rssBytes: 6 * gb, workerCount: 11),
-        _sample(tMs: 17000, cpuCores: 5.5, systemCpuCores: 9.4, rssBytes: 6 * gb, workerCount: 11),
+        _sample(tMs: 16000, cpuCores: 3.6, systemCpuCores: 9.4, rssBytes: 6 * gb, workerCount: 11),
+        _sample(tMs: 17000, cpuCores: 3.6, systemCpuCores: 9.4, rssBytes: 6 * gb, workerCount: 11),
       ],
     );
     expect(down.delta, lessThan(0));
     expect(down.retireParked, isFalse);
+    expect(scaler.effectiveMaxWorkers, scaler.maxWorkers);
+
+    // Once the external build ends, the scaler can scale back up again.
+    final recovered = scaler.decide(
+      elapsedMs: 22000,
+      activeWorkers: 11 + down.delta,
+      liveWorkerCount: 11,
+      remainingWorkMs: 400000,
+      samples: [
+        _sample(tMs: 21000, cpuCores: 3.5, systemCpuCores: 3.7, rssBytes: 6 * gb, workerCount: 11),
+        _sample(tMs: 22000, cpuCores: 3.5, systemCpuCores: 3.7, rssBytes: 6 * gb, workerCount: 11),
+      ],
+    );
+    expect(recovered.delta, greaterThan(0));
+  });
+
+  test('window averages do not overestimate load when quantized worker samples alternate', () {
+    // 4-core machine: actual system CPU is 2.1 cores, quantized worker samples alternate 0 and 4.
+    final scaler = AdaptiveWorkerScaler(processors: 4, baseWorkers: 3, totalMemoryBytes: 16 * gb, isFlutter: true);
+    final decision = scaler.decide(
+      elapsedMs: 7000,
+      activeWorkers: 3,
+      liveWorkerCount: 3,
+      remainingWorkMs: 200000,
+      samples: [
+        _sample(tMs: 5500, cpuCores: 0.0, systemCpuCores: 2.1, rssBytes: 2 * gb, workerCount: 3),
+        _sample(tMs: 6000, cpuCores: 4.0, systemCpuCores: 2.1, rssBytes: 2 * gb, workerCount: 3),
+        _sample(tMs: 6500, cpuCores: 0.0, systemCpuCores: 2.1, rssBytes: 2 * gb, workerCount: 3),
+        _sample(tMs: 7000, cpuCores: 4.0, systemCpuCores: 2.1, rssBytes: 2 * gb, workerCount: 3),
+      ],
+    );
+    // Window average is 2.0 worker / 2.1 system (< scaleUpThresholdCpu 2.65) -> scales up!
+    expect(decision.delta, greaterThan(0));
   });
 
   test('enforces RAM budget on scale-up, allows unparking warm workers, and retires under RAM pressure', () {

@@ -84,7 +84,7 @@ void main() {
     expect(scheduler.nextBatch(1), [0]);
   });
 
-  test('gives back tests a worker did not run, to run first', () {
+  test('gives back tests a worker did not run, to run first', () async {
     final scheduler = FileScheduler({
       'a_test.dart': [0, 1, 2],
     }, expectedMs: (_) => 10);
@@ -92,7 +92,13 @@ void main() {
     expect(scheduler.isDrained, isTrue);
     scheduler.giveBack([1, 2]);
     expect(scheduler.isDrained, isFalse);
+    var redrained = false;
+    final wait = scheduler.drained.then((_) => redrained = true);
+    await Future<void>.delayed(Duration.zero);
+    expect(redrained, isFalse);
     expect(scheduler.nextBatch(1), [1, 2]);
+    await wait;
+    expect(redrained, isTrue);
   });
 
   test('reports changes', () async {

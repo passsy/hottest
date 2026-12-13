@@ -387,11 +387,27 @@ class WorkerPool {
     final retireSlots = <int>{};
     // Slots whose worker already retired early due to RAM pressure.
     final retiredSlots = <int>{};
+    // Slots currently running inside driveSlot (used to guarantee returned work
+    // always has an active consumer even if other slots exited when drained).
+    final liveDrives = <int>{};
     var concurrencyChanged = Completer<void>();
     void notifyConcurrency() {
       if (!concurrencyChanged.isCompleted) {
         concurrencyChanged.complete();
         concurrencyChanged = Completer<void>();
+      }
+    }
+
+    void giveBackAndEnsureConsumer(int slot, List<int> remaining) {
+      if (remaining.isEmpty) {
+        return;
+      }
+      scheduler.giveBack(remaining);
+      if (liveDrives.difference(pausedSlots).isEmpty) {
+        pausedSlots.remove(slot);
+        retireSlots.remove(slot);
+        scheduler.workers = max(1, spawned - pausedSlots.length - retiredSlots.length);
+        notifyConcurrency();
       }
     }
 
@@ -492,195 +508,248 @@ class WorkerPool {
       }
     };
     driveSlot = (int slot) async {
-      final starting = _workers[slot];
-      if (!starting.isReady) {
-        try {
-          await Future.any([starting.ready, scheduler.drained]);
-        } on Object catch (error) {
-          stderr.writeln('Worker ${starting.id} did not start, its tests run on the others: $error');
-          pausedSlots.remove(slot);
-          retireSlots.remove(slot);
-          retiredSlots.add(slot);
-          return;
-        }
-      }
-      var rampUps = 2;
-      var parked = false;
-      while (!scheduler.isDrained) {
-        if (pausedSlots.contains(slot) && !scheduler.hasOwnedWork(slot)) {
-          final parkedWorker = _workers[slot];
-          if (!parked) {
-            if (isolation == Isolation.file && parkedWorker.isIdle && !parkedWorker.hasExited) {
-              final closed = await parkedWorker.closeEngine(beforeKill: () => _salvageCoverage(parkedWorker));
-              if (parkedWorker.hasExited) {
-                await _salvageCoverage(parkedWorker);
-              }
-              if (!closed) {
-                final lastIdx = lastIndexOnSlot[slot];
-                if (lastIdx != null) {
-                  final prev = results[lastIdx];
-                  if (prev != null && prev.passed) {
-                    results[lastIdx] = TestResult(
-                      prev.ms,
-                      ['tearDownAll timed out while closing file engine'],
-                      parkedWorker.log,
-                      infraFailure: true,
-                      setUpAllMs: prev.setUpAllMs,
-                      cpuMs: prev.cpuMs,
-                      processCpuMs: prev.processCpuMs,
-                      worker: prev.worker,
-                      at: prev.at,
-                      seq: prev.seq,
-                    );
-                  }
-                }
-              }
-              if (!closed || parkedWorker.hasExited) {
-                pausedSlots.remove(slot);
-                retireSlots.remove(slot);
-                retiredSlots.add(slot);
-                progress.stopped(parkedWorker.id);
-                return;
-              }
-            }
-            progress.stopped(parkedWorker.id);
-            parked = true;
-          }
-          if (retireSlots.contains(slot) && !keepsWorkers) {
-            await _retire(parkedWorker);
+      liveDrives.add(slot);
+      try {
+        final starting = _workers[slot];
+        if (!starting.isReady) {
+          try {
+            await Future.any([starting.ready, scheduler.drained]);
+          } on Object catch (error) {
+            stderr.writeln('Worker ${starting.id} did not start, its tests run on the others: $error');
             pausedSlots.remove(slot);
             retireSlots.remove(slot);
             retiredSlots.add(slot);
             return;
           }
-          await Future.any([concurrencyChanged.future, scheduler.drained]);
-          continue;
         }
-        parked = false;
-        final batch = scheduler.nextBatch(slot);
-        if (batch.isEmpty) {
-          // Every file is claimed and none is worth sharing yet.
-          await scheduler.changed;
-          continue;
-        }
-        var worker = _workers[slot];
-        final batchFile = splitTestName(names[batch.first]).$1;
-        final fontsStale =
-            _options.isolateFonts &&
-            worker.loadedFontsFile != null &&
-            (isolation == Isolation.test || worker.loadedFontsFile != batchFile);
-        if (fontsStale) {
-          // flutter_tester's native FontCollection is shared across Spawn()ed
-          // engines in the same worker process and cannot be cleared
-          // (flutter/flutter#78997, flutter/flutter#186925, passsy/hottest#39),
-          // so --isolate-fonts recycles the worker before the next isolated
-          // unit (next test under --isolation=test, next file under
-          // --isolation=file).
-          await _retire(worker);
-          worker = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
-          await worker.ready;
-          enginesOnSlot[slot] = 0;
-        }
-        if (rampUps > 0) {
-          rampUps--;
-          rampUp();
-        }
-        final pending = worker.runBatch(batch.map(_address).toList());
-        var hung = false;
-        for (var i = 0; i < batch.length; i++) {
-          final index = batch[i];
-          final (file, name) = splitTestName(names[index]);
-          progress.started(worker.id, file, name);
-          final spanStartMs = timelineClock?.elapsedMilliseconds;
-          final roundTrip = Stopwatch()..start();
-          TestResult onHung(Duration limit) {
-            hung = true;
-            return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
-          }
-
-          final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index));
-          final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
-          final spanEndMs = timelineClock?.elapsedMilliseconds;
-          if (result.notRun) {
-            // The tearDownAll of the file before crashed the worker, see
-            // tearDownCrashes. This test and the rest of the batch run in
-            // its replacement, as if nothing happened.
-            progress.stopped(worker.id);
-            scheduler.giveBack(batch.sublist(i));
-            break;
-          }
-          // Its worker crashed under it, not after it passed.
-          final crashed = !hung && worker.hasExited && result.infraFailure;
-          // Every test already runs alone, so a test that crashed its worker
-          // runs once more in the replacement; crashing again fails it.
-          if (crashed && isolation == Isolation.test) {
-            if (crashRetried.add(index)) {
-              progress.stopped(worker.id);
-              scheduler.giveBack(batch.sublist(i));
-              break;
+        var rampUps = 2;
+        var parked = false;
+        while (!scheduler.isDrained) {
+          if (pausedSlots.contains(slot) && !scheduler.hasOwnedWork(slot)) {
+            final parkedWorker = _workers[slot];
+            if (parkedWorker.hasExited) {
+              await _salvageCoverage(parkedWorker);
+              pausedSlots.remove(slot);
+              retireSlots.remove(slot);
+              retiredSlots.add(slot);
+              progress.stopped(parkedWorker.id);
+              return;
             }
+            if (!parked) {
+              if (isolation == Isolation.file && parkedWorker.isIdle) {
+                final closed = await parkedWorker.closeEngine(beforeKill: () => _salvageCoverage(parkedWorker));
+                if (parkedWorker.hasExited) {
+                  await _salvageCoverage(parkedWorker);
+                }
+                if (!closed) {
+                  final lastIdx = lastIndexOnSlot[slot];
+                  if (lastIdx != null) {
+                    final prev = results[lastIdx];
+                    if (prev != null && prev.passed) {
+                      results[lastIdx] = TestResult(
+                        prev.ms,
+                        ['tearDownAll timed out while closing file engine'],
+                        parkedWorker.log,
+                        infraFailure: true,
+                        setUpAllMs: prev.setUpAllMs,
+                        cpuMs: prev.cpuMs,
+                        processCpuMs: prev.processCpuMs,
+                        worker: prev.worker,
+                        at: prev.at,
+                        seq: prev.seq,
+                      );
+                    }
+                  }
+                }
+                if (!closed || parkedWorker.hasExited) {
+                  pausedSlots.remove(slot);
+                  retireSlots.remove(slot);
+                  retiredSlots.add(slot);
+                  progress.stopped(parkedWorker.id);
+                  return;
+                }
+                // Concurrency or drain state may have changed while awaiting closeEngine().
+                if (!pausedSlots.contains(slot) || scheduler.isDrained) {
+                  parked = false;
+                  continue;
+                }
+              }
+              progress.stopped(parkedWorker.id);
+              parked = true;
+            }
+            if (retireSlots.contains(slot) && !keepsWorkers) {
+              await _retire(parkedWorker);
+              pausedSlots.remove(slot);
+              retireSlots.remove(slot);
+              retiredSlots.add(slot);
+              return;
+            }
+            await Future.any([concurrencyChanged.future, scheduler.drained]);
+            continue;
           }
-          if (spanStartMs != null && spanEndMs != null) {
-            timeline.add(
-              TestTimelineEntry(
-                name: names[index],
-                file: file,
-                worker: worker.id.value,
-                startMs: spanStartMs,
-                endMs: spanEndMs,
-                ms: result.ms,
-                cpuMs: result.cpuMs,
-                outcome: result.outcome.name,
-              ),
-            );
-          }
-          results[index] = result;
-          lastIndexOnSlot[slot] = index;
-          if (result.fontsLoaded) {
-            worker.loadedFontsFile = file;
-          }
-          // The round trip, as thousands of tiny tests take mostly that.
-          scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
-          progress.finished(
-            worker.id,
-            file,
-            name,
-            result.outcome,
-            Duration(milliseconds: result.ms),
-            pool: _id,
-            expected: expected(index),
-          );
-          if (hung || worker.hasExited) {
-            // The rest of the batch never ran in it.
-            scheduler.giveBack(batch.sublist(i + 1));
-            break;
-          }
-        }
-        if (!hung && !worker.hasExited) {
-          _snapshotCoverage(worker);
-          // Recycle long-lived flutter_tester workers under per-test isolation
-          // to reclaim native C++ Shell allocations leaked by Spawn() (~6-7 MB
-          // per spawned engine, only freed when the worker process exits).
-          if (_sdk.isFlutter && isolation == Isolation.test && !scheduler.isDrained) {
-            final count = enginesOnSlot[slot] = (enginesOnSlot[slot] ?? 0) + batch.length;
-            final limit = flutterEnginesBeforeRecycle(totalMemoryBytes: totalMemoryBytes, workers: max(1, spawned));
-            if (count >= limit && scheduler.remainingMs ~/ max(1, spawned) >= 2000) {
-              await _retire(worker);
+          parked = false;
+          // Guard against a worker dying (e.g. OOM-killed) while parked before
+          // claiming or dispatching the next batch.
+          if (_workers[slot].hasExited) {
+            await _salvageCoverage(_workers[slot]);
+            try {
               final replacement = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
               await replacement.ready;
               enginesOnSlot[slot] = 0;
+            } on Object catch (error) {
+              stderr.writeln('Worker ${_workers[slot].id} did not restart, its tests run on the others: $error');
+              pausedSlots.remove(slot);
+              retireSlots.remove(slot);
+              retiredSlots.add(slot);
+              return;
+            }
+            continue;
+          }
+          final batch = scheduler.nextBatch(slot);
+          if (batch.isEmpty) {
+            // Every file is claimed; wake on either scheduler progress or
+            // concurrency/retirement changes.
+            await Future.any([scheduler.changed, concurrencyChanged.future]);
+            continue;
+          }
+          var worker = _workers[slot];
+          final batchFile = splitTestName(names[batch.first]).$1;
+          final fontsStale =
+              _options.isolateFonts &&
+              worker.loadedFontsFile != null &&
+              (isolation == Isolation.test || worker.loadedFontsFile != batchFile);
+          if (fontsStale) {
+            // flutter_tester's native FontCollection is shared across Spawn()ed
+            // engines in the same worker process and cannot be cleared
+            // (flutter/flutter#78997, flutter/flutter#186925, passsy/hottest#39),
+            // so --isolate-fonts recycles the worker before the next isolated
+            // unit (next test under --isolation=test, next file under
+            // --isolation=file).
+            await _retire(worker);
+            worker = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
+            await worker.ready;
+            enginesOnSlot[slot] = 0;
+          }
+          if (worker.hasExited) {
+            giveBackAndEnsureConsumer(slot, batch);
+            continue;
+          }
+          if (rampUps > 0) {
+            rampUps--;
+            rampUp();
+          }
+          final pending = worker.runBatch(batch.map(_address).toList());
+          var hung = false;
+          for (var i = 0; i < batch.length; i++) {
+            final index = batch[i];
+            final (file, name) = splitTestName(names[index]);
+            progress.started(worker.id, file, name);
+            final spanStartMs = timelineClock?.elapsedMilliseconds;
+            final roundTrip = Stopwatch()..start();
+            TestResult onHung(Duration limit) {
+              hung = true;
+              return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
+            }
+
+            final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index));
+            final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
+            final spanEndMs = timelineClock?.elapsedMilliseconds;
+            if (result.notRun) {
+              // The tearDownAll of the file before crashed the worker, see
+              // tearDownCrashes. This test and the rest of the batch run in
+              // its replacement, as if nothing happened.
+              progress.stopped(worker.id);
+              giveBackAndEnsureConsumer(slot, batch.sublist(i));
+              break;
+            }
+            // Its worker crashed under it, not after it passed.
+            final crashed = !hung && worker.hasExited && result.infraFailure;
+            // Every test already runs alone, so a test that crashed its worker
+            // runs once more in the replacement; crashing again fails it.
+            if (crashed && isolation == Isolation.test) {
+              if (crashRetried.add(index)) {
+                progress.stopped(worker.id);
+                giveBackAndEnsureConsumer(slot, batch.sublist(i));
+                break;
+              }
+            }
+            if (spanStartMs != null && spanEndMs != null) {
+              timeline.add(
+                TestTimelineEntry(
+                  name: names[index],
+                  file: file,
+                  worker: worker.id.value,
+                  startMs: spanStartMs,
+                  endMs: spanEndMs,
+                  ms: result.ms,
+                  cpuMs: result.cpuMs,
+                  outcome: result.outcome.name,
+                ),
+              );
+            }
+            results[index] = result;
+            lastIndexOnSlot[slot] = index;
+            if (result.fontsLoaded) {
+              worker.loadedFontsFile = file;
+            }
+            // The round trip, as thousands of tiny tests take mostly that.
+            scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
+            progress.finished(
+              worker.id,
+              file,
+              name,
+              result.outcome,
+              Duration(milliseconds: result.ms),
+              pool: _id,
+              expected: expected(index),
+            );
+            if (hung || worker.hasExited) {
+              // The rest of the batch never ran in it.
+              giveBackAndEnsureConsumer(slot, batch.sublist(i + 1));
+              break;
             }
           }
+          if (!hung && !worker.hasExited) {
+            _snapshotCoverage(worker);
+            // Recycle long-lived flutter_tester workers under per-test isolation
+            // to reclaim native C++ Shell allocations leaked by Spawn() (~6-7 MB
+            // per spawned engine, only freed when the worker process exits).
+            if (_sdk.isFlutter && isolation == Isolation.test && !scheduler.isDrained) {
+              final count = enginesOnSlot[slot] = (enginesOnSlot[slot] ?? 0) + batch.length;
+              final limit = flutterEnginesBeforeRecycle(totalMemoryBytes: totalMemoryBytes, workers: max(1, spawned));
+              if (count >= limit && scheduler.remainingMs ~/ max(1, spawned) >= 2000) {
+                await _retire(worker);
+                final replacement = _workers[slot] = await _spawn(shard: keepsWorkers ? _shards[slot] : const {});
+                await replacement.ready;
+                enginesOnSlot[slot] = 0;
+              }
+            }
+          }
+          if (hung || worker.hasExited) {
+            // Hung or crashed: replace the worker. The test already failed.
+            // An idle one exits, so its tearDownAll cleans up. The tests that
+            // passed in it before keep their coverage.
+            await _salvageCoverage(worker);
+            await (worker.isIdle ? worker.exit() : worker.kill());
+            if (!keepsWorkers && scheduler.isDrained) {
+              pausedSlots.remove(slot);
+              retireSlots.remove(slot);
+              retiredSlots.add(slot);
+              return;
+            }
+            final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
+            await replacement.ready;
+            enginesOnSlot[slot] = 0;
+          }
         }
-        if (hung || worker.hasExited) {
-          // Hung or crashed: replace the worker. The test already failed.
-          // An idle one exits, so its tearDownAll cleans up. The tests that
-          // passed in it before keep their coverage.
-          await _salvageCoverage(worker);
-          await (worker.isIdle ? worker.exit() : worker.kill());
-          final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
-          await replacement.ready;
-          enginesOnSlot[slot] = 0;
+      } finally {
+        liveDrives.remove(slot);
+        if (!scheduler.isDrained && liveDrives.difference(pausedSlots).isEmpty && liveDrives.isNotEmpty) {
+          final wake = liveDrives.first;
+          pausedSlots.remove(wake);
+          retireSlots.remove(wake);
+          scheduler.workers = max(1, spawned - pausedSlots.length - retiredSlots.length);
+          notifyConcurrency();
         }
       }
     };
