@@ -22,6 +22,10 @@ abstract interface class Scheduler {
   /// Hands out one or more tests for [slot], empty when none is free right now.
   List<int> nextBatch(int slot, {int budgetMs = 50, int maxCount = 100});
 
+  /// Whether [slot] currently owns unfinished work pinned to it (e.g. a file
+  /// in [FileScheduler]) that must finish before [slot] can pause.
+  bool hasOwnedWork(int slot);
+
   /// Returns [indices] from a worker that stopped before running them.
   void giveBack(List<int> indices);
 
@@ -90,6 +94,9 @@ class TestScheduler implements Scheduler {
 
   @override
   bool get isDrained => _left == 0;
+
+  @override
+  bool hasOwnedWork(int slot) => false;
 
   @override
   Future<void> get changed => _changed.future;

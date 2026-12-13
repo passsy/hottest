@@ -75,6 +75,12 @@ class FileScheduler implements Scheduler {
   @override
   bool get isDrained => _left == 0;
 
+  @override
+  bool hasOwnedWork(int slot) {
+    final owned = _owned[slot];
+    return owned != null && _files[owned]!.remaining.isNotEmpty;
+  }
+
   /// Completes when a test finished or the last one was handed out, when a
   /// worker without a test may find one.
   ///

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:test/test.dart';
 
@@ -25,7 +26,44 @@ void main() {
     expect(stats[1], (pid: 202, rssBytes: 102400 * 1024, pcpu: 140.0, cpuTimeMs: 62500));
   });
 
-  test('ResourceMonitor samples live processes and serializes summary JSON', () async {
+  test('parseProcStatCpu and procStatCpuCoresFromDelta compute active cores', () {
+    const prevRaw = '''
+cpu  1000 100 500 8000 400 0 0 0 0 0
+cpu0 500 50 250 4000 200 0 0 0 0 0
+''';
+    const nowRaw = '''
+cpu  1600 100 700 8200 400 0 0 0 0 0
+''';
+    final prev = parseProcStatCpu(prevRaw);
+    final now = parseProcStatCpu(nowRaw);
+    expect(prev, (active: 1600, total: 10000));
+    expect(now, (active: 2400, total: 11000));
+    // 800 active / 1000 total = 0.80 * 8 cores = 6.4 cores.
+    expect(procStatCpuCoresFromDelta(prev: prev!, now: now!, processors: 8), closeTo(6.4, 1e-6));
+  });
+
+  test('parseCgroupCpuUsec parses usage_usec from cgroup v2 cpu.stat', () {
+    const stat = '''
+usage_usec 123456789
+user_usec 100000000
+system_usec 23456789
+''';
+    expect(parseCgroupCpuUsec(stat), 123456789);
+    expect(parseCgroupCpuUsec('no_usage_here'), isNull);
+  });
+
+  test('macCpuCoresFromTickDelta computes active cores and handles 32-bit wraparound', () {
+    // 300 active / 400 total = 0.75 * 10 cores = 7.5 cores, wrapping across 2^32.
+    const maxU32 = 0xFFFFFFFF;
+    final cores = macCpuCoresFromTickDelta(
+      prev: (user: maxU32 - 99, system: 100, idle: maxU32 - 49, nice: 0),
+      now: (user: 100, system: 200, idle: 50, nice: 0),
+      processors: 10,
+    );
+    expect(cores, closeTo(7.5, 1e-6));
+  });
+
+  test('ResourceMonitor samples live processes, system CPU, and serializes summary JSON', () async {
     if (Platform.isWindows) {
       return;
     }
@@ -35,11 +73,17 @@ void main() {
       liveWorkers: () => const [],
       interval: const Duration(milliseconds: 50),
     )..start();
-    await Future<void>.delayed(const Duration(milliseconds: 180));
+    await Future<void>.delayed(const Duration(milliseconds: 220));
     await monitor.stop();
 
-    expect(monitor.samples, isNotEmpty);
+    expect(monitor.samples.length, greaterThanOrEqualTo(2));
     expect(monitor.samples.first.coordinatorRssBytes, greaterThan(0));
+    final systemSamples = [
+      for (final s in monitor.samples)
+        if (s.systemCpuCores != null) s.systemCpuCores!,
+    ];
+    expect(systemSamples, isNotEmpty);
+    expect(systemSamples.last, inInclusiveRange(0.0, availableProcessors().toDouble()));
 
     final json = monitor.toJson(
       processors: 8,
