@@ -1067,7 +1067,7 @@ Future<void> _runWorker(
   }
 
   final setUpAllDone = <Group>{};
-  final tearDownAlls = <({Test test, List<Group> groups})>[];
+  final activeGroups = <({Group group, List<Group> path, Test? tearDownAll})>[];
 
   // A test that skipped itself while it ran, with markTestSkipped, which
   // flutter test reports as skipped, not passed.
@@ -1091,6 +1091,28 @@ Future<void> _runWorker(
     final file = _fileOf(groups);
     hybridTestFile = file;
     return runZoned(() => runLiveTest(test, groups, output), zoneValues: {#test.runner.test_channel: hybridChannel});
+  }
+
+  /// Tears down every active group from innermost back to [common], matching
+  /// package:test's group-scoped `tearDownAll` lifecycle.
+  Future<void> leaveGroupsTo(int common) async {
+    while (activeGroups.length > common) {
+      final leaving = activeGroups.removeLast();
+      final tearDownAll = leaving.tearDownAll;
+      if (tearDownAll != null) {
+        final groupFile = worker == null ? _fileOf(leaving.path) : null;
+        if (groupFile != null) {
+          await _announceTearDown(groupFile);
+        }
+        await runLive(tearDownAll, leaving.path, StringBuffer());
+        if (groupFile != null) {
+          _announceTornDown();
+        }
+        if (_tearingDown.contains(_fileOf(leaving.path))) {
+          setUpAllDone.remove(leaving.group);
+        }
+      }
+    }
   }
 
   void send(String type, Object payload) {
@@ -1196,6 +1218,14 @@ Future<void> _runWorker(
       });
       return autoClose;
     }
+    // Leave any groups that are not ancestors of this test before starting the
+    // test stopwatch or running the next group's setUpAll/setUp.
+    var common = 0;
+    while (common < activeGroups.length && common < groups.length && activeGroups[common].group == groups[common]) {
+      common++;
+    }
+    await leaveGroupsTo(common);
+
     final output = StringBuffer();
     final testStartUs = _profiling ? developer.Timeline.now : null;
     final cpuStart = _threadCpuMicros();
@@ -1205,8 +1235,10 @@ Future<void> _runWorker(
     final setUpAllWatch = Stopwatch();
     int? setUpAllStartUs;
     int? setUpAllEndUs;
-    for (var i = 0; i < groups.length; i++) {
+    for (var i = common; i < groups.length; i++) {
       final group = groups[i];
+      final path = groups.sublist(0, i + 1);
+      activeGroups.add((group: group, path: path, tearDownAll: group.tearDownAll));
       if (!setUpAllDone.add(group)) {
         continue;
       }
@@ -1216,15 +1248,11 @@ Future<void> _runWorker(
           setUpAllStartUs ??= developer.Timeline.now;
         }
         setUpAllWatch.start();
-        errors.addAll(await runLive(setUpAll, groups.sublist(0, i + 1), output));
+        errors.addAll(await runLive(setUpAll, path, output));
         setUpAllWatch.stop();
         if (_profiling) {
           setUpAllEndUs = developer.Timeline.now;
         }
-      }
-      final tearDownAll = group.tearDownAll;
-      if (tearDownAll != null) {
-        tearDownAlls.add((test: tearDownAll, groups: groups.sublist(0, i + 1)));
       }
     }
     skippedWhileRunning = false;
@@ -1237,7 +1265,7 @@ Future<void> _runWorker(
     _currentErrors = null;
     final testEndUs = _profiling ? developer.Timeline.now : null;
     final processCpuMicros = _profiling ? _processCpuMicros() : null;
-    final hasTearDownAll = tearDownAlls.isNotEmpty || _tearingDown.contains(file);
+    final hasTearDownAll = activeGroups.any((g) => g.tearDownAll != null) || _tearingDown.contains(file);
     final autoClose = engineFile != null && _isolatePerTest && !_profiling && !hasTearDownAll;
     SendPort? replyCommands;
     if (!autoClose && engineFile != null && activeCommands == null) {
@@ -1344,6 +1372,7 @@ Future<void> _runWorker(
           );
         }
         setUpAllDone.clear();
+        activeGroups.clear();
         sendReady();
         continue;
       }
@@ -1458,16 +1487,7 @@ Future<void> _runWorker(
   }
 
   await closeEngine();
-  for (final (:test, :groups) in tearDownAlls.reversed) {
-    final file = worker == null ? _fileOf(groups) : null;
-    if (file != null) {
-      await _announceTearDown(file);
-    }
-    await runLive(test, groups, StringBuffer());
-    if (file != null) {
-      _announceTornDown();
-    }
-  }
+  await leaveGroupsTo(0);
   final drainId = activeCommands != null && _profiling && lookupPort != null
       ? developer.Service.getIsolateId(Isolate.current)
       : null;
