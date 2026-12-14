@@ -1,0 +1,101 @@
+diff --git a/test/model/internal_link_test.dart b/test/model/internal_link_test.dart
+index e98d8978..206d5fe7 100644
+--- a/test/model/internal_link_test.dart
++++ b/test/model/internal_link_test.dart
+@@ -203,13 +203,14 @@ void main() {
+   void testExpectedNarrows(List<(String, Narrow?)> testCases, {
+     List<ZulipStream>? streams,
+     List<User>? users,
++    String Function(String)? description,
+   }) {
+     assert(streams != null || users != null);
+     for (final testCase in testCases) {
+       final String urlString = testCase.$1;
+       for (final urlString in getUrlSyntaxVariants(urlString)) {
+         final Narrow? expected = testCase.$2;
+-        test(urlString, () async {
++        test(description?.call(urlString) ?? urlString, () async {
+           final store = await setupStore(realmUrl: realmUrl, streams: streams, users: users);
+           final url = store.tryResolveUrl(urlString)!;
+           final result = parseInternalLink(url, store);
+@@ -586,7 +587,8 @@ void main() {
+           (mkUrlString('(no.20topic)'), eg.topicNarrow(stream.streamId, '(no topic)')),
+           (mkUrlString('lunch'),        eg.topicNarrow(stream.streamId, 'lunch')),
+         ];
+-        testExpectedNarrows(testCases, streams: [stream]);
++        testExpectedNarrows(testCases, streams: [stream],
++          description: (url) => url.replaceFirst('/${stream.streamId}-', '/<streamId>-'));
+       });
+ 
+       group('on old topic link, with dot-encoding', () {
+@@ -612,7 +614,7 @@ void main() {
+         testExpectedNarrows([(testCase, expectedNarrow)], users: [
+           eg.user(userId: 1),
+           eg.user(userId: 2),
+-        ]);
++        ], description: (url) => url.replaceFirst(',${eg.selfUser.userId}-', ',<self>-'));
+       }
+ 
+       group('on group PM link', () {
+diff --git a/test/widgets/compose_box_test.dart b/test/widgets/compose_box_test.dart
+index 62ffeaed..0d072bb9 100644
+--- a/test/widgets/compose_box_test.dart
++++ b/test/widgets/compose_box_test.dart
+@@ -2704,7 +2704,7 @@ void main() {
+     }
+ 
+     void testSmoke({required Narrow narrow, required _EditInteractionStart start}) {
+-      testWidgets('smoke: $narrow, ${start.message()}', (tester) async {
++      testWidgets('smoke: ${narrow.runtimeType}, ${start.message()}', (tester) async {
+         await prepareEditMessage(tester, narrow: narrow);
+         checkNotInEditingMode(tester, narrow: narrow);
+ 
+@@ -2777,7 +2777,7 @@ void main() {
+     // Test the "Discard…?" confirmation dialog when you tap "Edit message" in
+     // the action sheet but there's text in the compose box for a new message.
+     void testInterruptComposingFromActionSheet({required Narrow narrow}) {
+-      testWidgets('interrupting new-message compose: $narrow', (tester) async {
++      testWidgets('interrupting new-message compose: ${narrow.runtimeType}', (tester) async {
+         TypingNotifier.debugEnable = false;
+         addTearDown(TypingNotifier.debugReset);
+ 
+@@ -2829,7 +2829,7 @@ void main() {
+     // Test the "Discard…?" confirmation dialog when you want to restore
+     // a failed edit but there's text in the compose box for a new message.
+     void testInterruptComposingFromFailedEdit({required Narrow narrow}) {
+-      testWidgets('interrupting new-message compose by tapping failed edit to restore: $narrow', (tester) async {
++      testWidgets('interrupting new-message compose by tapping failed edit to restore: ${narrow.runtimeType}', (tester) async {
+         TypingNotifier.debugEnable = false;
+         addTearDown(TypingNotifier.debugReset);
+ 
+@@ -2888,7 +2888,7 @@ void main() {
+     //     or else started from a different MessageListPage.)
+ 
+     void testFetchRawContentFails({required Narrow narrow}) {
+-      final description = 'fetch-raw-content fails: $narrow';
++      final description = 'fetch-raw-content fails: ${narrow.runtimeType}';
+       testWidgets(description, (tester) async {
+         await prepareEditMessage(tester, narrow: narrow);
+         checkNotInEditingMode(tester, narrow: narrow);
+@@ -2934,7 +2934,7 @@ void main() {
+           assert(duringFetchRawContentRequest == null);
+           description.write('when editing from a restored failed edit: ');
+       }
+-      description.write('$narrow');
++      description.write(narrow.runtimeType);
+       testWidgets(description.toString(), (tester) async {
+         await prepareEditMessage(tester, narrow: narrow);
+         checkNotInEditingMode(tester, narrow: narrow);
+diff --git a/test/widgets/message_list_test.dart b/test/widgets/message_list_test.dart
+index fd2e6280..73c64b22 100644
+--- a/test/widgets/message_list_test.dart
++++ b/test/widgets/message_list_test.dart
+@@ -2599,7 +2599,7 @@ void main() {
+         required bool expected,
+         required Message Function() mkMessage,
+       }) {
+-        testWidgets('${expected ? 'yes' : 'no'}, if in $narrow', (tester) async {
++        testWidgets('${expected ? 'yes' : 'no'}, if in ${narrow.runtimeType}', (tester) async {
+           final message = mkMessage();
+ 
+           Route<dynamic>? lastPushedRoute;

@@ -100,6 +100,9 @@ A test that passes only because an earlier test of its file left something behin
 The shared [fixture patches](patches) make each test set up what it needs to run under `--isolation=test`.
 Both runners use the same patched tests.
 
+Zulip generates random channel and user IDs. Its [test name patch](patches/zulip.names.patch) uses the narrow type in widget test descriptions and placeholders in link descriptions. The tests still receive the original IDs and URLs.
+Keeping this patch separate lets `prepare.dart` update checkouts that already have `zulip.patch`.
+
 In lotti, screenshot helpers in other files can load app fonts into a worker before the goal card tests run.
 Two layout tests now load the app fonts themselves and use widths measured with those fonts.
 This preserves the layout assertions in both isolation modes without enabling `--isolate-fonts` for the whole suite.

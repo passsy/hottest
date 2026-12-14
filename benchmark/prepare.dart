@@ -46,6 +46,8 @@ Future<void> main(List<String> arguments) async {
       // patch from an earlier run without the platform-specific fixes.
       for (final patch in [
         File('$benchmarkDir/patches/$name.patch'),
+        // Existing checkouts can already have the original isolation fixes.
+        File('$benchmarkDir/patches/$name.names.patch'),
         File('$benchmarkDir/patches/$name.${Platform.operatingSystem}.patch'),
       ]) {
         if (!patch.existsSync()) continue;
