@@ -84,7 +84,7 @@ Without them those tests fail, and the package has no valid sample on that machi
 
 [Individual measurements for the README](samples.csv) include the saved Flutter baselines and both hottest isolation modes.
 The `source` column identifies the local results directory or GitHub Actions run. Only rows with `included=yes` contribute to the medians.
-The Apple M1 Max and Windows rows have `included=no` because each mode ran once per app. These runs passed and used cached compilation and assets.
+The Apple M1 Max and Windows rows have `included=no` because the tables report individual warm runs. Failed attempts remain in the CSV and are excluded from comparisons.
 
 ### Linux CPU quota experiment
 
@@ -112,6 +112,8 @@ Wger allows three minutes for the log rotation test to flush 4,000 writes. The w
 
 The [Windows patch](patches/lotti.windows.patch) adapts path comparisons, file locking and database cleanup to Windows.
 Two changes are outside the tests in the pinned lotti checkout. The SQLite backup helper retains the connection so it can close it even when the checkpoint fails. The icon checker normalizes Windows separators before computing relative paths.
+
+The [original Windows fixture](https://github.com/passsy/hottest/blob/f6747b8/benchmark/patches/lotti.windows.patch) passed in file isolation. The first test-isolation run failed when recorder cleanup raced with deletion of the temporary directory. The updated fixture awaits recorder disposal before teardown.
 
 Lotti pins `media_kit_libs_windows_audio` 1.0.9. Extract `libmpv-2.dll` from the [x64 archive pinned by its CMake build](https://github.com/media-kit/libmpv-win32-audio-build/releases/download/2023-09-24/mpv-dev-x86_64-20230924-git-652a1dd.7z) and set `LIBMPV_LIBRARY_PATH` to the absolute path of that DLL before running hottest.
 The package checks the archive against MD5 `cd738e16e2a19626d7cfa48801524f8c`.
