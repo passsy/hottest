@@ -261,7 +261,7 @@ cd my_flutter_app
 hottest                               # run all tests in test/
 hottest --timeline                    # visualize how workers share the tests
 hottest --watch                       # hot-reload on every save
-hottest --live=timeline               # add a rolling timeline beside each file bar
+hottest --live=workers                # hide the rolling timeline beside each file bar
 hottest --watch --name="checkout"     # only matching tests
 hottest test/widgets test/a_test.dart # specific paths
 hottest e2e                           # tests in another folder
@@ -269,7 +269,7 @@ hottest e2e                           # tests in another folder
 
 In an interactive terminal, exited workers disappear from the table and count towards **off** in the summary. Remaining workers keep their IDs. **TESTS** and the bar show completed tests in the current file. **LEFT** includes the running test and the rest of the file. With `--isolation=test`, workers can share a file, so **LEFT** counts only that worker's current batch. An **idle** worker can take work. A **parked** worker is paused by automatic scaling.
 
-With `--live=timeline`, each character represents 250 ms. Thin lines show finished tests, thick lines show a test in progress, and `×` marks a failure. When several tests finish in a cell, `┴` marks the one-second boundaries. **T/s** counts completions in the last four full cells. The **DONE** bar still tracks the file. The timeline fits 2–10 seconds depending on terminal width and falls back to the worker view below 55 columns. Add `--timeline` separately to save the HTML report.
+A rolling timeline runs beside each file bar, `--live=workers` hides it. Each character represents 250 ms. Thin lines show finished tests, thick lines show a test in progress, and `×` marks a failure. When several tests finish in a cell, `┴` marks the one-second boundaries. **T/s** counts completions in the last four full cells. The **DONE** bar still tracks the file. The timeline fits 2–10 seconds depending on terminal width and falls back to the worker view below 55 columns. Add `--timeline` separately to save the HTML report.
 
 **CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. Memory is resident memory (RSS) in GB. The total includes the coordinator and all sampled workers, so shared pages can count more than once. **AGE** is the time spent on the current test. CI and redirected output keep the dot reporter.
 

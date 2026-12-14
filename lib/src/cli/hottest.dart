@@ -57,8 +57,8 @@ Report
   --verbose                     Print where the time went.
   --coverage                    Write coverage/lcov.info.
   --coverage-path=<path>        Write the coverage there instead.
-  --live=<workers|timeline>     Show worker progress (default) or add a rolling
-                                test timeline in interactive terminals.
+  --live=<timeline|workers>     Show worker progress with a rolling test timeline
+                                (default) or without, in interactive terminals.
   --timeline                    Write build/hottest/timeline.html with test spans,
                                 worker CPU and memory. Refreshes on watch runs.
   --timeline-path=<path>        Write the timeline there instead.

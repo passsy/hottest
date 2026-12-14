@@ -9,8 +9,8 @@ void main() {
   });
 
   test('live rails and the HTML timeline can be used independently or together', () {
-    expect(Options.parse([]).liveTimeline, isFalse);
-    expect(Options.parse(['--timeline']).liveTimeline, isFalse);
+    expect(Options.parse([]).liveTimeline, isTrue);
+    expect(Options.parse(['--live=workers', '--timeline']).liveTimeline, isFalse);
     expect(Options.parse(['--live=timeline']).timelinePath, isNull);
     expect(Options.parse(['--live=workers']).liveTimeline, isFalse);
     final options = Options.parse(['--live', 'timeline', '--timeline', '--watch']);
