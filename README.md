@@ -107,7 +107,7 @@ These [single runs](benchmark/samples.csv) are separate from the M5 Max and CI m
 
 ### Windows on AMD Ryzen 7 7840HS
 
-One warm run per mode on Windows with 8 physical cores, 16 logical processors and 15.3 GiB of RAM.
+One successful warm run per mode on Windows with 8 physical cores, 16 logical processors and 15.3 GiB of RAM.
 Both modes used default autoscaling on [`d9efb98`](https://github.com/passsy/hottest/commit/d9efb9811c62398effb2d13d169c8bc8f50aafec) with `CI=true`.
 The compiler and asset caches were warm. Both modes had matching pass and skip counts with no failures or flakes.
 
@@ -117,6 +117,9 @@ The compiler and asset caches were warm. Both modes had matching pass and skip c
 | zulip | 3,903 / 22 | 38.796 s | 6 | 47.026 s | 7 |
 | mhabit | 2,649 / 20 | 66.482 s | 7 | 73.847 s | 7 |
 | wger | 2,200 / 0 | 42.083 s | 7 | 45.434 s | 7 |
+| lotti | 49,696 / 65 | 657.831 s | 4 | 1441.235 s | 3 |
+
+Lotti’s first test-isolation run failed during recorder cleanup. We [fixed the teardown race](benchmark/README.md#lotti-on-windows) and repeated only test isolation. The file timing uses the original Windows fixture.
 
 See the [individual measurements](benchmark/samples.csv) and [Windows fixture patches](benchmark/README.md#patches).
 
