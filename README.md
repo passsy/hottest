@@ -49,11 +49,13 @@ On **GitHub Actions** with a restored cache, file isolation had the lower median
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/benchmark-dark.png">
-  <img alt="Time to run each app with flutter test, hottest file isolation and hottest test isolation. The tables below give times and speedups for both modes." src="doc/benchmark-light.png">
+  <img alt="Compared with flutter test, hottest runs warm lotti on M5 Max 16.5× faster by default and 8.2× faster with isolated tests. Cached plezy on GitHub Actions runs 7.2× and 4.3× faster, respectively." src="doc/benchmark-light.png">
 </picture>
 
 <details>
 <summary><strong>All times, speedups and methodology</strong></summary>
+
+The [chart data](benchmark/highlights.csv) includes all 50 comparisons. M1 Max and Windows ranges span one cold, one warm and one after-edit run per configuration. Windows lotti lacks a complete `flutter test` baseline.
 
 The lower hottest median in each row is **bold**. Speedups compare the median `flutter test` time with each hottest median using unrounded times. Small differences can fall within run-to-run variation.
 
