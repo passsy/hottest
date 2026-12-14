@@ -56,10 +56,18 @@ index 348fcb7..4ebb7e4 100644
        expect(
          attribution.recordedInteractions.single.entryId,
 diff --git a/test/features/agents/ui/chat/chat_recorder_controller_test.dart b/test/features/agents/ui/chat/chat_recorder_controller_test.dart
-index 1946edb..71d2030 100644
+index 1946edb..f7a8d2a 100644
 --- a/test/features/agents/ui/chat/chat_recorder_controller_test.dart
 +++ b/test/features/agents/ui/chat/chat_recorder_controller_test.dart
-@@ -2413,6 +2413,7 @@ void main() {
+@@ -2209,6 +2209,7 @@ void main() {
+       expect(state.status, ChatRecorderStatus.recording);
+       expect(state.elapsed, const Duration(minutes: 10));
+       verifyNever(() => mockRecorder.stop());
++      await controller.dispose();
+     },
+   );
+ 
+@@ -2413,6 +2414,7 @@ void main() {
          ).thenAnswer((_) async {});
  
          final baseTemp = await Directory.systemTemp.createTemp('rec_749_');
@@ -67,7 +75,7 @@ index 1946edb..71d2030 100644
          const now = 9999000749;
  
          final mockRecorder = MockAudioRecorder();
-@@ -2458,22 +2459,8 @@ void main() {
+@@ -2458,22 +2460,8 @@ void main() {
          await controller.start();
  
          // The controller creates `${baseTemp}/lotti_chat_rec` as _tempDir.
