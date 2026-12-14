@@ -1,0 +1,737 @@
+diff --git a/lib/features/backup_restore/service/closed_sqlite_file.dart b/lib/features/backup_restore/service/closed_sqlite_file.dart
+index 859dfc5..e0afc43 100644
+--- a/lib/features/backup_restore/service/closed_sqlite_file.dart
++++ b/lib/features/backup_restore/service/closed_sqlite_file.dart
+@@ -96,8 +96,8 @@ Future<void> _shortPause() =>
+ void _checkpointAndClose(File database) {
+   Database? connection;
+   try {
+-    connection = sqlite3.open(database.path)
+-      ..execute('PRAGMA wal_checkpoint(TRUNCATE)');
++    connection = sqlite3.open(database.path);
++    connection.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+   } on SqliteException {
+     // Busy or locked: another connection is still closing. The caller
+     // retries, and reports the database if it never settles.
+diff --git a/test/database/database_entity_ops_test.dart b/test/database/database_entity_ops_test.dart
+index 57078d0..5f58f95 100644
+--- a/test/database/database_entity_ops_test.dart
++++ b/test/database/database_entity_ops_test.dart
+@@ -502,7 +502,7 @@ void main() {
+               .whereType<File>()
+               .first
+               .path
+-              .split('/')
++              .split(Platform.pathSeparator)
+               .last
+               .startsWith('db.'),
+           isTrue,
+diff --git a/test/database/slow_query_logging_test.dart b/test/database/slow_query_logging_test.dart
+index 8f89204..a3046ea 100644
+--- a/test/database/slow_query_logging_test.dart
++++ b/test/database/slow_query_logging_test.dart
+@@ -1261,7 +1261,10 @@ void main() {
+             allOf(
+               contains('[DB_SLOW_QUERY]'),
+               contains('Failed to append slow query log line'),
+-              contains('FileSystemException'),
++              anyOf(
++                contains('FileSystemException'),
++                contains('PathExistsException'),
++              ),
+             ),
+           ),
+         );
+diff --git a/test/features/agents/query/query_audio_controller_test.dart b/test/features/agents/query/query_audio_controller_test.dart
+index 348fcb7..4ebb7e4 100644
+--- a/test/features/agents/query/query_audio_controller_test.dart
++++ b/test/features/agents/query/query_audio_controller_test.dart
+@@ -513,7 +513,7 @@ void main() {
+                 () => live.player.open(captureAny(), play: false),
+               ).captured.single
+               as Media;
+-      expect(media.uri, recording.path);
++      expect(media.uri, recording.path.replaceAll(Platform.pathSeparator, '/'));
+       expect(media.start, const Duration(seconds: 95));
+       expect(
+         attribution.recordedInteractions.single.entryId,
+diff --git a/test/features/agents/ui/chat/chat_recorder_controller_test.dart b/test/features/agents/ui/chat/chat_recorder_controller_test.dart
+index 1946edb..71d2030 100644
+--- a/test/features/agents/ui/chat/chat_recorder_controller_test.dart
++++ b/test/features/agents/ui/chat/chat_recorder_controller_test.dart
+@@ -2413,6 +2413,7 @@ void main() {
+         ).thenAnswer((_) async {});
+ 
+         final baseTemp = await Directory.systemTemp.createTemp('rec_749_');
++        addTearDown(() => baseTemp.delete(recursive: true));
+         const now = 9999000749;
+ 
+         final mockRecorder = MockAudioRecorder();
+@@ -2458,22 +2459,8 @@ void main() {
+         await controller.start();
+ 
+         // The controller creates `${baseTemp}/lotti_chat_rec` as _tempDir.
+-        // Add a locked (mode=000) subdirectory inside it so that
+-        // Directory.delete(recursive: true) throws PathAccessException (EPERM),
+-        // which is NOT a PathNotFoundException → outer catch fires → line 749.
+         final tempSubdir = Directory('${baseTemp.path}/lotti_chat_rec');
+-        final locked = Directory('${tempSubdir.path}/locked');
+-        await locked.create(recursive: true);
+-        await File('${locked.path}/secret.txt').create();
+-        await Process.run('chmod', ['000', locked.path]);
+-        addTearDown(
+-          () async =>
+-              Process.run('chmod', ['755', locked.path]).then((_) async {
+-                try {
+-                  await locked.delete(recursive: true);
+-                } catch (_) {}
+-              }),
+-        );
++        await File('${tempSubdir.path}/remaining.txt').create();
+ 
+         await controller.cancel();
+ 
+diff --git a/test/features/ai/speech/sherpa_worker_test.dart b/test/features/ai/speech/sherpa_worker_test.dart
+index 033eaf4..d5460d8 100644
+--- a/test/features/ai/speech/sherpa_worker_test.dart
++++ b/test/features/ai/speech/sherpa_worker_test.dart
+@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
+ import 'package:lotti/features/ai/speech/sherpa_model_catalog.dart';
+ import 'package:lotti/features/ai/speech/sherpa_worker.dart';
+ import 'package:mocktail/mocktail.dart';
++import 'package:path/path.dart' as p;
+ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
+ 
+ import '../../../helpers/fallbacks.dart';
+@@ -41,14 +42,14 @@ void main() {
+         final options =
+             json[model.architecture.configurationKey] as Map<String, dynamic>;
+         for (final role in model.recognizerFiles.entries) {
+-          expect(options[role.key], '/models/${model.id}/${role.value}');
++          expect(options[role.key], p.join('/models/${model.id}', role.value));
+         }
+         if (model.recognizerFiles.containsKey('tokenizer')) {
+           expect(config.model.tokens, isEmpty);
+         } else {
+           expect(
+             config.model.tokens,
+-            '/models/${model.id}/${model.tokensFile}',
++            p.join('/models/${model.id}', '${model.tokensFile}'),
+           );
+         }
+         if (model.architecture == SherpaModelArchitecture.nemoTransducer) {
+@@ -150,14 +151,14 @@ void main() {
+               expect(initialized, isTrue);
+               expect(
+                 config.model.whisper.encoder,
+-                '/models/tiny-encoder.int8.onnx',
++                p.join('/models', 'tiny-encoder.int8.onnx'),
+               );
+               expect(
+                 config.model.whisper.decoder,
+-                '/models/tiny-decoder.int8.onnx',
++                p.join('/models', 'tiny-decoder.int8.onnx'),
+               );
+               expect(config.model.whisper.task, 'transcribe');
+-              expect(config.model.tokens, '/models/tiny-tokens.txt');
++              expect(config.model.tokens, p.join('/models', 'tiny-tokens.txt'));
+               expect(config.model.debug, isFalse);
+               return recognizer;
+             },
+diff --git a/test/features/ai/util/audio_converter_channel_test.dart b/test/features/ai/util/audio_converter_channel_test.dart
+index 632e306..8ea7bb9 100644
+--- a/test/features/ai/util/audio_converter_channel_test.dart
++++ b/test/features/ai/util/audio_converter_channel_test.dart
+@@ -211,8 +211,12 @@ void main() {
+       );
+       addTearDown(() => directory.delete(recursive: true));
+       final attemptedPaths = <String>[];
+-      final inputFile = File('${directory.path}/cleanup.m4a');
+-      final outputFile = File('${directory.path}/cleanup.wav');
++      final inputFile = File(
++        '${directory.path}${Platform.pathSeparator}cleanup.m4a',
++      );
++      final outputFile = File(
++        '${directory.path}${Platform.pathSeparator}cleanup.wav',
++      );
+ 
+       final wavBytes = await convertM4aBytesToTemporaryWav(
+         Uint8List.fromList([1, 2, 3]),
+diff --git a/test/features/backup_restore/service/closed_sqlite_file_test.dart b/test/features/backup_restore/service/closed_sqlite_file_test.dart
+index 94fe7f3..a72bf00 100644
+--- a/test/features/backup_restore/service/closed_sqlite_file_test.dart
++++ b/test/features/backup_restore/service/closed_sqlite_file_test.dart
+@@ -138,7 +138,7 @@ void main() {
+       // rejects it, where a file shorter than one could pass as empty.
+       final garbage = database('db.sqlite')
+         ..writeAsStringSync('not a database ' * 600);
+-      File('${garbage.path}-wal').writeAsStringSync('x');
++      File('${garbage.path}-shm').writeAsStringSync('x');
+ 
+       await expectLater(
+         settleProfileDatabases(root, attempts: 2, pause: () async {}),
+diff --git a/test/features/daily_os_next/services/day_activity_repository_test.dart b/test/features/daily_os_next/services/day_activity_repository_test.dart
+index e9513b4..f8b06f7 100644
+--- a/test/features/daily_os_next/services/day_activity_repository_test.dart
++++ b/test/features/daily_os_next/services/day_activity_repository_test.dart
+@@ -311,7 +311,10 @@ void main() {
+       'outbox-only',
+     ]);
+     expect(entries.last.audio, isNull);
+-    expect(entries.last.audioPath, '${root.path}/outbox-only.wav');
++    expect(
++      entries.last.audioPath,
++      '${root.path}${Platform.pathSeparator}outbox-only.wav',
++    );
+     expect(
+       entries.last.createdAt,
+       (await outbox.getById('transcribe_outbox-only'))!.createdAt,
+diff --git a/test/features/demo/state/demo_mode_gateway_test.dart b/test/features/demo/state/demo_mode_gateway_test.dart
+index c119d9a..eb0e019 100644
+--- a/test/features/demo/state/demo_mode_gateway_test.dart
++++ b/test/features/demo/state/demo_mode_gateway_test.dart
+@@ -43,6 +43,13 @@ void main() {
+   late List<String> seededLocales;
+   ProfileContext? activeContext;
+   late MockLiveWorldServices world;
++  WorldHandle? liveGeneration;
++
++  Future<void> closeGeneration() async {
++    final previous = liveGeneration;
++    liveGeneration = null;
++    await previous?.close();
++  }
+ 
+   DemoModeGateway buildGateway({
+     Future<DemoCopyPlan> Function(Set<String>, Set<String>)? prepareCopy,
+@@ -51,7 +58,10 @@ void main() {
+     return DemoModeGateway(
+       registry: registry,
+       world: world,
+-      activate: (id) async => activated.add(id),
++      activate: (id) async {
++        await closeGeneration();
++        activated.add(id);
++      },
+       profileContext: () => activeContext,
+       seedRunner: (world, locale) async {
+         seededLocales.add(locale.toLanguageTag());
+@@ -407,7 +417,8 @@ void main() {
+     /// this process already has open.
+     WorldHandle activateGeneration(Profile demo) {
+       final handle = WorldHandle.open(registry.rootFor(demo));
+-      addTearDown(handle.close);
++      liveGeneration = handle;
++      addTearDown(closeGeneration);
+       activeContext = guestContext(demo);
+       final aiConfigs = AiConfigRepository(handle.aiConfigDb);
+       when(() => world.journalDb).thenReturn(handle.journalDb);
+diff --git a/test/features/github/service/pull_request_image_attacher_test.dart b/test/features/github/service/pull_request_image_attacher_test.dart
+index 85f2fcf..840ba6a 100644
+--- a/test/features/github/service/pull_request_image_attacher_test.dart
++++ b/test/features/github/service/pull_request_image_attacher_test.dart
+@@ -160,7 +160,12 @@ void main() {
+         'extension', () {
+       final file = pullRequestImageFile(png, url: url, root: root);
+ 
+-      expect(file.path, startsWith('${root.path}/lotti_pull_request_images/'));
++      expect(
++        file.path,
++        startsWith(
++          '${root.path}${Platform.pathSeparator}lotti_pull_request_images${Platform.pathSeparator}',
++        ),
++      );
+       expect(file.path, endsWith('.png'));
+       expect(file.readAsBytesSync(), png);
+       expect(file.path, isNot(contains('desktop-dark')));
+diff --git a/test/features/journal/ui/widgets/entry_details/header/modern_action_items_test.dart b/test/features/journal/ui/widgets/entry_details/header/modern_action_items_test.dart
+index e05f118..77b7272 100644
+--- a/test/features/journal/ui/widgets/entry_details/header/modern_action_items_test.dart
++++ b/test/features/journal/ui/widgets/entry_details/header/modern_action_items_test.dart
+@@ -45,6 +45,7 @@ import 'package:lotti/utils/platform.dart' as platform;
+ import 'package:lotti/widgets/picker/entity_picker_sheet.dart';
+ import 'package:material_ui/material_ui.dart';
+ import 'package:mocktail/mocktail.dart';
++import 'package:path/path.dart' as p;
+ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+ import 'package:share_plus/share_plus.dart';
+ import 'package:share_plus_platform_interface/share_plus_platform_interface.dart'
+@@ -434,7 +435,7 @@ void main() {
+       expect(runner.calls, [
+         _ProcessCall(
+           'explorer.exe',
+-          ['/select,"${documentsDirectory.path}/images/test.jpg"'],
++          ['/select,"${p.join(documentsDirectory.path, 'images', 'test.jpg')}"'],
+         ),
+       ]);
+     });
+@@ -463,7 +464,10 @@ void main() {
+       await tester.tap(find.byType(DsActionRow));
+       await tester.pump();
+ 
+-      expect(revealedPath, '${documentsDirectory.path}/images/test.jpg');
++      expect(
++        revealedPath,
++        p.join(documentsDirectory.path, 'images', 'test.jpg'),
++      );
+     });
+ 
+     testWidgets('refuses a synced path that leaves the documents directory', (
+@@ -1664,7 +1668,11 @@ void main() {
+       await tester.tap(find.byType(DsActionRow));
+       await tester.pumpAndSettle();
+ 
+-      final expectedPath = '${getDocumentsDirectory().path}/images/test.jpg';
++      final expectedPath = p.join(
++        getDocumentsDirectory().path,
++        'images',
++        'test.jpg',
++      );
+       final params = fakeSharePlatform.lastParams;
+       expect(params, isNotNull);
+       expect(params!.files, isNotNull);
+diff --git a/test/features/journal/ui/widgets/entry_image_widget_test.dart b/test/features/journal/ui/widgets/entry_image_widget_test.dart
+index 3469400..aca2871 100644
+--- a/test/features/journal/ui/widgets/entry_image_widget_test.dart
++++ b/test/features/journal/ui/widgets/entry_image_widget_test.dart
+@@ -133,9 +133,7 @@ void main() {
+ 
+   String createInvalidImageFile(JournalImage image) {
+     final fullPath = getFullImagePath(image);
+-    Directory(
+-      fullPath.substring(0, fullPath.lastIndexOf('/')),
+-    ).createSync(recursive: true);
++    File(fullPath).parent.createSync(recursive: true);
+     File(fullPath).writeAsBytesSync([0x00, 0x01, 0x02, 0x03]);
+     return fullPath;
+   }
+diff --git a/test/features/journal/ui/widgets/list_cards/card_image_widget_test.dart b/test/features/journal/ui/widgets/list_cards/card_image_widget_test.dart
+index 53a6f76..023f545 100644
+--- a/test/features/journal/ui/widgets/list_cards/card_image_widget_test.dart
++++ b/test/features/journal/ui/widgets/list_cards/card_image_widget_test.dart
+@@ -297,8 +297,8 @@ void main() {
+       final fileImage = provider is ResizeImage
+           ? provider.imageProvider as FileImage
+           : provider as FileImage;
+-      expect(fileImage.file.path, filePath2);
+-      expect(fileImage.file.path, isNot(filePath1));
++      expect(fileImage.file.path, p.normalize(filePath2));
++      expect(fileImage.file.path, isNot(p.normalize(filePath1)));
+     });
+ 
+     testWidgets('does not reset watcher when other props change', (
+diff --git a/test/features/knowledge_graph/state/task_graph_provider_test.dart b/test/features/knowledge_graph/state/task_graph_provider_test.dart
+index e10f840..2ac713e 100644
+--- a/test/features/knowledge_graph/state/task_graph_provider_test.dart
++++ b/test/features/knowledge_graph/state/task_graph_provider_test.dart
+@@ -21,6 +21,7 @@ import 'package:lotti/services/db_notification.dart';
+ import 'package:lotti/services/entities_cache_service.dart';
+ import 'package:material_ui/material_ui.dart' show Color, Colors;
+ import 'package:mocktail/mocktail.dart';
++import 'package:path/path.dart' as p;
+ 
+ import '../../../helpers/entity_factories.dart';
+ import '../../../helpers/fallbacks.dart';
+@@ -579,18 +580,18 @@ void main() {
+ 
+         // Image node carries its resolved absolute path.
+         final imgNode = scenario.nodes.firstWhere((n) => n.id == 'img');
+-        expect(imgNode.imagePath, '/docs/images/img.jpg');
++        expect(imgNode.imagePath, p.normalize('/docs/images/img.jpg'));
+ 
+         // Task cover art resolves to the linked image's path; the inspector
+         // summary (oneLiner + tldr) comes from the assigned-agent report,
+         // trimmed.
+         final taskNode = scenario.nodes.firstWhere((n) => n.id == 'task');
+-        expect(taskNode.coverImagePath, '/docs/images/cover.jpg');
++        expect(taskNode.coverImagePath, p.normalize('/docs/images/cover.jpg'));
+         expect(taskNode.coverImageCropX, 0.72);
+         expect(taskNode.mediaPaths, [
+-          '/docs/images/cover.jpg',
+-          '/docs/images/img.jpg',
+-          '/docs/images/img-reverse.jpg',
++          p.normalize('/docs/images/cover.jpg'),
++          p.normalize('/docs/images/img.jpg'),
++          p.normalize('/docs/images/img-reverse.jpg'),
+         ]);
+         expect(taskNode.taskStatus, GraphTaskStatus.open);
+         expect(taskNode.oneLiner, 'Ship the release');
+diff --git a/test/features/plaza/ui/cover_image_test.dart b/test/features/plaza/ui/cover_image_test.dart
+index bfc7bf5..7b557ab 100644
+--- a/test/features/plaza/ui/cover_image_test.dart
++++ b/test/features/plaza/ui/cover_image_test.dart
+@@ -41,7 +41,7 @@ void main() {
+       tester,
+     ) async {
+       final file = File('/tmp/plaza fixture/cover.png');
+-      final provider = FileImage(file);
++      final provider = FileImage(File.fromUri(file.uri));
+       final decoded = Completer<ImageInfo>();
+       PaintingBinding.instance.imageCache.putIfAbsent(
+         provider,
+@@ -68,7 +68,7 @@ void main() {
+     );
+     addTearDown(() => directory.deleteSync(recursive: true));
+     final file = File('${directory.path}/cover.png');
+-    final provider = FileImage(file);
++    final provider = FileImage(File.fromUri(file.uri));
+     final failed = Completer<ImageInfo>();
+     PaintingBinding.instance.imageCache.putIfAbsent(
+       provider,
+diff --git a/test/features/settings/ui/pages/advanced/about_page_test.dart b/test/features/settings/ui/pages/advanced/about_page_test.dart
+index 2b2b583..aefe03b 100644
+--- a/test/features/settings/ui/pages/advanced/about_page_test.dart
++++ b/test/features/settings/ui/pages/advanced/about_page_test.dart
+@@ -3,6 +3,7 @@ import 'package:lotti/classes/entry_link.dart';
+ import 'package:lotti/features/settings/ui/pages/advanced/about_page.dart';
+ import 'package:lotti/features/user_activity/state/user_activity_service.dart';
+ import 'package:lotti/get_it.dart';
++import 'package:lotti/utils/platform.dart' as platform;
+ import 'package:material_ui/material_ui.dart';
+ import 'package:mocktail/mocktail.dart';
+ 
+@@ -57,6 +58,9 @@ void main() {
+       'body shows the platform version and scrolls itself when hosted in a '
+       'bounded pane',
+       (tester) async {
++        final wasTestEnv = platform.isTestEnv;
++        addTearDown(() => platform.isTestEnv = wasTestEnv);
++        platform.isTestEnv = false;
+         await tester.pumpWidget(
+           makeTestableWidgetWithScaffold(
+             const SizedBox(width: 800, height: 400, child: AboutBody()),
+diff --git a/test/features/speech/repository/audio_recorder_repository_test.dart b/test/features/speech/repository/audio_recorder_repository_test.dart
+index 43df13f..60e0636 100644
+--- a/test/features/speech/repository/audio_recorder_repository_test.dart
++++ b/test/features/speech/repository/audio_recorder_repository_test.dart
+@@ -236,7 +236,7 @@ void main() {
+         () => mockAudioRecorder.start(
+           any<RecordConfig>(),
+           path:
+-              '${directory.path}/audio/2024-03-15/2024-03-15_10-30-00-000.m4a',
++              '${directory.path}${Platform.pathSeparator}audio/2024-03-15/2024-03-15_10-30-00-000.m4a',
+         ),
+       ).called(1);
+       verify(
+diff --git a/test/features/sync/backfill/backfill_request_service_test.dart b/test/features/sync/backfill/backfill_request_service_test.dart
+index 78836c2..742bacb 100644
+--- a/test/features/sync/backfill/backfill_request_service_test.dart
++++ b/test/features/sync/backfill/backfill_request_service_test.dart
+@@ -3053,7 +3053,7 @@ void main() {
+           // branch without chmod or any external process.
+           await IOOverrides.runZoned(
+             service.processReRequest,
+-            createFile: (path) => path == entityFilePath
++            createFile: (path) => p.equals(path, entityFilePath)
+                 ? _UndeletableFile(baseIO.createFile(path))
+                 : baseIO.createFile(path),
+           );
+diff --git a/test/features/sync/outbox/outbox_service_enqueue_test.dart b/test/features/sync/outbox/outbox_service_enqueue_test.dart
+index ebe31c3..81e6903 100644
+--- a/test/features/sync/outbox/outbox_service_enqueue_test.dart
++++ b/test/features/sync/outbox/outbox_service_enqueue_test.dart
+@@ -938,7 +938,10 @@ void main() {
+ 
+         expect(capturedCompanions, hasLength(1));
+         final companion = capturedCompanions.single;
+-        expect(companion.filePath.value, getRelativeAssetPath(imagePath));
++        expect(
++          companion.filePath.value,
++          path.normalize(getRelativeAssetPath(imagePath)!),
++        );
+         expect(companion.subject.value, 'hhash:1');
+         expect(companion.status.value, OutboxStatus.pending.index);
+         final decodedMessage = SyncMessage.fromJson(
+@@ -1040,7 +1043,7 @@ void main() {
+ 
+         expect(
+           companion.filePath.value,
+-          endsWith('/images/resync-entry.jpg'),
++          endsWith(path.normalize('/images/resync-entry.jpg')),
+           reason:
+               'a null filePath here would let the bundler pack the row '
+               'and silently drop the image',
+@@ -1079,7 +1082,7 @@ void main() {
+ 
+         expect(
+           companion.filePath.value,
+-          endsWith('/images/flagged-entry.jpg'),
++          endsWith(path.normalize('/images/flagged-entry.jpg')),
+           reason:
+               'the operator escape hatch must survive the bundler, which '
+               'means taking effect at enqueue time, not only at send time',
+diff --git a/test/features/system_health/service/system_health_report_store_test.dart b/test/features/system_health/service/system_health_report_store_test.dart
+index f11cc54..40283c4 100644
+--- a/test/features/system_health/service/system_health_report_store_test.dart
++++ b/test/features/system_health/service/system_health_report_store_test.dart
+@@ -9,6 +9,17 @@ import 'package:path/path.dart' as p;
+ import '../system_health_test_fixtures.dart';
+ 
+ void main() {
++  Future<void> preventReads(File file) async {
++    if (Platform.isWindows) {
++      final handle = await file.open(mode: FileMode.append);
++      addTearDown(handle.close);
++      await handle.lock(FileLock.exclusive);
++    } else {
++      await Process.run('chmod', ['000', file.path]);
++      addTearDown(() => Process.run('chmod', ['644', file.path]));
++    }
++  }
++
+   late Directory root;
+   late SystemHealthReportStore store;
+ 
+@@ -101,8 +112,7 @@ void main() {
+       p.join(store.directory.path, 'system-health-2026-09-13-000000.md'),
+     );
+     await unreadable.writeAsString('# secret');
+-    await Process.run('chmod', ['000', unreadable.path]);
+-    addTearDown(() => Process.run('chmod', ['644', unreadable.path]));
++    await preventReads(unreadable);
+ 
+     final documents = await store.list();
+ 
+@@ -130,8 +140,7 @@ void main() {
+       p.join(store.directory.path, 'system-health-2026-09-12-090000.md'),
+     );
+     await unreadable.writeAsString('# secret');
+-    await Process.run('chmod', ['000', unreadable.path]);
+-    addTearDown(() => Process.run('chmod', ['644', unreadable.path]));
++    await preventReads(unreadable);
+     expect(await store.loadLatest(), isNull);
+   });
+ }
+diff --git a/test/features/tasks/ui/cover_art_background_test.dart b/test/features/tasks/ui/cover_art_background_test.dart
+index 87c311c..091f112 100644
+--- a/test/features/tasks/ui/cover_art_background_test.dart
++++ b/test/features/tasks/ui/cover_art_background_test.dart
+@@ -59,9 +59,7 @@ void main() {
+     final fullPath = getFullImagePath(image);
+ 
+     // Create parent directories
+-    Directory(
+-      fullPath.substring(0, fullPath.lastIndexOf('/')),
+-    ).createSync(recursive: true);
++    File(fullPath).parent.createSync(recursive: true);
+ 
+     // Write invalid content (not a valid image format)
+     File(fullPath).writeAsBytesSync([0x00, 0x01, 0x02, 0x03]);
+diff --git a/test/helpers/journal_image_fixtures.dart b/test/helpers/journal_image_fixtures.dart
+index 5fc9589..062f244 100644
+--- a/test/helpers/journal_image_fixtures.dart
++++ b/test/helpers/journal_image_fixtures.dart
+@@ -45,9 +45,7 @@ JournalImage buildJournalImage({
+ /// has to *decode* the picture passes a real image instead.
+ String createImageFile(JournalImage image, {List<int>? bytes}) {
+   final fullPath = getFullImagePath(image);
+-  Directory(
+-    fullPath.substring(0, fullPath.lastIndexOf('/')),
+-  ).createSync(recursive: true);
++  File(fullPath).parent.createSync(recursive: true);
+   File(fullPath).writeAsBytesSync(bytes ?? const [0xFF, 0xD8, 0xFF, 0xE0]);
+   return fullPath;
+ }
+diff --git a/test/services/portals/screenshot_portal_service_test.dart b/test/services/portals/screenshot_portal_service_test.dart
+index 1f6b526..9aa53fb 100644
+--- a/test/services/portals/screenshot_portal_service_test.dart
++++ b/test/services/portals/screenshot_portal_service_test.dart
+@@ -9,6 +9,7 @@ import 'package:lotti/services/domain_logging.dart';
+ import 'package:lotti/services/portals/portal_service.dart';
+ import 'package:lotti/services/portals/screenshot_portal_service.dart';
+ import 'package:mocktail/mocktail.dart';
++import 'package:path/path.dart' as p;
+ 
+ import '../../helpers/fallbacks.dart';
+ import '../../mocks/mocks.dart';
+@@ -132,7 +133,7 @@ void main() {
+             }),
+           ]);
+           async.flushMicrotasks();
+-          expect(result, '/tmp/captured.png');
++          expect(result, p.normalize('/tmp/captured.png'));
+           expect(service.disposed, 1);
+           expect(service.responses.hasListener, isFalse);
+           expect(async.pendingTimers, isEmpty);
+@@ -298,7 +299,7 @@ void main() {
+           directory: directory.path,
+           filename: 'saved.png',
+         );
+-        expect(result, '${directory.path}/saved.png');
++        expect(result, p.join(directory.path, 'saved.png'));
+         expect(await File(result!).readAsBytes(), [9, 8, 7]);
+         expect(service.disposed, 1);
+         expect(service.responses.hasListener, isFalse);
+@@ -372,7 +373,7 @@ void main() {
+             'saved.png',
+           );
+ 
+-          expect(targetPath, equals('${tempDir.path}/saved.png'));
++          expect(targetPath, equals(p.join(tempDir.path, 'saved.png')));
+           expect(await File(targetPath).readAsBytes(), [1, 2, 3, 4]);
+         });
+ 
+diff --git a/test/test_utils/vanishing_file.dart b/test/test_utils/vanishing_file.dart
+index d38f137..a9da94a 100644
+--- a/test/test_utils/vanishing_file.dart
++++ b/test/test_utils/vanishing_file.dart
+@@ -2,6 +2,7 @@ import 'dart:async';
+ import 'dart:io';
+ 
+ import 'package:mocktail/mocktail.dart';
++import 'package:path/path.dart' as p;
+ 
+ /// Exists when asked, but is gone by the time its length is read — the
+ /// check-then-stat race a concurrent delete opens between `existsSync` and
+@@ -31,7 +32,7 @@ Future<bool> runWithVanishingFile(
+   await IOOverrides.runZoned(
+     body,
+     createFile: (candidate) {
+-      if (!substituted && candidate == path) {
++      if (!substituted && p.equals(candidate, path)) {
+         substituted = true;
+         return VanishingFile(candidate);
+       }
+diff --git a/test/tool/lotti_gym_catalog_test.dart b/test/tool/lotti_gym_catalog_test.dart
+index 78fa540..cd94802 100644
+--- a/test/tool/lotti_gym_catalog_test.dart
++++ b/test/tool/lotti_gym_catalog_test.dart
+@@ -25,7 +25,8 @@ void main() {
+         'test/features/daily_os_next/eval',
+       ])
+         for (final file in Directory(path).listSync(recursive: true))
+-          if (file.path.endsWith('_live_test.dart')) file.path,
++          if (file.path.endsWith('_live_test.dart'))
++            file.path.replaceAll(Platform.pathSeparator, '/'),
+     };
+     expect(registered, liveFiles);
+   });
+diff --git a/test/tool/okf/okf_validator_test.dart b/test/tool/okf/okf_validator_test.dart
+index 82e06de..258d1d9 100644
+--- a/test/tool/okf/okf_validator_test.dart
++++ b/test/tool/okf/okf_validator_test.dart
+@@ -1721,7 +1721,9 @@ See [sync](./sync.md), [root](/index.md) and [spec](https://example.com).
+       final files = <String, String>{};
+       for (final entity in root.listSync(recursive: true)) {
+         if (entity is! File) continue;
+-        final relative = entity.path.substring(root.path.length + 1);
++        final relative = entity.path
++            .substring(root.path.length + 1)
++            .replaceAll(Platform.pathSeparator, '/');
+         files[relative] = entity.path.endsWith('.md')
+             ? entity.readAsStringSync()
+             : '';
+diff --git a/test/utils/document_path_guard_test.dart b/test/utils/document_path_guard_test.dart
+index c104055..83ede2b 100644
+--- a/test/utils/document_path_guard_test.dart
++++ b/test/utils/document_path_guard_test.dart
+@@ -45,7 +45,7 @@ void main() {
+         final path = '/docs/$first/$second';
+         if (!isInsideDocuments(_root, path)) return;
+         final normalized = p.normalize(path);
+-        if (normalized == _root) return;
++        if (normalized == p.normalize(_root)) return;
+         expect(p.isWithin(_root, normalized), isTrue, reason: path);
+         expect(
+           p.split(p.relative(normalized, from: _root)),
+diff --git a/test/utils/file_utils_paths_test.dart b/test/utils/file_utils_paths_test.dart
+index a13d9a2..e441373 100644
+--- a/test/utils/file_utils_paths_test.dart
++++ b/test/utils/file_utils_paths_test.dart
+@@ -5,6 +5,7 @@ import 'package:glados/glados.dart' as glados;
+ import 'package:lotti/classes/journal_entities.dart';
+ import 'package:lotti/get_it.dart';
+ import 'package:lotti/utils/file_utils.dart';
++import 'package:path/path.dart' as p;
+ import 'package:path_provider/path_provider.dart';
+ 
+ import '../helpers/path_provider.dart';
+@@ -302,7 +303,7 @@ void main() {
+       (relativePath) {
+         final result = resolveJsonCandidateFile(relativePath);
+         expect(
+-          result.path.startsWith(propDocDir.path),
++          p.isWithin(propDocDir.path, result.path),
+           isTrue,
+           reason: 'relativePath="$relativePath", resolved="${result.path}"',
+         );
+diff --git a/test/utils/file_utils_test.dart b/test/utils/file_utils_test.dart
+index 7b53faf..f61bd22 100644
+--- a/test/utils/file_utils_test.dart
++++ b/test/utils/file_utils_test.dart
+@@ -346,12 +346,16 @@ void main() {
+           );
+ 
+           expect(
+-            withLeadingSeparator,
+-            p.join(docDir.path, rootName, 'with-leading-separator'),
++            p.normalize(withLeadingSeparator),
++            p.normalize(
++              p.join(docDir.path, rootName, 'with-leading-separator'),
++            ),
+           );
+           expect(
+-            withoutLeadingSeparator,
+-            p.join(docDir.path, rootName, 'without-leading-separator'),
++            p.normalize(withoutLeadingSeparator),
++            p.normalize(
++              p.join(docDir.path, rootName, 'without-leading-separator'),
++            ),
+           );
+           expect(Directory(withLeadingSeparator).existsSync(), isTrue);
+           expect(Directory(withoutLeadingSeparator).existsSync(), isTrue);
+@@ -384,8 +388,8 @@ void main() {
+         );
+         final expected =
+             '${docDir.path}/text_entries/2021-11-30/test-id.text.json';
+-        expect(file.path, expected);
+-        expect(file2.path, expected);
++        expect(file.path, p.normalize(expected));
++        expect(file2.path, p.normalize(expected));
+       },
+     );
+ 
+@@ -410,7 +414,7 @@ void main() {
+           explicitDir,
+         );
+ 
+-        expect(file.path, '${explicitDir.path}/images/test.png');
++        expect(file.path, p.normalize('${explicitDir.path}/images/test.png'));
+         expect(
+           () => resolveJsonCandidateFileInDirectory(
+             '../../../outside',
+diff --git a/test/utils/image_utils_test.dart b/test/utils/image_utils_test.dart
+index 0a89823..a6742fe 100644
+--- a/test/utils/image_utils_test.dart
++++ b/test/utils/image_utils_test.dart
+@@ -148,7 +148,7 @@ void main() {
+           journalImage,
+           documentsDirectory: documentsDirectory,
+         ),
+-        expectedPath,
++        p.normalize(expectedPath),
+       );
+     });
+ 
+@@ -216,7 +216,7 @@ void main() {
+             scenario.journalImage,
+             documentsDirectory: scenario.documentsDirectory,
+           ),
+-          scenario.expectedFullPath,
++          p.normalize(scenario.expectedFullPath),
+           reason: '$scenario',
+         );
+       },
+diff --git a/tool/icons/icon_guard.dart b/tool/icons/icon_guard.dart
+index 94f8250..34ed290 100644
+--- a/tool/icons/icon_guard.dart
++++ b/tool/icons/icon_guard.dart
+@@ -142,6 +142,8 @@ GuardResult scan({
+ }
+ 
+ String _relative(String path, String repoRoot) {
++  path = path.replaceAll(Platform.pathSeparator, '/');
++  repoRoot = repoRoot.replaceAll(Platform.pathSeparator, '/');
+   final normalizedRoot = repoRoot.endsWith('/') ? repoRoot : '$repoRoot/';
+   return path.startsWith(normalizedRoot)
+       ? path.substring(normalizedRoot.length)

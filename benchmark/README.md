@@ -97,7 +97,7 @@ Lotti has no two-CPU pair. Test isolation failed before discovery because the fi
 
 A test that passes only because an earlier test of its file left something behind, like an initialized cache, a test binding or locale data, fails when it runs alone.
 `flutter test` and `--isolation=file` run a file's tests in one isolate, `--isolation=test` each test in its own, see [the README](../README.md#finding-order-dependent-tests-with---isolationtest).
-To measure `--isolation=test` on the whole suite, the benchmark fixes such tests: [patches/](patches) holds one patch per fixture, made with `git diff -- test`, which changes only test code and makes each test set up what it needs.
+The shared [fixture patches](patches) make each test set up what it needs to run under `--isolation=test`.
 Both runners use the same patched tests.
 
 In lotti, screenshot helpers in other files can load app fonts into a worker before the goal card tests run.
@@ -107,6 +107,14 @@ This preserves the layout assertions in both isolation modes without enabling `-
 On Windows, `prepare.dart` also applies `patches/<fixture>.windows.patch` after the shared patch.
 Plezy uses native path separators, retries a loopback send when the socket is busy and waits for image decoding before checking the backdrop.
 Wger allows three minutes for the log rotation test to flush 4,000 writes. The write count and size checks stay the same.
+
+### Lotti on Windows
+
+The [Windows patch](patches/lotti.windows.patch) adapts path comparisons, file locking and database cleanup to Windows.
+Two changes are outside the tests in the pinned lotti checkout. The SQLite backup helper retains the connection so it can close it even when the checkpoint fails. The icon checker normalizes Windows separators before computing relative paths.
+
+Lotti pins `media_kit_libs_windows_audio` 1.0.9. Extract `libmpv-2.dll` from the [x64 archive pinned by its CMake build](https://github.com/media-kit/libmpv-win32-audio-build/releases/download/2023-09-24/mpv-dev-x86_64-20230924-git-652a1dd.7z) and set `LIBMPV_LIBRARY_PATH` to the absolute path of that DLL before running hottest.
+The package checks the archive against MD5 `cd738e16e2a19626d7cfa48801524f8c`.
 
 ## Scenarios
 
