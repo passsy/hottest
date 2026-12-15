@@ -205,9 +205,19 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         (uri) => uri.startsWith('package:$package/') ? 'lib/${uri.split('/').skip(1).join('/')}' : null,
       );
     }
+    final String lcov;
+    try {
+      lcov = await coverage.toLcov();
+    } on FormatException catch (error, stackTrace) {
+      stderr.writeln('Could not write coverage: ${error.message}');
+      if (options.verbose) stderr.writeln(stackTrace);
+      await resourceMonitor.stop();
+      await pool.exit();
+      return 1;
+    }
     File(coveragePath)
       ..parent.createSync(recursive: true)
-      ..writeAsStringSync(coverage.toLcov());
+      ..writeAsStringSync(lcov);
     phases['coverage'] = phase.elapsedMilliseconds;
     markPhase('coverage');
   }

@@ -619,6 +619,78 @@ void main() {
     expect(run.tests['sees fresh static and project cwd'], (result: 'success', skipped: false));
   });
 
+  test('coverage filters generated files and ignored lines across closed file isolates', () async {
+    fixture
+      ..write('lib/generated.g.dart', '// coverage:ignore-file\nint generated() => 42;\n')
+      ..write('lib/counted.dart', '''
+int first() => 1;
+int ignored() => 2; // coverage:ignore-line
+// coverage:ignore-start
+int skipped() => 3;
+// coverage:ignore-end
+int last() => 4;
+''');
+    for (final name in ['first', 'last']) {
+      fixture.write('test/${name}_coverage_test.dart', '''
+import 'package:fixture/counted.dart';
+import 'package:fixture/generated.g.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('$name', () {
+    expect($name(), isPositive);
+    expect(ignored() + generated(), 44);
+  });
+}
+''');
+    }
+    final run = await runHottest([
+      '--workers=1',
+      '--coverage',
+      'test/first_coverage_test.dart',
+      'test/last_coverage_test.dart',
+    ]);
+    expect(run.exitCode, 0, reason: run.combined);
+    final lcov = File('$projectRoot/coverage/lcov.info').readAsStringSync();
+    expect(lcov, 'SF:lib/counted.dart\nDA:1,1\nDA:6,1\nLF:2\nLH:2\nend_of_record\n');
+  });
+
+  test('a failed retry cannot hide the next passing retry’s hits in the same file', () async {
+    fixture
+      ..write('lib/retries.dart', '''
+int shared() => 1;
+int failedOnly() => 2;
+int untouched() => 3;
+''')
+      ..write('test/retries_test.dart', '''
+import 'dart:io';
+import 'package:fixture/retries.dart';
+import 'package:test/test.dart';
+
+void main() {
+  final marker = File('.retry_marker');
+  test('fails twice', () {
+    if (marker.existsSync()) {
+      expect(shared() + failedOnly(), 3);
+    }
+    fail('intentional');
+  });
+  test('crashes once', () {
+    if (!marker.existsSync()) {
+      marker.createSync();
+      exit(1);
+    }
+    expect(shared(), 1);
+  });
+}
+''');
+    final run = await runHottest(['--workers=1', '--coverage', 'test/retries_test.dart']);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.tests, {'fails twice': failed, 'crashes once': passed});
+    final lcov = File('$projectRoot/coverage/lcov.info').readAsStringSync();
+    expect(lcov, contains('SF:lib/retries.dart\nDA:1,1\nDA:2,0\nDA:3,0\nLF:3\nLH:1\n'));
+  });
+
   test('coverage excludes lines only hit in diagnostic alone-rechecks and includes passing flaky retries', () async {
     final marker = File('$projectRoot/.flaky_cov_marker');
     if (marker.existsSync()) {

@@ -552,6 +552,11 @@ class WorkerPool {
 
     drive = (int slot) async {
       await driveSlot(slot);
+      // A parked worker may have died while waiting for the queue to drain.
+      if (_workers[slot].hasExited) {
+        await _salvageCoverage(_workers[slot]);
+        return;
+      }
       if (!_workers[slot].isIdle) {
         return;
       }
@@ -959,7 +964,9 @@ class WorkerPool {
           try {
             for (final index in indices) {
               if (!worker.isIdle) break;
-              if (isOversized(worker)) {
+              // A failed retry can also mask a passing retry in this same
+              // file: its hits would already be in the next diff's baseline.
+              if (!cleanForCoverage || isOversized(worker)) {
                 worker = await replace(worker);
                 cleanForCoverage = true;
               }

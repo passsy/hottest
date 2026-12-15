@@ -2,6 +2,7 @@
 /// lcov, like `flutter test --coverage`.
 library;
 
+import 'package:coverage/coverage.dart';
 import 'package:vm_service/vm_service.dart';
 
 class LineCoverage {
@@ -35,10 +36,14 @@ class LineCoverage {
     }
   }
 
-  String toLcov() {
+  /// Applies the same ignore directives as Flutter once per merged source.
+  Future<String> toLcov() async {
+    final sources = {for (final entry in _hits.entries) Uri.base.resolve(entry.key).toString(): HitMap(entry.value)};
+    final filtered = sources.filterIgnored(ignoredLinesInFilesCache: {}, resolver: await Resolver.create());
     final buffer = StringBuffer();
     for (final path in _hits.keys.toList()..sort()) {
-      final lines = _hits[path]!;
+      final lines = filtered[Uri.base.resolve(path).toString()]?.lineHits;
+      if (lines == null) continue;
       final sorted = lines.keys.toList()..sort();
       buffer.writeln('SF:$path');
       for (final line in sorted) {

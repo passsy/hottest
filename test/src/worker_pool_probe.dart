@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
+import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -93,10 +94,14 @@ void main() {
   });
 
   test('worker pool lifecycle', () async {
-    final files = [for (var index = 0; index < 7; index++) 'test/pool/file_${index}_test.dart'];
+    final files = [for (var index = 0; index < 8; index++) 'test/pool/file_${index}_test.dart'];
+    (File('lib/work.dart')..createSync(recursive: true)).writeAsStringSync(
+      List.generate(files.length, (index) => 'int work$index() => $index;').join('\n'),
+    );
     for (final (index, file) in files.indexed) {
       (File(file)..createSync(recursive: true)).writeAsStringSync('''
 import 'dart:io';
+import 'package:fixture/work.dart';
 import 'package:test/test.dart';
 
 Future<void> waitFor(String gate) async {
@@ -108,7 +113,9 @@ Future<void> waitFor(String gate) async {
 Future<void> main() async {
   File('declaring').createSync();
   await waitFor('ready');
+  tearDownAll(() => File('closed_$index').createSync());
   test('work $index', () async {
+    expect(work$index(), $index);
     File('running_${index}_\$pid').createSync();
     await waitFor('release_$index');
   });
@@ -116,7 +123,7 @@ Future<void> main() async {
 ''');
     }
     final sdk = Sdk.dart(dartSdkOfHottest());
-    final options = Options.parse(['--workers=1']);
+    final options = Options.parse(['--workers=1', '--coverage']);
     await writeEntry(files, sdk: sdk);
     final wrapper = File('build/hottest/probe.dart')
       ..writeAsStringSync('''
@@ -215,22 +222,40 @@ Future<void> main() async {
     File('release_${survivor.index}').createSync();
     await waitUntil(() => pool.timeline.length == 2);
     File('release_${second.index}').createSync();
-    expect((await nextWorker()).pid, second.pid);
+    final continued = await nextWorker();
+    expect(continued.pid, second.pid);
     decisions.add((delta: 1, retireParked: false));
     final resumed = await nextWorker();
     expect(resumed.pid, first.pid);
     decisions.add((delta: -1, retireParked: true));
-    File('release_${resumed.index}').createSync();
+    File('release_${continued.index}').createSync();
     await waitUntil(() => pool.liveSlots == 1);
-    expect(pool.liveWorkerPids.single.pid, second.pid);
+    expect(pool.liveWorkerPids.single.pid, first.pid);
     decisions.add((delta: 1, retireParked: false));
-    await nextWorker();
-    expect(pool.liveWorkerPids.map((entry) => entry.workerId), unorderedEquals([2, 3]));
+    final replacement = await nextWorker();
+    expect(pool.liveWorkerPids.map((entry) => entry.workerId), unorderedEquals([0, 3]));
+    // The original worker has a snapshot from its first batch. Lose the
+    // process while parked, then drain the queue without resuming it.
+    decisions.add((delta: -1, retireParked: false));
+    File('release_${resumed.index}').createSync();
+    await waitUntil(File('closed_${resumed.index}').existsSync);
+    File('release_${replacement.index}').createSync();
+    expect((await nextWorker()).pid, replacement.pid);
+    expect(Process.killPid(first.pid), isTrue);
+    await waitUntil(() => pool.liveWorkerPids.length == 1);
     File('finish').createSync();
     final completed = await results;
     expect(decisions.hasListener, isFalse);
     expect(completed, hasLength(files.length));
     expect(completed.values.every((result) => result.passed), isTrue);
     expect(pool.workersUsed, 2);
+    final coverage = LineCoverage();
+    for (final report in await pool.coverage('fixture')) {
+      coverage.add(report, (uri) => uri == 'package:fixture/work.dart' ? 'lib/work.dart' : null);
+    }
+    final lcov = await coverage.toLcov();
+    for (final work in [first, second, continued]) {
+      expect(lcov, contains('DA:${work.index + 1},1\n'));
+    }
   }, timeout: const Timeout(Duration(minutes: 1)));
 }

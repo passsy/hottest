@@ -59,12 +59,22 @@ void main() {
       const file = 'test/recycle_test.dart';
       const count = 202;
       fixture
+        ..write('lib/recycle.dart', '''
+int first() => 1;
+int last() => 2;
+int cleanup() => 3;
+''')
         ..write(file, '''
+import 'package:fixture/recycle.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  tearDownAll(() => expect(cleanup(), 3));
   for (var index = 0; index < $count; index++) {
-    test('engine \$index', () {});
+    test('engine \$index', () {
+      if (index == 0) expect(first(), 1);
+      if (index == $count - 1) expect(last(), 2);
+    });
   }
 }
 ''')
@@ -83,6 +93,7 @@ void main() {
           '--workers=1',
           '--isolation=test',
           '--isolate-fonts',
+          '--coverage',
           file,
         ],
         workingDirectory: fixture.root,
@@ -93,6 +104,8 @@ void main() {
       expect(report['tests'], hasLength(count));
       final workers = (report['tests'] as List).cast<Map>().map((entry) => entry['worker'] as int).toSet();
       expect(workers.length, greaterThan(1));
+      final lcov = File('${fixture.root}/coverage/lcov.info').readAsStringSync();
+      expect(lcov, contains('SF:lib/recycle.dart\nDA:1,1\nDA:2,1\nDA:3,${workers.length}\nLF:3\nLH:3\n'));
       expect(workers, orderedEquals(List.generate(workers.length, (index) => index)));
     });
 

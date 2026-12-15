@@ -328,6 +328,14 @@ On CI (`CI` is set) and when the output is redirected, hottest prints a log inst
 
 Standard flags match `flutter test` and `dart test`: `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage`, `--dart-define`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.
 
+`--coverage` writes line coverage for the project's `lib/` to `coverage/lcov.info`.
+Like Flutter, hottest uses `package:coverage` to apply `// coverage:ignore-file`, `// coverage:ignore-line` and inclusive `// coverage:ignore-start` and `// coverage:ignore-end` ranges.
+An unmatched range marker fails the run unless the whole file is ignored.
+
+A line counts as hit if any worker ran it during the initial run or a passing flaky retry.
+Diagnostic reruns of failures are excluded.
+If a worker crashes, hits since its last successful snapshot can be lost.
+
 ---
 
 ## Worker timeline
