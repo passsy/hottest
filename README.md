@@ -55,7 +55,7 @@ On **GitHub Actions** with a restored cache, file isolation had the lower median
 <details>
 <summary><strong>All times, speedups and methodology</strong></summary>
 
-The [chart data](benchmark/highlights.csv) includes all 50 comparisons. M1 Max and Windows ranges span one cold, one warm and one after-edit run per configuration. Windows lotti lacks a complete `flutter test` baseline.
+The [chart data](benchmark/highlights.csv) includes all 53 comparisons. M1 Max and Windows ranges span one cold, one warm and one after-edit run per configuration.
 
 The lower hottest median in each row is **bold**. Speedups compare the median `flutter test` time with each hottest median using unrounded times. Small differences can fall within run-to-run variation.
 
@@ -93,37 +93,85 @@ The lower hottest median in each row is **bold**. Speedups compare the median `f
 
 ### Apple M1 Max
 
-File isolation finished faster on all five apps in a single warm comparison on a 10-core MacBook Pro with 32 GiB of RAM.
+A 10-core MacBook Pro with 32 GiB of RAM, one run per runner and scenario.
+The `flutter test` times are from November 29, 2026, the one-line-change times from December 12.
+hottest ran with default autoscaling and `CI=true`, mostly on [`e208975`](https://github.com/passsy/hottest/commit/e2089751f075c82c9676abd8216e97c052555b09).
 Both modes passed 66,835 tests and skipped 231 across the five suites.
 
-| App | `hottest` file | `hottest` test |
-| --- | ---: | ---: |
-| lotti | **236.925 s** | 603.947 s |
-| plezy | **31.922 s** | 46.332 s |
-| zulip | **19.349 s** | 23.360 s |
-| mhabit | **33.607 s** | 40.282 s |
-| wger | **18.888 s** | 23.952 s |
+**One line changed.**
 
-After warming the caches, we timed file isolation first and test isolation second on [`e208975`](https://github.com/passsy/hottest/commit/e2089751f075c82c9676abd8216e97c052555b09) with default autoscaling and `CI=true`.
-These [single runs](benchmark/samples.csv) are separate from the M5 Max and CI medians.
+| App | `flutter test` | `hottest` file | `hottest` test |
+| --- | ---: | ---: | ---: |
+| lotti | 3,118.8 s | **237.7 s · 13.1×** | 548.6 s · 5.7× |
+| plezy | 244.9 s | **40.3 s · 6.1×** | 55.6 s · 4.4× |
+| zulip | 53.8 s | **23.5 s · 2.3×** | 27.7 s · 1.9× |
+| mhabit | 116.0 s | **38.2 s · 3.0×** | 42.4 s · 2.7× |
+| wger | 76.0 s | **21.9 s · 3.5×** | 22.7 s · 3.3× |
+
+**Warm.**
+
+| App | `flutter test` | `hottest` file | `hottest` test |
+| --- | ---: | ---: | ---: |
+| lotti | 3,093.8 s | **236.9 s · 13.1×** | 603.9 s · 5.1× |
+| plezy | 237.0 s | **31.9 s · 7.4×** | 46.3 s · 5.1× |
+| zulip | 53.2 s | **19.3 s · 2.7×** | 23.4 s · 2.3× |
+| mhabit | 115.3 s | **33.6 s · 3.4×** | 40.3 s · 2.9× |
+| wger | 75.6 s | **18.9 s · 4.0×** | 24.0 s · 3.2× |
+
+**Cold.**
+
+| App | `flutter test` | `hottest` file | `hottest` test |
+| --- | ---: | ---: | ---: |
+| lotti | 3,498.9 s | **259.2 s · 13.5×** | 545.0 s · 6.4× |
+| plezy | 266.1 s | **64.4 s · 4.1×** | 75.1 s · 3.5× |
+| zulip | 64.0 s | 54.3 s · 1.2× | **36.1 s · 1.8×** |
+| mhabit | 132.4 s | 141.0 s · 0.9× | **54.6 s · 2.4×** |
+| wger | 89.4 s | 32.7 s · 2.7× | **31.5 s · 2.8×** |
+
+In the cold runs, the build hooks took 17.9 s on lotti, 17.3 s on zulip and 52.1 s on mhabit with file isolation, and under 0.1 s each with test isolation, which ran after it.
 
 ### Windows on AMD Ryzen 7 7840HS
 
-One successful warm run per mode on Windows with 8 physical cores, 16 logical processors and 15.3 GiB of RAM.
-Both modes used default autoscaling on [`d9efb98`](https://github.com/passsy/hottest/commit/d9efb9811c62398effb2d13d169c8bc8f50aafec) with `CI=true`.
-The compiler and asset caches were warm. Both modes had matching pass and skip counts with no failures or flakes.
+8 physical cores, 16 logical processors and 15.3 GiB of RAM, one run per runner and scenario.
+hottest used default autoscaling and `CI=true`, the warm runs on [`d9efb98`](https://github.com/passsy/hottest/commit/d9efb9811c62398effb2d13d169c8bc8f50aafec).
+All runs had matching pass and skip counts with no failures.
+File isolation retried one flaky test in the cold and one-line-change runs of wger and lotti, and counts it as passed.
 
-| App | Passed / skipped | File | File workers | Test | Test workers |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| plezy | 8,508 / 7 | 66.028 s | 7 | 92.032 s | 7 |
-| zulip | 3,903 / 22 | 38.796 s | 6 | 47.026 s | 7 |
-| mhabit | 2,649 / 20 | 66.482 s | 7 | 73.847 s | 7 |
-| wger | 2,200 / 0 | 42.083 s | 7 | 45.434 s | 7 |
-| lotti | 49,696 / 65 | 657.831 s | 4 | 1441.235 s | 3 |
+**One line changed.**
 
-Lotti’s first test-isolation run failed during recorder cleanup. We [fixed the teardown race](benchmark/README.md#lotti-on-windows) and repeated only test isolation. The file timing uses the original Windows fixture.
+| App | `flutter test` | `hottest` file | `hottest` test |
+| --- | ---: | ---: | ---: |
+| lotti¹ | 4,185.9 s | **570.7 s · 7.3×** | 1,645.7 s · 2.5× |
+| plezy | 254.2 s | **90.7 s · 2.8×** | 110.2 s · 2.3× |
+| zulip | 68.1 s | **47.6 s · 1.4×** | 60.3 s · 1.1× |
+| mhabit | 124.6 s | **89.4 s · 1.4×** | 92.3 s · 1.4× |
+| wger | 88.6 s | 106.4 s · 0.8× | **57.7 s · 1.5×** |
 
-See the [individual measurements](benchmark/samples.csv) and [Windows fixture patches](benchmark/README.md#patches).
+**Warm.**
+
+| App | `flutter test` | `hottest` file | `hottest` test |
+| --- | ---: | ---: | ---: |
+| lotti¹ | 3,718.8 s | **657.8 s · 5.7×** | 1,441.2 s · 2.6× |
+| plezy | 238.0 s | **66.0 s · 3.6×** | 92.0 s · 2.6× |
+| zulip | 66.3 s | **38.8 s · 1.7×** | 47.0 s · 1.4× |
+| mhabit | 127.0 s | **66.5 s · 1.9×** | 73.8 s · 1.7× |
+| wger | 88.8 s | **42.1 s · 2.1×** | 45.4 s · 2.0× |
+
+**Cold.**
+
+| App | `flutter test` | `hottest` file | `hottest` test |
+| --- | ---: | ---: | ---: |
+| lotti¹ | 3,975.8 s | **599.1 s · 6.6×** | 1,428.1 s · 2.8× |
+| plezy | 375.8 s | **114.9 s · 3.3×** | 126.4 s · 3.0× |
+| zulip | 141.9 s | **65.4 s · 2.2×** | 71.6 s · 2.0× |
+| mhabit | 283.9 s | **224.8 s · 1.3×** | 230.2 s · 1.2× |
+| wger | 156.1 s | 113.6 s · 1.4× | **92.9 s · 1.7×** |
+
+¹ A single `flutter test` run of lotti came close to exhausting the commit limit of this machine and was stopped. So `flutter test` ran the suite in four groups of files one after another, and the time is their sum.
+hottest ran the whole suite at once.
+Lotti’s first test-isolation run failed during recorder cleanup. We [fixed the teardown race](benchmark/README.md#lotti-on-windows) and repeated only test isolation.
+
+See the [Windows fixture patches](benchmark/README.md#patches).
 
 ### GitHub Actions
 
