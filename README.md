@@ -15,7 +15,7 @@
   hottest wins on everything around them.</sub>
 </p>
 
-Most of the time spent waiting on `flutter test` has nothing to do with your assertions. The runner boots a fresh `flutter_tester` process for every file, recompiles packages that did not change, re-bundles unchanged assets, and lets a single slow test file stall the rest of your CPU.
+Most of the time spent waiting on `flutter test` has nothing to do with your assertions. The runner boots a fresh `flutter_tester` process for every file, recompiles packages that did not change, re-bundles unchanged assets, and runs files in discovery order so a late slow test file leaves cores idle at the end.
 
 `hottest` is a drop-in replacement for `flutter test` and `dart test` that cuts out that overhead without touching your tests or `pubspec.yaml`. On lotti’s 49,761-test suite, a warm rerun on an M5 Max took **93.7 s with file isolation** and **188.7 s with test isolation**, compared with 1,550.1 s for `flutter test`.
 
@@ -210,22 +210,24 @@ See the [Windows fixture patches](benchmark/README.md#patches).
 
 Instead of changing how you write tests, `hottest` changes how the runner spends its time:
 
-### 1. Warm workers and longest-first scheduling
+### 1. Warm workers, adaptive scaling, and longest-first scheduling
 `flutter test` starts a new `flutter_tester` OS process for every single test file.
 
-`hottest` starts as a native executable (no `flutter` CLI boot lag), keeps a small pool of warm `flutter_tester` and Dart VM workers alive, and runs each test file in its own fresh lightweight engine or isolate. Using timings from earlier runs, it runs **failed files first** (so you see red immediately) and schedules the **longest files first** so workers finish together. Once every file has an owner, workers that finish their last file shut down to release memory. Watch mode keeps them ready for the next run. If one giant test file dominates a run, `hottest` warns you and suggests splitting it (or opting into `--isolation=test`).
+`hottest` starts as a native executable (no `flutter` CLI boot lag), keeps a pool of warm `flutter_tester` and Dart VM workers alive, and runs each test file in its own fresh lightweight engine or isolate. Using timings from earlier runs, it runs **failed files first** (so you see red immediately) and schedules the **longest files first** so workers finish together. Once every file has an owner, workers that finish their last file shut down to release memory. Watch mode keeps them ready for the next run. If one giant test file dominates a run, `hottest` names it and suggests splitting it (or opting into `--isolation=test`).
 
-### 2. Incremental compilation and two-tier kernel caching
-Instead of compiling each test file separately, `hottest` builds one combined entrypoint and compiles incrementally from the previous kernel, or skips compilation altogether when nothing changed. Test assets are bundled in parallel, and only when `pubspec.yaml`, `pubspec.lock`, or an asset changes.
+By default (outside `--watch`), `hottest` starts at three-quarters of available CPU cores (two on a 2-core machine, capped by available RAM for Flutter, and respecting Linux cgroup CPU and memory limits) and **scales workers automatically** during the run: adding workers when the CPU has room, soft-parking warm workers when the CPU saturates, and retiring or recycling Flutter workers to stay within the memory other processes leave over (down to a single worker if needed). Pass `-j` / `--workers` to set a ceiling (low memory can still reduce it); watch mode defaults to 4 workers.
 
-Kernels live in `~/.cache/hottest`:
-- **Per-checkout kernel** (`~/.cache/hottest/kernel`), keyed by checkout path, SDK, compile flags, and `pubspec.lock`. Files keep their real paths just like `flutter test`, so tests that inspect stack frames or `Platform.script` work as expected.
-- **Per-package kernels** (`~/.cache/hottest/packages`), so a `pubspec.lock` update, a new `git worktree`, or a clone into a fresh folder still skips recompiling unchanged packages and compiles only your code.
+### 2. Incremental compilation and three-level kernel caching
+`hottest` runs native build hooks first, then builds one combined test entrypoint and compiles incrementally from `build/hottest/entry.dill`—or skips compilation altogether when nothing changed. Flutter test assets are bundled in parallel with compilation, and only when `pubspec.yaml`, `pubspec.lock`, or an asset changes.
+
+When `build/` is empty (a new `git worktree`, a fresh clone, `flutter clean`, or a CI job), `hottest` falls back to its shared cache in `~/.cache/hottest`:
+- **Shared project kernel** (`~/.cache/hottest/kernel`), keyed by relative package path in the repository, SDK path, compile flags, and `pubspec.lock`—not the checkout path. Project libraries compile under a virtual root (`org-dartlang-root:///`) so every checkout of the same project reuses the kernel, while test files keep their real paths so stack frames and `Platform.script` work as expected. On macOS (APFS), cached kernels are copy-on-write cloned instead of taking disk space twice. Test timings are cached per project independently of SDK, flags, or lockfile so longest-first scheduling survives upgrades.
+- **Per-package kernels** (`~/.cache/hottest/packages`), shared across projects on the same SDK, so a `pubspec.lock` update or a new project still skips recompiling unchanged pub.dev and SDK packages and compiles only your code.
 
 ### 3. Hot-reloading `--watch` mode
-Keep `hottest --watch` running while you code. Both the compiler and the workers stay alive. Save a file in your project, a path dependency, the pub cache, or even the Flutter SDK, and `hottest` compiles just the diff and **hot-reloads it straight into the running workers**. If a change can't safely hot-reload (like a modified `final` initializer), the workers restart automatically.
+Keep `hottest --watch` running while you code. Both the compiler and the workers stay alive. Save a file in your project, a path dependency, the pub cache, or even the Flutter SDK, and `hottest` compiles just the diff and **hot-reloads it straight into the running workers**. Changes that can't safely hot-reload (like a modified `final` initializer), asset edits, or `pubspec.lock` / `package_config.json` updates restart the workers automatically. Press `Enter` to rerun, type text to change the `--name` filter, or `q` to quit.
 
-See [Ideas we tried and dropped](doc/discarded_ideas.md) for why we stopped splitting slow files automatically and which cache hits made compilation slower.
+See [How hottest caches kernels](doc/kernel_cache.md) for cache internals and [Ideas we tried and dropped](doc/discarded_ideas.md) for why we stopped splitting slow files automatically and which cache hits made compilation slower.
 
 ---
 
@@ -235,6 +237,8 @@ By default (`--isolation=file`), `hottest` runs every test file in its own fresh
 
 - **`--isolation=test`:** Runs every test in its own fresh lightweight Flutter engine or Dart isolate. Tests within a file can run in parallel across workers (useful when one large file stalls a run), and hidden order dependencies fail reliably on every run. Note that `setUpAll` / `tearDownAll` run per test in this mode.
 - **`--isolate-fonts`:** `flutter_tester` shares its native `FontCollection` across spawned engines with no API to unload fonts ([flutter/flutter#78997](https://github.com/flutter/flutter/issues/78997), [flutter/flutter#186925](https://github.com/flutter/flutter/issues/186925), [passsy/hottest#39](https://github.com/passsy/hottest/issues/39)), so fonts loaded via `FontLoader` / `loadFontFromList` persist across files by default to keep workers warm. Pass `--isolate-fonts` to recycle font-dirty Flutter workers at the active isolation boundary if a suite mixes custom font loading with tests that rely on Flutter's default square Ahem test font.
+- **Failure diagnosis and flake detection:** Under `--isolation=file`, each failed test is rechecked once alone in a fresh engine or isolate. If the first test of a file (or one whose worker crashed or hung) passes on rerun, it is reported as **flaky**. If a test fails after earlier tests in its file and passes alone, it **stays failed** (exit 1) so intra-file state leaks don't turn CI green, and for Flutter tests `hottest` lists the exact Flutter settings that differed at its start (such as `view.devicePixelRatio`, `view.physicalSize`, locale, text scale, brightness, platform override, or `timeDilation`). Under `--isolation=test`, every test already runs alone so failures are final without replay.
+- **Network access:** Non-loopback HTTP requests are blocked by default in all tests (widget tests keep Flutter's HTTP mock; `localhost` / loopback stays reachable). Pass `--allow-network` to allow external network access.
 
 ### Finding order-dependent tests with `--isolation=test`
 
@@ -260,7 +264,7 @@ Make each test set up what it needs and clean it up with `addTearDown` (or `setU
 
 ### Compatibility
 
-`hottest` supports `flutter_test_config.dart`, golden files, `@TestOn`, `@Timeout`, `@Skip`, `@Tags`, `dart_test.yaml`, pub workspaces, custom test bindings, and **macOS, Linux, and Windows**. It runs projects on **Flutter 3.19 / Dart 3.3 and newer**, compiling each project with the SDK its `pub get` ran with.
+`hottest` supports `flutter_test_config.dart`, golden files (including custom `goldenFileComparator`s), `@TestOn`, `@Timeout`, `@Skip`, `@Tags`, `dart_test.yaml` (`timeout`, `test_on`, `skip`, and tag overrides), native build hooks, pub workspaces, custom test bindings (sharing one worker pool), and **macOS, Linux, and Windows**. It runs projects on **Flutter 3.19 / Dart 3.3 and newer**, using the Flutter SDK `pub get` ran with (or `dart` on `PATH` for pure Dart packages; override with `--flutter-sdk`, `--dart-sdk`, `--flutter-command`, etc.).
 
 ---
 
@@ -320,13 +324,13 @@ hottest e2e                           # tests in another folder
 
 In an interactive terminal, exited workers disappear from the table and count towards **off** in the summary. Remaining workers keep their IDs. **TESTS** and the bar show completed tests in the current file. **LEFT** includes the running test and the rest of the file. With `--isolation=test`, workers can share a file, so **LEFT** counts only that worker's current batch. An **idle** worker can take work. A **parked** worker is paused by automatic scaling.
 
-A rolling timeline runs beside each file bar, `--live=workers` hides it. Each character represents 250 ms. Thin lines show finished tests, thick lines show a test in progress, and `×` marks a failure. When several tests finish in a cell, `┴` marks the one-second boundaries. **T/s** counts completions in the last four full cells. The **DONE** bar still tracks the file. The timeline fits 2–10 seconds depending on terminal width and falls back to the worker view below 55 columns. Add `--timeline` separately to save the HTML report.
+A rolling timeline runs beside each file bar, `--live=workers` hides it. Each character represents 250 ms. Thin lines show finished tests, thick lines show a test in progress, `×` marks a failure, `·` marks idle, and `┄` marks parked. When several tests finish in a cell, `┴` marks the one-second boundaries. **T/s** counts completions in the last four full cells. The **DONE** bar still tracks the file. The timeline fits 2–10 seconds depending on terminal width and falls back to the worker view below 55 columns (and to a compact running list on very small terminals). Add `--timeline` separately to save the HTML report.
 
-**CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. Memory is resident memory (RSS) in GB. The total includes the coordinator and all sampled workers, so shared pages can count more than once. **AGE** is the time spent on the current test.
+**CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. Memory is shown in GB—physical footprint on macOS (including compressed pages, like Activity Monitor), the larger of working set and private commit on Windows, and resident memory (RSS) on Linux. The total includes the coordinator and all sampled workers, so shared pages can count more than once. **AGE** is the time spent on the current test (shown on wider terminals).
 
-On CI (`CI` is set) and when the output is redirected, hottest prints a log instead, which `--live=log` also shows in a terminal. Each startup step gets a line with its time, compiling also with where the kernel came from. During the tests, a line each second counts the finished, failed and running tests and the workers, with the time left, CPU and memory, when the counts changed. A failure prints with its errors as it happens, a scaling step with its reason, and a test running longer than 20 s gets a line, again every 10 s until it ends.
+On CI (`CI` is set) and when the output is redirected, hottest prints a log instead, which `--live=log` also shows in a terminal. Each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores, memory used, and free memory. Failures print with their errors as they happen, worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (also available in interactive terminals with `--verbose`).
 
-Standard flags match `flutter test` and `dart test`: `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage`, `--dart-define`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.
+Standard flags match `flutter test` and `dart test`: `-n`/`--name`, `-t`/`--tags`, `-x`/`--exclude-tags`, `--exclude`, `-j`/`--workers` (`--concurrency`), `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage` (`--coverage-path`), `--dart-define`, `--dart-flags`, `--allow-network`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.
 
 ---
 
@@ -350,7 +354,7 @@ Gaps mean no test was recorded, even if the worker was busy.
 Hover over either resource chart to see CPU and RAM at the nearest sample, taken every 250 ms.
 Zooming updates the peaks to cover the visible interval.
 Hottest includes the coordinator and workers.
-Other usage is the system total minus Hottest, an estimate because RSS can count shared pages more than once and samples can differ in timing.
+Other usage is the system total minus Hottest, an estimate because per-process memory can count shared pages more than once and samples can differ in timing.
 On macOS, physical RAM usage includes non-free cache pages.
 On Linux, CPU reflects applicable CPU limits and RAM covers the host.
 Very short runs may finish between samples.
@@ -402,7 +406,7 @@ jobs:
 - **Save only on `main`:** Pull requests restore the default branch's cache and compile only their diff, without filling your repository's 10 GB cache limit and evicting your pub cache.
 - **Lockfile hash in the key:** Jobs restore a kernel with matching dependencies first, and fall back to the newest entry after a dependency change so unchanged package kernels still hit.
 - **Using `--total-shards`?** Include the shard in both keys (e.g. `hottest-${{ runner.os }}-shard${{ matrix.shard }}-…`) so parallel shards don't race to save under the same key.
-- **Checkout paths:** Kernels store absolute test paths like `flutter test`. GitHub runners reuse the same checkout path across jobs so the app kernel stays valid; runners that check out to a random path each time will still reuse the package kernels.
+- **Checkout paths:** Project libraries compile under a virtual root, so the shared project kernel works across different checkout paths—runners that check out to a random path each time still reuse the project kernel and only recompile the test files (which keep their real paths) and any changed libraries. GitHub runners reuse the same checkout path across jobs, so even test files hit.
 
 </details>
 
@@ -412,4 +416,4 @@ jobs:
 
 Flutter developers spend far too much time watching `flutter test` boot processes, recompile unchanged packages, and wait on one long file running on a single core.
 
-Warm workers, incremental kernel caches, and moving tests to idle workers shouldn't require a third-party test runner. **I'd love to see the best parts of `hottest` land in `flutter test` and `dart test`.** Until then, give it a spin on your suite and [open an issue](https://github.com/passsy/hottest/issues) with your numbers or ideas.
+Warm workers, incremental kernel caches, longest-first scheduling, and parallel per-test isolation shouldn't require a third-party test runner. **I'd love to see the best parts of `hottest` land in `flutter test` and `dart test`.** Until then, give it a spin on your suite and [open an issue](https://github.com/passsy/hottest/issues) with your numbers or ideas.
