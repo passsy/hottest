@@ -30,6 +30,7 @@ irm https://raw.githubusercontent.com/passsy/hottest/main/install.ps1 | iex
 ```bash
 cd my_flutter_app
 hottest                             # run everything in test/
+hottest --isolation=test            # isolate & parallelize individual tests
 hottest --watch                     # hot-reload edits on every save
 hottest --watch --name="checkout"   # fast loop on matching tests
 ```
@@ -315,6 +316,7 @@ No changes to your project's `pubspec.yaml` or tests are needed:
 cd my_flutter_app
 
 hottest                               # run all tests in test/
+hottest --isolation=test              # isolate & parallelize every test across workers
 hottest --timeline                    # visualize how workers share the tests
 hottest --watch                       # hot-reload on every save
 hottest --live=workers                # hide the rolling timeline beside each file bar
@@ -333,6 +335,80 @@ A rolling timeline runs beside each file bar, `--live=workers` hides it. Each ch
 On CI (`CI` is set) and when the output is redirected, hottest prints a log instead, which `--live=log` also shows in a terminal. Each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores, memory used, and free memory. Failures print with their errors as they happen, worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (also available in interactive terminals with `--verbose`).
 
 Standard flags match `flutter test` and `dart test`: `-n`/`--name`, `-t`/`--tags`, `-x`/`--exclude-tags`, `--exclude`, `-j`/`--workers` (`--concurrency`), `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage` (`--coverage-path`), `--dart-define`, `--dart-flags`, `--allow-network`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.
+
+<details>
+<summary><strong>Full CLI reference (<code>hottest -h</code>)</strong></summary>
+
+```text
+Runs the tests of a Flutter or Dart project in warm workers.
+
+Usage: hottest [options] [paths...]
+       hottest upgrade [version]    Install the latest release, or that one.
+       hottest cache [clean | max-size [size]]
+                                    Show, delete or limit the kernel cache.
+
+Run it in the project, after pub get. Without paths it runs test/, paths
+may name test files or folders anywhere in the project, like e2e/.
+Options take their value as --name=<value> or --name <value>, a flag turns
+off as --no-<flag>, and -- ends the options.
+
+Select tests
+  -n, --name=<text>             Only tests whose name contains the text.
+  --exclude=<file>[,<file>]     Leave out these test files.
+  -t, --tags=<selector>         Only tests whose tags match, repeatable.
+  -x, --exclude-tags=<selector> Leave out tests whose tags match, repeatable.
+  --total-shards=<n>            Split the tests into n shards,
+  --shard-index=<i>             and run shard i, from 0.
+  --test-randomize-ordering-seed=<n|random>
+                                Shuffle the tests with this seed.
+
+Run
+  --watch                       Keep running: hot reload saved files and rerun.
+  -j, --workers=<n>             Maximum workers. Low memory can reduce this.
+                                Default starts at 3 per 4 cores and adapts.
+                                Watch mode defaults to 4.
+                                Also --concurrency, like flutter test.
+  --isolation=<file|test>       file: a file's tests one after another in a fresh
+                                isolate or engine, like flutter test (default).
+                                test: every test in a fresh isolate or engine of
+                                its own. Runs a file's tests in parallel and
+                                catches hidden dependencies between tests.
+  --isolate-fonts               Recycle Flutter workers that loaded custom fonts
+                                (FontLoader / loadFontFromList) before the next
+                                test or file. Off by default for speed.
+  --allow-network               Let tests reach the network, which they can't
+                                by default. Widget tests keep Flutter's mock.
+  --dart-define=<KEY=value>     Like flutter test, repeatable.
+  --dart-flags=<flags>          Flags for the Dart VM of the workers.
+  --force-compile               Compile even when no source changed.
+
+Report
+  --verbose                     Print where the time went.
+  --coverage                    Write coverage/lcov.info.
+  --coverage-path=<path>        Write the coverage there instead.
+  --live=<timeline|workers|log> Show worker progress with a rolling test timeline
+                                (default) or without, in interactive terminals.
+                                log prints the plain log of CI and pipes, a line
+                                per second, failures, scaling and slow tests.
+  --timeline                    Write build/hottest/timeline.html with test spans,
+                                worker CPU and memory. Refreshes on watch runs.
+  --timeline-path=<path>        Write the timeline there instead.
+  --file-reporter=<json|junit>:<path>
+                                Also write the results to a file, repeatable.
+
+SDK, by default the one pub get ran with
+  --flutter-sdk=<folder>        --dart-sdk=<folder>
+  --flutter-binary=<path>       --dart-binary=<path>
+  --flutter-command=<command>   --dart-command=<command>, like "puro flutter"
+
+  -h, --help                    Print this.
+      --version                 Print the version of hottest.
+
+Once a day, hottest looks for a new release and says so after a run, not on
+CI and not with HOTTEST_NO_UPDATE_CHECK set.
+```
+
+</details>
 
 ---
 
@@ -391,7 +467,7 @@ jobs:
             hottest-${{ runner.os }}-${{ hashFiles('**/pubspec.lock') }}-
             hottest-${{ runner.os }}-
 
-      - run: hottest --file-reporter=junit:build/reports/tests.xml
+      - run: hottest --file-reporter=junit:build/reports/tests.xml  # add --isolation=test if your tests are independent
 
       - uses: actions/cache/save@v4
         if: always() && github.ref == 'refs/heads/main'
