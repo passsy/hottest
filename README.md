@@ -34,6 +34,8 @@ hottest --watch                     # hot-reload edits on every save
 hottest --watch --name="checkout"   # fast loop on matching tests
 ```
 
+By default, `hottest` runs tests file by file like `flutter test`. If your tests are truly isolated, try `hottest --isolation=test`—scheduling individual tests across workers can shave even more seconds off, especially on high-CPU machines ([details](#isolation-and-shared-state)).
+
 > [!NOTE]
 > `hottest` started as an experiment, but it is production-ready and built for real suites and CI today. The goal is to prove these ideas in practice so the Flutter and Dart teams can bring the best of them directly into `flutter test` and `dart test`.
 
