@@ -507,10 +507,14 @@ class WorkerPool {
           (Platform.isMacOS && pid != null ? macFootprintBytes(pid) : null) ??
           (Platform.isWindows && pid != null ? windowsProcessStat(pid)?.rssBytes : null) ??
           sample?.workers[worker.id.value]?.rssBytes;
+      if (worker.baselineBytes == null && bytes != null && bytes <= minBytesBeforeRecycle) {
+        worker.baselineBytes = bytes;
+      }
       return concurrency.shouldRecycleFlutterWorker(
         engines: worker.enginesSpawned,
         totalMemoryBytes: totalMemoryBytes,
         workerBytes: bytes,
+        baselineBytes: worker.baselineBytes,
         budgetBytes: workerMemoryBudget(
           totalMemoryBytes: totalMemoryBytes,
           workerBytes: sample?.rssBytes ?? bytes ?? 0,
@@ -663,8 +667,11 @@ class WorkerPool {
           } else if (_sdk.isFlutter && isolation == Isolation.test) {
             // History may come from file isolation, where a 1 ms test
             // reused its engine. In test isolation lotti can retain 230 MiB
-            // per engine. Check again after at most four, even on a fast file.
-            maxBatch = (maxEnginesBeforeRecycle - _workers[slot].enginesSpawned).clamp(1, 4);
+            // per engine. Run one engine first to record a clean baseline,
+            // then check again after at most four, even on a fast file.
+            maxBatch = _workers[slot].enginesSpawned == 0
+                ? 1
+                : (maxEnginesBeforeRecycle - _workers[slot].enginesSpawned).clamp(1, 4);
           } else {
             maxBatch = 100;
           }
@@ -1397,12 +1404,14 @@ class WorkerConcurrency {
     required int engines,
     required int? totalMemoryBytes,
     int? workerBytes,
+    int? baselineBytes,
     int? budgetBytes,
     int? workerCount,
   }) {
     final workers = max(1, max(live, workerCount ?? 0));
     final measured = workerBytes != null && budgetBytes != null;
-    final floor = engines <= 1 ? minBytesBeforeRecycle : measuredWorkerFloor;
+    final baselineFloor = baselineBytes == null ? 0 : baselineBytes + minRecycleGrowthBytes;
+    final floor = max(engines <= 1 ? minBytesBeforeRecycle : measuredWorkerFloor, baselineFloor);
     if (measured && workerBytes > max(floor, budgetBytes ~/ workers)) {
       return true;
     }

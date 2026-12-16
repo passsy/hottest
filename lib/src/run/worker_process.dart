@@ -258,6 +258,10 @@ class Worker {
   /// only freed when it exits, also across the reruns of `--watch`.
   int enginesSpawned = 0;
 
+  /// Memory measured after this worker's first engine, so tight memory does
+  /// not thrash-recycle a worker before it has grown past its fresh footprint.
+  int? baselineBytes;
+
   /// The file of the last test sent to this worker.
   String? lastFile;
 

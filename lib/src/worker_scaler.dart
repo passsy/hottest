@@ -303,6 +303,11 @@ const minBytesBeforeRecycle = 1536 * 1024 * 1024;
 /// share. A light suite can then fit 12 workers in less than 9 GiB.
 const measuredWorkerFloor = 512 << 20;
 
+/// Growth above a worker's first-engine baseline before recycling under tight
+/// memory. Recycling sooner only replaces the worker with another of the same
+/// size.
+const minRecycleGrowthBytes = 256 << 20;
+
 /// Engines after which a worker is recycled in any case.
 const maxEnginesBeforeRecycle = 200;
 

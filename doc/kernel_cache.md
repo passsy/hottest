@@ -137,10 +137,9 @@ A checkout that has its `build/` stays on level 1 after a lockfile change: the c
 - **Seed:** a compile starts from the newest kernel of each package and compiles the rest from source.
 - **Fill:** if a package has no kernel holding what the program reached, hottest compiles the whole program a second time, split by package.
   - lichess takes 18.3 s for that, longer than a cold compile, and writes 144 package kernels.
-  - On a developer machine the fill runs in the background after hottest exits.
+  - On a developer machine the fill runs in the background after hottest exits, at low priority.
   - On CI it runs only when the cache is kept (`kernel/` or `packages/` exists), inside the job, at low priority next to the tests.
     A cold lichess CI job took 71.9 s with the fill against 71.4 s without, because the fill ends before the tests do.
-    On Windows it runs inside the run.
   - It always recompiles everything, because compiling only the missing packages crashes the frontend server of Flutter 3.47.
     One missing kernel costs as much as fifty.
 - **Markers:** a `.covered` file records that an existing kernel already holds what this program reaches, so the same run skips the fill next time.

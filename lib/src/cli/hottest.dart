@@ -10,6 +10,7 @@ import 'package:hottest/src/embedded_sources.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/windows_resources.dart';
 
 const usage = '''
 Runs the tests of a Flutter or Dart project in warm workers.
@@ -153,11 +154,19 @@ Future<void> fillPackageKernelsInBackground() async {
   final executable = Platform.resolvedExecutable;
   final script = Platform.script.toFilePath();
   // A native executable is its own script, the VM needs the snapshot.
+  final isNative = Platform.isWindows ? script.toLowerCase() == executable.toLowerCase() : script == executable;
   final arguments = [
-    if (script != executable) ...[...Platform.executableArguments, script],
+    if (!isNative) ...[...Platform.executableArguments, script],
     ...hottestArguments,
     '$fillAfterFlag=$pid',
   ];
+  if (Platform.isWindows) {
+    // On Windows, ProcessStartMode.detached launches with DETACHED_PROCESS and
+    // NUL stdio (bInheritHandles = FALSE), so pipes do not wait for it.
+    final child = await Process.start(executable, arguments, mode: ProcessStartMode.detached);
+    setWindowsProcessBelowNormalPriority(child.pid);
+    return;
+  }
   // A detached process keeps the stdout of this one, so `hottest | tee`
   // would wait for it. Its own goes to a log instead.
   final log = File('$outDir/cache_packages.log').absolute.path;
@@ -171,8 +180,13 @@ Future<void> fillPackageKernelsInBackground() async {
 }
 
 Future<void> fillPackageKernelsAfterExit(int parent, Options options) async {
-  while (Process.runSync('kill', ['-0', '$parent']).exitCode == 0) {
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+  if (Platform.isWindows) {
+    setWindowsProcessBelowNormalPriority(pid);
+    await waitForWindowsProcessExit(parent);
+  } else {
+    while (Process.runSync('kill', ['-0', '$parent']).exitCode == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
   }
   final sdk = Sdk.locate(options.sdk);
   final sources = File('$outDir/entry${options.dillSuffix}.dill.sources');

@@ -9,6 +9,7 @@ import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/windows_resources.dart';
 
 /// The kernel of each package in `~/.cache/hottest/packages`, for a checkout
 /// that has no kernel of its own yet: a worktree, a fresh clone, another
@@ -213,7 +214,7 @@ class PackageKernels {
       ];
       final ProcessResult result;
       if (Platform.isWindows) {
-        result = await Process.run(sdk.aotRuntime, arguments);
+        result = await runWindowsLowPriorityProcess(sdk.aotRuntime, arguments);
       } else {
         result = await Process.run('nice', ['-n', '10', sdk.aotRuntime, ...arguments]);
       }

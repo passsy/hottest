@@ -149,8 +149,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         if (isCachePersisted) {
           cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
         }
-      } else if (Platform.isWindows) {
-        cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
       } else {
         await fillPackageKernelsInBackground();
       }

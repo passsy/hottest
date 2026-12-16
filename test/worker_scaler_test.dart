@@ -557,6 +557,32 @@ MemFree:        16000000 kB
     expect(recycle(2, 500 << 20, budgetGb: 2), isFalse);
   });
 
+  test('does not thrash-recycle a worker before it grows past its first-engine baseline', () {
+    const mb = 1024 * 1024;
+    final scheduler = FileScheduler({
+      'first': [0],
+    }, expectedMs: (_) => 100000);
+    final pool = WorkerConcurrency(scheduler, live: 1);
+    bool recycle(int engines, int workerMb, {int baselineMb = 730, int budgetMb = 400}) =>
+        pool.shouldRecycleFlutterWorker(
+          engines: engines,
+          totalMemoryBytes: 16 * gb,
+          workerBytes: workerMb * mb,
+          baselineBytes: baselineMb * mb,
+          budgetBytes: budgetMb * mb,
+        );
+    // Tight budget (400 MiB) below the worker's fresh 730 MiB baseline:
+    // stays alive until it actually grows by > minRecycleGrowthBytes (256 MiB).
+    expect(recycle(2, 740), isFalse);
+    expect(recycle(20, 730 + 256), isFalse);
+    expect(recycle(21, 730 + 257), isTrue);
+    // Hard engine ceiling still recycles even without memory growth.
+    expect(recycle(maxEnginesBeforeRecycle, 740), isTrue);
+    // When budget share is higher than baseline + growth, share still governs.
+    expect(recycle(10, 1200, budgetMb: 2048), isFalse);
+    expect(recycle(10, 2049, budgetMb: 2048), isTrue);
+  });
+
   test('starts only as many workers as fit the memory that is left', () {
     int affordable(int? availableGb) =>
         affordableWorkers(13, totalMemoryBytes: 64 * gb, availableBytes: availableGb == null ? null : availableGb * gb);
