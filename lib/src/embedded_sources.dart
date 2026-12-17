@@ -2,7 +2,7 @@
 // ignore_for_file: leading_newlines_in_multiline_strings
 
 /// The version of hottest, from its pubspec.yaml.
-const hottestVersion = '0.2.0';
+const hottestVersion = '0.3.0';
 
 /// Sources hottest writes into a project, by their path in the checkout.
 const embeddedSources = <String, String>{

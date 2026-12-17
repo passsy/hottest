@@ -1,42 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-- On CI and in redirected output, hottest prints a log instead of a dot per test, and `--live=log` shows it in a terminal.
-  Each startup step says what it took, compiling also where the kernel came from.
-  A line each second counts the finished, failed and running tests and the workers, with the time left, CPU and memory. Failures print with their errors as they happen, scaling steps with their reason, and a test that runs longer than 20 s gets a line every 10 s.
-
-- On two CPUs, automatic scaling starts with two workers when there are enough files and memory for both.
-
-- **Breaking** Every test runs in a fresh isolate or engine of its own by default (`--isolation=test`), so a test passes or fails the same, whichever tests ran before it and whichever worker runs it.
-  `--isolation=file` runs the tests of a file one after another in one isolate or engine, like `flutter test`.
-  That is faster for thousands of tests that take a millisecond, but a test can see state the tests before it left behind.
-  It replaces `--isolate-files` and `--fresh-worker-per-test` of 0.2.0, which started a fresh worker process per file or per test.
-- Runs the build hooks before it bundles the assets, not at the same time ([#18](https://github.com/passsy/hottest/issues/18)).
-  `flutter test` runs the hooks again for the bundle, so a hook that writes into its package directory, like `liquid_glass_renderer`'s shader bundle, failed when both wrote the same file.
-  The bundle still builds while the tests compile.
-- `--watch` compiles again once a compile error is fixed. It stopped reacting to saves, and `q` no longer quit.
-- `--watch` ends a compile that fails on a package pub get has not added yet with "Run pub get".
-- Workers receive their initial file list over stdin. Large suites could previously fail to start on Linux with `Argument list too long` when one worker's file paths exceeded 128 KiB.
-- A tearDownAll that crashes its worker (`exit()`, a native crash) is reported at the end of the run, with the worker's output.
-  The tests of its file keep their results, and the test of the next file no longer fails or turns flaky for it.
-- **Breaking** `--check-static-state` is gone.
-  Every test file runs in an engine or isolate of its own, so no state leaks from one file into the next.
-  The tests of a file no longer share state either, see `--isolation`.
-- A test file that installs another test binding, or whose main only throws after other files declared, shares the warm workers with the other files.
-  It declares alone in a fresh engine or isolate instead of in a worker process of its own, and no longer leaves `own_worker.json`, `other_binding.json` or `declares_binding.json` behind.
-- A Flutter test that fails only without the tests before it, or only after them, says which of Flutter's settings differed at its start, like `view.devicePixelRatio: 3.0 alone, 1.0 after the tests before it`.
-  It covers the sizes, paddings and pixel ratios of the views, a surface size, locale, text scale, brightness and the other platform values, the platform override and the time dilation.
-  The advice for such a test no longer suggests `setUp`: each test creates what it needs and cleans it up with `addTearDown`.
-- `--coverage` keeps the lines of tests that ran in a worker before it hung or crashed.
-  They were missing from `lcov.info`, as the coverage of a worker was read only at its end.
-- Runs test files outside `test/`, like `flutter test` does: `hottest e2e` or `hottest tool/a_test.dart`.
-  It stopped with "is not in test/". Each file gets the `flutter_test_config.dart` closest to it, and reports name it by its path in the project.
-  A path outside the project stops with "is not in the project".
-  Timings and shared set-ups saved by an earlier version are learned again on the first run.
-- Keeps the workers within the memory other processes leave over.
-  The limit was 55% of the machine's RAM, however much a VM or a local model already held, and on macOS it did not count compressed memory.
-  Short of memory, hottest now goes down to a single worker, and with `--isolation=test` it restarts a Flutter worker that outgrew its share.
+- **Breaking** Every test file runs in its own fresh lightweight Flutter engine or Dart isolate inside warm workers by default (`--isolation=file`), resetting `Directory.current` between files. Slow files are no longer split automatically; hottest warns when a single file dominates a run instead.
+  Pass `--isolation=test` to run every test in its own fresh engine or isolate in parallel and catch hidden order dependencies.
+  Replaces `--isolate-files`, `--fresh-worker-per-test`, and `--check-static-state` from 0.2.0.
+- Added `--isolate-fonts` to recycle Flutter workers that loaded custom fonts (`FontLoader` / `loadFontFromList`) at the active isolation boundary ([#39](https://github.com/passsy/hottest/issues/39)).
+- Adaptive worker scaling and memory guard: starts at 3/4 of available cores (2 on 2-core machines, respecting Linux cgroup CPU and memory limits), adds workers when CPU has room, soft-parks warm workers when CPU saturates, retires idle workers once all files are claimed, and scales down (to 1 worker if needed) to stay within the memory other processes leave over (counting compressed memory on macOS and private commit on Windows). Recycles Flutter workers that outgrow their memory share without thrash-recycling fresh workers below their first-engine baseline.
+- Runs Windows package-kernel filling detached at below-normal priority after hottest exits, matching macOS and Linux.
+- Interactive terminals now show a live worker table with per-file progress, CPU/RAM usage, and a rolling 250 ms test timeline by default (`--live=timeline`; `--live=workers` hides the timeline).
+- On CI and redirected output (or with `--live=log` in a terminal), prints a structured log instead of dots: startup step durations, per-second progress counts with workers, time left, CPU, memory and free RAM, failures with errors as they happen, worker scaling steps with reasons, and slow-test lines after 20 s (then every 10 s).
+- Added `--timeline` (`--timeline-path`) to write an offline interactive HTML worker timeline (`build/hottest/timeline.html`) with test spans, scheduling decisions, and CPU/RAM charts.
+- Fixed `--coverage` crashing with `Service connection disposed` on exited workers ([#8](https://github.com/passsy/hottest/issues/8), [#30](https://github.com/passsy/hottest/issues/30)).
+- `--coverage` now honors `// coverage:ignore-file`, `// coverage:ignore-line`, and `// coverage:ignore-start` / `ignore-end` using Flutter's `package:coverage` parser ([#37](https://github.com/passsy/hottest/issues/37)), preserves coverage from workers that hang, crash, or exit while parked, and stops failed retries from masking hits of later passing retries in the same file.
+- Runs test files outside `test/`, like `hottest e2e` or `hottest tool/a_test.dart`, using the closest `flutter_test_config.dart`, including in `--watch`.
+- Test files with custom bindings share the main worker pool by declaring alone in a fresh engine or isolate.
+- A Flutter test that fails after earlier tests in its file and passes alone lists the exact Flutter settings that differed at its start (sizes, pixel ratios, locale, text scale, brightness, platform override, `timeDilation`).
+- Runs group `tearDownAll` when leaving a group before the next sibling group, and reports a `tearDownAll` that crashes its worker without losing its file's test results.
+- Workers receive their initial file list over stdin, fixing `Argument list too long` on Linux for large suites.
+- Runs native build hooks before bundling assets ([#18](https://github.com/passsy/hottest/issues/18)) and fixes native build hooks failing on Windows.
+- Fixed `--watch` hanging after a compile error, missing edits in subdirectories on Linux, and ending compiles missing a pub package with "Run pub get".
 
 ## 0.2.0
 
