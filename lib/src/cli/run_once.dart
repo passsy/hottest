@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
 
+import 'package:coverage/coverage.dart' show Resolver;
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
@@ -216,6 +217,31 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     File(coveragePath)
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(lcov);
+    final perTestPath = Platform.environment['HOTTEST_COVERAGE_PER_TEST'];
+    if (perTestPath != null) {
+      // One lcov with a TN: record per test, which genhtml shows per test.
+      final buffer = StringBuffer();
+      final resolver = await Resolver.create();
+      final ignoredLines = <String, List<List<int>>?>{};
+      for (final MapEntry(key: test, value: reports)
+          in pool.perTestCoverage.entries.toList()..sort((a, b) => a.key.compareTo(b.key))) {
+        final perTest = LineCoverage();
+        for (final report in reports) {
+          perTest.add(
+            report,
+            (uri) => uri.startsWith('package:$package/') ? 'lib/${uri.split('/').skip(1).join('/')}' : null,
+          );
+        }
+        final name = test.replaceAll(RegExp(r'\s'), ' ');
+        buffer.write(
+          (await perTest.toLcov(resolver: resolver, ignoredLines: ignoredLines)).replaceAll('SF:', 'TN:$name\nSF:'),
+        );
+      }
+      File(perTestPath)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(buffer.toString());
+      stdout.writeln('Coverage of ${pool.perTestCoverage.length} tests in $perTestPath');
+    }
     phases['coverage'] = phase.elapsedMilliseconds;
     markPhase('coverage');
   }

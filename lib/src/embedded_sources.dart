@@ -288,6 +288,54 @@ typedef _DartEngineStart = ({
   Future<void> Function(Future<void> Function() testMain) testExecutable,
 });
 
+/// Experiment: each file or test of a Dart package in a new isolate group
+/// of its own, so its coverage counters start at zero, see
+/// `HOTTEST_COVERAGE_PER_TEST`. The isolate's name tells hottest whose
+/// coverage it is.
+final bool _newGroupPerUnit = Platform.environment['HOTTEST_NEW_GROUP'] == 'true';
+
+Future<Isolate> _spawnDartEngine(_DartEngineStart start, SendPort onExit) {
+  if (!_newGroupPerUnit) {
+    return Isolate.spawn<_DartEngineStart>(
+      _startDartEngine,
+      start,
+      onExit: onExit,
+      errorsAreFatal: false,
+      debugName: start.file,
+    );
+  }
+  final single = start.singleTest;
+  // A new group runs the worker's own kernel again, whose main hands the
+  // message to runDartEngine. Closures can't cross groups, so it sends data.
+  return Isolate.spawnUri(
+    Platform.script,
+    const [],
+    [start.file, start.locate, start.reportDeclarations, single?.index, single?.position, single?.expectedName, start.replies],
+    packageConfig: Isolate.packageConfigSync,
+    onExit: onExit,
+    errorsAreFatal: false,
+    debugName: 'hottest-unit ${jsonEncode([start.file, single?.expectedName])}',
+  );
+}
+
+/// The main of an isolate group that [_spawnDartEngine] started.
+void runDartEngine(
+  Future<void> Function() testMain,
+  Future<void> Function(Future<void> Function() testMain) testExecutable,
+  Object? message,
+) {
+  final m = message! as List<Object?>;
+  _startDartEngine((
+    file: m[0]! as String,
+    locate: m[1]! as bool,
+    reportDeclarations: m[2]! as bool,
+    singleTest: m[3] == null ? null : (index: m[3]! as int, position: m[4]! as int, expectedName: m[5] as String?),
+    replies: m[6]! as SendPort,
+    testMain: testMain,
+    testExecutable: testExecutable,
+  ));
+}
+
 void _startDartEngine(_DartEngineStart start) {
   // Pure Dart has no Flutter test binding that replaces HttpOverrides.global,
   // so avoid the loopback WebSocket.connect probe on every spawned isolate.
@@ -383,8 +431,7 @@ class _FileEngine {
         _free(routePtr.cast());
       }
     } else {
-      isolate = await Isolate.spawn<_DartEngineStart>(
-        _startDartEngine,
+      isolate = await _spawnDartEngine(
         (
           file: file,
           locate: locate,
@@ -394,9 +441,7 @@ class _FileEngine {
           testMain: testMain,
           testExecutable: testExecutable,
         ),
-        onExit: onExit.sendPort,
-        errorsAreFatal: false,
-        debugName: file,
+        onExit.sendPort,
       );
     }
     final iterator = StreamIterator(replies);
@@ -465,8 +510,7 @@ class _FileEngine {
         _free(routePtr.cast());
       }
     } else {
-      isolate = await Isolate.spawn<_DartEngineStart>(
-        _startDartEngine,
+      isolate = await _spawnDartEngine(
         (
           file: file,
           locate: false,
@@ -476,9 +520,7 @@ class _FileEngine {
           testMain: testMain,
           testExecutable: testExecutable,
         ),
-        onExit: onExit.sendPort,
-        errorsAreFatal: false,
-        debugName: file,
+        onExit.sendPort,
       );
     }
     final iterator = StreamIterator(replies);

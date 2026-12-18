@@ -519,6 +519,52 @@ class Worker {
     return true;
   }
 
+  /// The test this worker ran last, for per-test coverage, see
+  /// `HOTTEST_COVERAGE_PER_TEST`.
+  String? lastTest;
+
+  /// Experiment: the coverage of each isolate group a Dart worker starts per
+  /// file or test (`HOTTEST_NEW_GROUP`), taken while it pauses on exit.
+  /// [onReport] gets the isolate's name, see `_spawnDartEngine`.
+  Future<void> coverageOnExit(String package, void Function(String name, vm.SourceReport report) onReport) async {
+    final service = await _connect();
+    await service.setFlag('pause_isolates_on_exit', 'true');
+    service.onDebugEvent.listen((event) async {
+      final isolate = event.isolate;
+      if (event.kind != vm.EventKind.kPauseExit || isolate?.id == null) {
+        return;
+      }
+      try {
+        final name = isolate!.name ?? '';
+        if (name.startsWith('hottest-unit ')) {
+          onReport(
+            name.substring('hottest-unit '.length),
+            await service.getSourceReport(
+              isolate.id!,
+              [vm.SourceReportKind.kCoverage],
+              reportLines: true,
+              forceCompile: true,
+              libraryFilters: ['package:$package/'],
+            ),
+          );
+        }
+      } on Object catch (error) {
+        stderr.writeln('per-test coverage of ${isolate!.name} failed: $error');
+      } finally {
+        try {
+          await service.resume(isolate!.id!);
+        } on Object {
+          // Gone meanwhile.
+        }
+      }
+    });
+    try {
+      await service.streamListen(vm.EventStreams.kDebug);
+    } on vm.RPCError {
+      // Already listened.
+    }
+  }
+
   /// Line coverage of the libraries of [package] so far.
   ///
   /// Without [forceCompile] it is cheaper but has no misses for functions

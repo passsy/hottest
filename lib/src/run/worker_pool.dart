@@ -261,6 +261,12 @@ class WorkerPool {
   Future<Worker> _spawn({Set<String> shard = const {}}) async {
     final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
     _allWorkers.add(worker);
+    if (_perTestCoverage && !_sdk.isFlutter) {
+      await worker.coverageOnExit(packageName(), (name, report) {
+        final [file as String, test as String?] = jsonDecode(name) as List<Object?>;
+        (perTestCoverage[test ?? file] ??= []).add(report);
+      });
+    }
     return worker;
   }
 
@@ -662,7 +668,7 @@ class WorkerPool {
           // Wait for that result before sending another RUN to this worker.
           final checkFontsPerTest = _sdk.isFlutter && _options.isolateFonts && isolation == Isolation.test;
           final int maxBatch;
-          if (checkFontsPerTest) {
+          if (checkFontsPerTest || _processPerTest) {
             maxBatch = 1;
           } else if (_sdk.isFlutter && isolation == Isolation.test) {
             // History may come from file isolation, where a 1 ms test
@@ -690,7 +696,7 @@ class WorkerPool {
               (isolation == Isolation.test || worker.loadedFontsFile != batchFile);
           // A file's tests stay in one worker with --isolation=file.
           final startsUnit = isolation == Isolation.test || worker.lastFile != batchFile;
-          if (fontsStale || (startsUnit && isOversized(worker))) {
+          if (fontsStale || (startsUnit && isOversized(worker)) || (_processPerTest && worker.lastTest != null)) {
             // flutter_tester's native FontCollection is shared across Spawn()ed
             // engines in the same worker process and cannot be cleared
             // (flutter/flutter#78997, flutter/flutter#186925, passsy/hottest#39),
@@ -782,6 +788,7 @@ class WorkerPool {
             }
             results[index] = result;
             lastIndexOnSlot[slot] = index;
+            worker.lastTest = names[index];
             if (result.fontsLoaded) {
               worker.loadedFontsFile = file;
             }
@@ -1156,6 +1163,23 @@ class WorkerPool {
   /// Coverage of workers that already exited.
   final List<vm.SourceReport> _finishedCoverage = [];
 
+  /// Experiment: coverage per test, by its full name, when
+  /// `HOTTEST_COVERAGE_PER_TEST` names where to write it. A Dart worker
+  /// starts an isolate group per test (`HOTTEST_NEW_GROUP`), a Flutter
+  /// worker process runs a single test.
+  final Map<String, List<vm.SourceReport>> perTestCoverage = {};
+
+  static final bool _perTestCoverage = Platform.environment['HOTTEST_COVERAGE_PER_TEST'] != null;
+
+  bool get _processPerTest => _perTestCoverage && _sdk.isFlutter;
+
+  void _addPerTest(Worker worker, vm.SourceReport report) {
+    final test = worker.lastTest;
+    if (_processPerTest && test != null) {
+      (perTestCoverage[test] ??= []).add(report);
+    }
+  }
+
   /// Workers whose full coverage has already been collected.
   final Set<Worker> _coverageCollected = {};
 
@@ -1167,7 +1191,9 @@ class WorkerPool {
       return;
     }
     worker.coverageSnapshot = null;
-    _finishedCoverage.add(await worker.coverage(packageName()));
+    final report = await worker.coverage(packageName());
+    _finishedCoverage.add(report);
+    _addPerTest(worker, report);
   }
 
   /// Whether the first snapshot of this pool is underway, which tells what
@@ -1258,6 +1284,7 @@ class WorkerPool {
     }
     if (report != null) {
       _finishedCoverage.add(report);
+      _addPerTest(worker, report);
     }
   }
 
