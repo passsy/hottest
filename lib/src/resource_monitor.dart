@@ -6,6 +6,9 @@ import 'dart:math';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/windows_resources.dart';
 
+/// System memory pressure level reported by the OS.
+enum MemoryPressure { normal, warn, critical }
+
 /// One point-in-time CPU and RAM sample across the coordinator, all live
 /// worker processes, and (when available) total system CPU.
 class ResourceSample {
@@ -19,6 +22,7 @@ class ResourceSample {
     this.systemCpuCores,
     this.systemMemoryBytes,
     this.availableMemoryBytes,
+    this.memoryPressure,
   });
 
   /// Milliseconds since the test run started.
@@ -51,6 +55,9 @@ class ResourceSample {
   /// Memory the machine can still hand out without swapping.
   final int? availableMemoryBytes;
 
+  /// OS memory pressure level, when reported (macOS `kern.memorystatus_vm_pressure_level`).
+  final MemoryPressure? memoryPressure;
+
   Map<String, Object?> toJson() => {
     'tMs': tMs,
     'cpuCores': _round2(cpuCores),
@@ -58,6 +65,9 @@ class ResourceSample {
     'coordinatorCpuCores': _round2(coordinatorCpuCores),
     'coordinatorRssBytes': coordinatorRssBytes,
     if (systemCpuCores != null) 'systemCpuCores': _round2(systemCpuCores!),
+    if (systemMemoryBytes != null) 'systemMemoryBytes': systemMemoryBytes,
+    if (availableMemoryBytes != null) 'availableMemoryBytes': availableMemoryBytes,
+    if (memoryPressure != null) 'memoryPressure': memoryPressure!.name,
     'workers': {
       for (final MapEntry(:key, :value) in workers.entries)
         '$key': {'cpuCores': _round2(value.cpuCores), 'rssBytes': value.rssBytes},
@@ -104,6 +114,42 @@ class TestTimelineEntry {
 /// Raw OS sample of one process.
 typedef ProcessStat = ({int pid, int rssBytes, double pcpu, int cpuTimeMs});
 
+/// Abstracts OS CPU, process, and memory reads so [ResourceMonitor] can be
+/// driven deterministically in unit tests and full scaling simulations.
+abstract interface class ResourceSampler {
+  double? systemCpuCores(int tMs);
+  int? systemMemoryBytes();
+  int? memoryHeadroomBytes({MemoryPressure? pressure});
+  MemoryPressure? memoryPressure();
+  Future<List<ProcessStat>> processStats(List<int> pids);
+  int processMemoryBytes(ProcessStat stat);
+}
+
+class _OsResourceSampler implements ResourceSampler {
+  _OsResourceSampler({required int processors}) : _systemCpu = _SystemCpuSampler(processors: processors);
+
+  final _SystemCpuSampler _systemCpu;
+
+  @override
+  double? systemCpuCores(int tMs) => _systemCpu.sample(tMs);
+
+  @override
+  int? systemMemoryBytes() => _systemMemoryBytes();
+
+  @override
+  int? memoryHeadroomBytes({MemoryPressure? pressure}) => unusedMemoryBytes(pressure: pressure);
+
+  @override
+  MemoryPressure? memoryPressure() => currentMemoryPressure();
+
+  @override
+  Future<List<ProcessStat>> processStats(List<int> pids) => _readProcessStats(pids);
+
+  @override
+  int processMemoryBytes(ProcessStat stat) =>
+      Platform.isMacOS ? macFootprintBytes(stat.pid) ?? stat.rssBytes : stat.rssBytes;
+}
+
 /// Periodically samples CPU core usage and memory of the coordinator,
 /// all live worker processes, and total machine CPU with negligible overhead.
 class ResourceMonitor {
@@ -114,15 +160,25 @@ class ResourceMonitor {
     this.sampleMemory = false,
     this.keepHistory = true,
     num? processors,
+    ResourceSampler? sampler,
+    int? coordinatorPid,
+    int Function()? nowMs,
   }) : cpuCapacity = processors?.toDouble() ?? availableCpuCapacity(),
-       _systemCpu = _SystemCpuSampler(processors: processors?.ceil() ?? availableProcessors());
+       _sampler = sampler ?? _OsResourceSampler(processors: processors?.ceil() ?? availableProcessors()),
+       _coordinatorPid = coordinatorPid ?? pid,
+       _nowMs = nowMs ?? (() => clock.elapsedMilliseconds);
 
   final Stopwatch clock;
   final Iterable<({int workerId, int pid})> Function() liveWorkers;
   final Duration interval;
   final bool sampleMemory;
   final double cpuCapacity;
-  final _SystemCpuSampler _systemCpu;
+  final ResourceSampler _sampler;
+  final int _coordinatorPid;
+  final int Function() _nowMs;
+
+  /// Current monitor clock reading in milliseconds.
+  int get nowMs => _nowMs();
 
   double? clampSystemCpu(double? cores) => cores?.clamp(0.0, cpuCapacity);
 
@@ -151,6 +207,10 @@ class ResourceMonitor {
     await _inFlight;
   }
 
+  /// Collects a single sample immediately. Useful for deterministic tests and
+  /// simulations without wall-clock timers.
+  Future<void> sampleOnce() => _sample();
+
   void _triggerSample() {
     if (_stopped || _inFlight != null) {
       return;
@@ -163,12 +223,12 @@ class ResourceMonitor {
     for (final entry in liveWorkers()) {
       workersByPid[entry.pid] = entry.workerId;
     }
-    final pids = [pid, ...workersByPid.keys];
-    _prev.removeWhere((processId, _) => processId != pid && !workersByPid.containsKey(processId));
-    final tMs = clock.elapsedMilliseconds;
-    final systemMemory = sampleMemory ? _systemMemoryBytes() : null;
-    final rawSystemCpu = _systemCpu.sample(tMs);
-    final stats = await _readProcessStats(pids);
+    final pids = [_coordinatorPid, ...workersByPid.keys];
+    _prev.removeWhere((processId, _) => processId != _coordinatorPid && !workersByPid.containsKey(processId));
+    final tMs = _nowMs();
+    final systemMemory = sampleMemory ? _sampler.systemMemoryBytes() : null;
+    final rawSystemCpu = _sampler.systemCpuCores(tMs);
+    final stats = await _sampler.processStats(pids);
     if (stats.isEmpty) {
       return;
     }
@@ -178,7 +238,7 @@ class ResourceMonitor {
     var coordinatorRss = 0;
     final perWorker = <int, ({double cpuCores, int rssBytes})>{};
     for (final stat in stats) {
-      final bytes = Platform.isMacOS ? macFootprintBytes(stat.pid) ?? stat.rssBytes : stat.rssBytes;
+      final bytes = _sampler.processMemoryBytes(stat);
       final previous = _prev[stat.pid];
       final double cpuCores;
       if (previous != null && tMs > previous.tMs && stat.cpuTimeMs >= previous.cpuTimeMs) {
@@ -188,7 +248,7 @@ class ResourceMonitor {
       }
       _prev[stat.pid] = (tMs: tMs, cpuTimeMs: stat.cpuTimeMs);
 
-      if (stat.pid == pid) {
+      if (stat.pid == _coordinatorPid) {
         coordinatorCpu = cpuCores;
         coordinatorRss = bytes;
         continue;
@@ -205,6 +265,7 @@ class ResourceMonitor {
     // (Linux `ps time` has 1-second resolution and oscillates per 500ms sample;
     // AdaptiveWorkerScaler compares window averages instead).
     final systemCpu = clampSystemCpu(rawSystemCpu);
+    final pressure = _sampler.memoryPressure();
     if (!keepHistory) samples.clear();
     samples.add(
       ResourceSample(
@@ -216,7 +277,8 @@ class ResourceMonitor {
         workers: perWorker,
         systemCpuCores: systemCpu,
         systemMemoryBytes: systemMemory,
-        availableMemoryBytes: unusedMemoryBytes(),
+        availableMemoryBytes: _sampler.memoryHeadroomBytes(pressure: pressure),
+        memoryPressure: pressure,
       ),
     );
   }
@@ -239,26 +301,70 @@ class ResourceMonitor {
     return samples.fold<int>(0, (sum, s) => sum + s.rssBytes) ~/ samples.length;
   }
 
+  double? get peakSystemCpuCores => samples.fold<double?>(
+    null,
+    (best, s) => s.systemCpuCores == null ? best : (best == null ? s.systemCpuCores : max(best, s.systemCpuCores!)),
+  );
+
+  int? get peakSystemMemoryBytes => samples.fold<int?>(
+    null,
+    (best, s) =>
+        s.systemMemoryBytes == null ? best : (best == null ? s.systemMemoryBytes : max(best, s.systemMemoryBytes!)),
+  );
+
+  int? get minAvailableMemoryBytes => samples.fold<int?>(
+    null,
+    (lowest, s) => s.availableMemoryBytes == null
+        ? lowest
+        : (lowest == null ? s.availableMemoryBytes : min(lowest, s.availableMemoryBytes!)),
+  );
+
+  Map<String, int> get memoryPressureCounts {
+    final counts = <MemoryPressure, int>{};
+    for (final sample in samples) {
+      final pressure = sample.memoryPressure;
+      if (pressure != null) {
+        counts[pressure] = (counts[pressure] ?? 0) + 1;
+      }
+    }
+    return {
+      for (final level in MemoryPressure.values)
+        if (counts[level] case final count?) level.name: count,
+    };
+  }
+
   Map<String, Object?> toJson({
     required int processors,
     required int workers,
     required int totalMs,
     required int testsMs,
     required List<TestTimelineEntry> tests,
-  }) => {
-    'meta': {
-      'processors': processors,
-      'workers': workers,
-      'totalMs': totalMs,
-      'testsMs': testsMs,
-      'avgCpuCores': _round2(avgCpuCores),
-      'peakCpuCores': _round2(peakCpuCores),
-      'avgRssBytes': avgRssBytes,
-      'peakRssBytes': peakRssBytes,
-    },
-    'samples': [for (final sample in samples) sample.toJson()],
-    'tests': [for (final entry in tests) entry.toJson()],
-  };
+    int? totalMemoryBytes,
+  }) {
+    final peakSysCpu = peakSystemCpuCores;
+    final peakSysMem = peakSystemMemoryBytes;
+    final minAvailMem = minAvailableMemoryBytes;
+    final pressureCounts = memoryPressureCounts;
+    return {
+      'meta': {
+        'processors': processors,
+        'workers': workers,
+        'totalMs': totalMs,
+        'testsMs': testsMs,
+        if (totalMemoryBytes != null) 'totalMemoryBytes': totalMemoryBytes,
+        'avgCpuCores': _round2(avgCpuCores),
+        'peakCpuCores': _round2(peakCpuCores),
+        if (peakSysCpu != null) 'peakSystemCpuCores': _round2(peakSysCpu),
+        'avgRssBytes': avgRssBytes,
+        'peakRssBytes': peakRssBytes,
+        if (peakSysMem != null) 'peakSystemMemoryBytes': peakSysMem,
+        if (minAvailMem != null) 'minAvailableMemoryBytes': minAvailMem,
+        if (pressureCounts.isNotEmpty) 'memoryPressureCounts': pressureCounts,
+      },
+      'samples': [for (final sample in samples) sample.toJson()],
+      'tests': [for (final entry in tests) entry.toJson()],
+    };
+  }
 }
 
 /// Samples total active CPU cores on Windows, macOS (via Mach `host_statistics`) and
@@ -475,6 +581,60 @@ final _procPidRusage = DynamicLibrary.process()
     .lookupFunction<Int32 Function(Int32, Int32, Pointer<Void>), int Function(int, int, Pointer<Void>)>(
       'proc_pid_rusage',
     );
+final _macSysctlByName = DynamicLibrary.process()
+    .lookupFunction<
+      Int32 Function(Pointer<Uint8>, Pointer<Void>, Pointer<IntPtr>, Pointer<Void>, IntPtr),
+      int Function(Pointer<Uint8>, Pointer<Void>, Pointer<IntPtr>, Pointer<Void>, int)
+    >('sysctlbyname');
+
+/// Maps macOS `kern.memorystatus_vm_pressure_level` (1=normal, 2=warn, 4=critical)
+/// to [MemoryPressure].
+MemoryPressure? macMemoryPressureFromLevel(int? level) {
+  if (level == null || level <= 0) {
+    return null;
+  }
+  if (level >= 4) {
+    return MemoryPressure.critical;
+  }
+  if (level >= 2) {
+    return MemoryPressure.warn;
+  }
+  return MemoryPressure.normal;
+}
+
+int? _macSysctlInt32(String name) {
+  final nameBuf = _macMalloc(name.length + 1).cast<Uint8>();
+  final valueBuf = _macMalloc(4).cast<Int32>();
+  final lenBuf = _macMalloc(sizeOf<IntPtr>()).cast<IntPtr>();
+  if (nameBuf == nullptr || valueBuf == nullptr || lenBuf == nullptr) {
+    if (nameBuf != nullptr) {
+      _macFree(nameBuf.cast());
+    }
+    if (valueBuf != nullptr) {
+      _macFree(valueBuf.cast());
+    }
+    if (lenBuf != nullptr) {
+      _macFree(lenBuf.cast());
+    }
+    return null;
+  }
+  try {
+    for (var i = 0; i < name.length; i++) {
+      nameBuf[i] = name.codeUnitAt(i);
+    }
+    nameBuf[name.length] = 0;
+    lenBuf.value = 4;
+    return _macSysctlByName(nameBuf, valueBuf.cast(), lenBuf, nullptr, 0) == 0 ? valueBuf.value : null;
+  } finally {
+    _macFree(nameBuf.cast());
+    _macFree(valueBuf.cast());
+    _macFree(lenBuf.cast());
+  }
+}
+
+/// Current OS memory pressure level, or null on platforms without one.
+MemoryPressure? currentMemoryPressure() =>
+    Platform.isMacOS ? macMemoryPressureFromLevel(_macSysctlInt32('kern.memorystatus_vm_pressure_level')) : null;
 
 /// `ri_phys_footprint` of [processId], the memory Activity Monitor shows. RSS
 /// leaves out compressed pages, so under pressure it shrinks while the process
@@ -493,21 +653,27 @@ int? macFootprintBytes(int processId) {
 }
 
 /// Memory the machine, or the container hottest runs in, can still hand out.
-int? unusedMemoryBytes() {
+int? unusedMemoryBytes({MemoryPressure? pressure}) {
   final total = availableMemoryBytes();
   if (total == null) {
     return null;
   }
   if (Platform.isMacOS) {
+    // Fall back to the strict zero-compression estimate when kernel pressure
+    // cannot be read, since counting inactive pages relies on the pressure gate.
+    final macPressure = pressure ?? currentMemoryPressure() ?? MemoryPressure.warn;
     // HOST_VM_INFO64, the start of vm_statistics64_data_t.
     return _macStatistics(
       4,
       38,
       (info) => macAvailableMemoryBytes(
         pageSize: _macPageSize,
-        free: info[0] - info[23],
+        free: info[0],
+        speculative: info[23],
+        inactive: info[2],
         purgeable: info[22],
         fileBacked: info[34],
+        pressure: macPressure,
       ),
       statistics: _hostStatistics64,
     );
@@ -519,14 +685,36 @@ int? unusedMemoryBytes() {
   return used == null ? null : total - used;
 }
 
-/// Estimate reclaimable RAM without assuming that any anonymous pages can
-/// be compressed. This must also hold before the first worker starts.
+/// Estimate reclaimable RAM on macOS without double-counting inactive
+/// file-backed pages, gated on the kernel's memory pressure level.
+///
+/// In Mach `vm_statistics64`, `active + inactive + speculative` equals
+/// `external (fileBacked) + internal (anonymous)`, so `inactive` overlaps
+/// `fileBacked` (and `purgeable` can overlap `inactive`). Under `normal`
+/// pressure, taking the larger of `free - speculative + purgeable + fileBacked`
+/// and `free + inactive` avoids double-counting while still counting cold
+/// inactive pages and excluding active apps, wired, and compressed pages.
+/// Under `warn` and `critical` pressure, returns the strict zero-compression
+/// estimate `free - speculative + purgeable + fileBacked` so logs and
+/// `resources.json` keep real measurements while budget consumers enforce
+/// `MemoryPressure.critical` directly.
 int macAvailableMemoryBytes({
   required int pageSize,
   required int free,
   required int purgeable,
   required int fileBacked,
-}) => (free + purgeable + fileBacked) * pageSize;
+  int speculative = 0,
+  int inactive = 0,
+  MemoryPressure pressure = MemoryPressure.normal,
+}) {
+  final freeWithoutSpeculative = max<int>(0, free - speculative);
+  final strict = freeWithoutSpeculative + purgeable + fileBacked;
+  if (pressure != MemoryPressure.normal) {
+    return strict * pageSize;
+  }
+  final nonActive = max<int>(0, free) + max<int>(0, inactive);
+  return max<int>(strict, nonActive) * pageSize;
+}
 
 /// A parent with a higher limit can have less room because of siblings.
 int? linuxMemoryHeadroom(Iterable<String> directories, String? Function(String) read) {
@@ -576,6 +764,23 @@ int? linuxUsedMemoryBytes(String meminfo) {
   return used < 0 ? null : used * 1024;
 }
 
+/// Used memory in bytes in the same scope as [availableMemoryBytes] and
+/// [linuxMemoryHeadroom]: the container's used memory when a cgroup v2 limit
+/// caps this process, or host `MemTotal - MemAvailable` otherwise.
+int? linuxSystemMemoryBytes(Iterable<String> directories, String? Function(String) read) {
+  final meminfo = read('/proc/meminfo') ?? '';
+  final limit = tightestMemoryLimit(directories, read);
+  if (limit == null) {
+    return linuxUsedMemoryBytes(meminfo);
+  }
+  final total = usableMemoryBytes(meminfo: meminfo, memoryMax: '$limit');
+  final headroom = linuxMemoryHeadroom(directories, read);
+  if (total == null || headroom == null) {
+    return null;
+  }
+  return max(0, total - headroom);
+}
+
 final _macPageSize = DynamicLibrary.process().lookupFunction<Int32 Function(), int Function()>('getpagesize')();
 
 int? _systemMemoryBytes() {
@@ -583,7 +788,7 @@ int? _systemMemoryBytes() {
     return windowsPhysicalMemory(used: true);
   }
   if (Platform.isLinux) {
-    return linuxUsedMemoryBytes(_readFileOrNull('/proc/meminfo') ?? '');
+    return linuxSystemMemoryBytes(memoryCgroups, _readFileOrNull);
   }
   if (Platform.isMacOS) {
     final total = availableMemoryBytes();

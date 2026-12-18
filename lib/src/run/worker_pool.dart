@@ -111,13 +111,15 @@ class WorkerPool {
   /// take a while, like Flutter's own that asks Skia Gold. Returns the names
   /// of the tests.
   Future<List<String>> start() async {
-    final affordable = _sdk.isFlutter
-        ? affordableWorkers(
-            _options.workers,
-            totalMemoryBytes: availableMemoryBytes(),
-            availableBytes: unusedMemoryBytes(),
-          )
-        : _options.workers;
+    final pressure = _sdk.isFlutter && _options.memoryGuard ? currentMemoryPressure() : null;
+    final affordable = startupWorkerCount(
+      requestedWorkers: _options.workers,
+      isFlutter: _sdk.isFlutter,
+      memoryGuard: _options.memoryGuard,
+      totalMemoryBytes: _sdk.isFlutter && _options.memoryGuard ? availableMemoryBytes() : null,
+      availableBytes: _sdk.isFlutter && _options.memoryGuard ? unusedMemoryBytes(pressure: pressure) : null,
+      pressure: pressure,
+    );
     final shards = _shard(allFiles, max(1, min(affordable, allFiles.length)));
     final workers = await Future.wait([for (final shard in shards) _spawn(shard: shard)]);
     _workers.addAll(workers);
@@ -492,14 +494,7 @@ class WorkerPool {
     // Whether [worker] has to make room before it runs more engines, see
     // flutterEnginesBeforeRecycle.
     bool isOversized(Worker worker) {
-      if (!_sdk.isFlutter || worker.enginesSpawned == 0) {
-        return false;
-      }
-      var sample = resourceMonitor?.samples.lastOrNull;
-      if (sample != null && resourceMonitor!.clock.elapsedMilliseconds - sample.tMs > 5000) {
-        // Too old to tell how large the worker is.
-        sample = null;
-      }
+      final sample = freshResourceSample(resourceMonitor);
       // A fast batch can spawn many engines before the next periodic
       // sample. On macOS and Windows we can read it without ps.
       final pid = worker.samplingPid;
@@ -507,20 +502,24 @@ class WorkerPool {
           (Platform.isMacOS && pid != null ? macFootprintBytes(pid) : null) ??
           (Platform.isWindows && pid != null ? windowsProcessStat(pid)?.rssBytes : null) ??
           sample?.workers[worker.id.value]?.rssBytes;
-      if (worker.baselineBytes == null && bytes != null && bytes <= minBytesBeforeRecycle) {
-        worker.baselineBytes = bytes;
+      if (_sdk.isFlutter && worker.enginesSpawned > 0 && _options.memoryGuard) {
+        worker.baselineBytes = recordWorkerBaseline(
+          currentBaselineBytes: worker.baselineBytes,
+          enginesSpawned: worker.enginesSpawned,
+          workerBytes: bytes,
+        );
       }
-      return concurrency.shouldRecycleFlutterWorker(
-        engines: worker.enginesSpawned,
+      return shouldRecycleWorker(
+        concurrency: concurrency,
+        isFlutter: _sdk.isFlutter,
+        memoryGuard: _options.memoryGuard,
+        enginesSpawned: worker.enginesSpawned,
         totalMemoryBytes: totalMemoryBytes,
         workerBytes: bytes,
         baselineBytes: worker.baselineBytes,
-        budgetBytes: workerMemoryBudget(
-          totalMemoryBytes: totalMemoryBytes,
-          workerBytes: sample?.rssBytes ?? bytes ?? 0,
-          availableBytes: sample?.availableMemoryBytes ?? unusedMemoryBytes(),
-        ),
-        workerCount: sample?.workers.length,
+        sample: sample,
+        fallbackAvailableBytes: unusedMemoryBytes,
+        fallbackPressure: currentMemoryPressure,
       );
     }
 
@@ -634,7 +633,7 @@ class WorkerPool {
                 readySlots.add(slot);
                 break;
               }
-              if (concurrency.retireParked && !keepsWorkers) {
+              if (shouldRetireParkedWorker(concurrency, keepsWorkers: keepsWorkers)) {
                 await _retire(parkedWorker);
                 return;
               }
@@ -834,15 +833,17 @@ class WorkerPool {
       rampUp();
     }
     var decisions = scaleDecisions;
-    if (decisions == null && resourceMonitor != null && (!keepsWorkers || _sdk.isFlutter)) {
-      final scaler = AdaptiveWorkerScaler(
-        processors: resourceMonitor.cpuCapacity,
-        baseWorkers: _options.workers,
-        // --workers is a ceiling, only a lack of memory lowers it.
-        maxWorkers: _options.autoScaleWorkers ? null : _options.workers,
-        totalMemoryBytes: availableMemoryBytes(),
-        isFlutter: _sdk.isFlutter,
-      );
+    final scaler = decisions == null
+        ? createWorkerScaler(
+            resourceMonitor: resourceMonitor,
+            keepsWorkers: keepsWorkers,
+            isFlutter: _sdk.isFlutter,
+            options: _options,
+            totalMemoryBytes: availableMemoryBytes(),
+          )
+        : null;
+    if (scaler != null) {
+      final monitor = resourceMonitor!;
       final runClock = Stopwatch()..start();
       decisions = Stream.periodic(
         const Duration(seconds: 1),
@@ -854,8 +855,8 @@ class WorkerPool {
           liveWorkerCount: keepsWorkers ? concurrency.active : concurrency.live,
           remainingWorkMs: scheduler.remainingMs,
           claimableWork: scheduler.claimableWork,
-          samples: resourceMonitor.samples,
-          sampleClockMs: resourceMonitor.clock.elapsedMilliseconds,
+          samples: monitor.samples,
+          sampleClockMs: monitor.nowMs,
         ),
       );
     }
@@ -1435,4 +1436,120 @@ class WorkerConcurrency {
     scheduler.notifyChanged();
     return max(0, decision.delta - _parked.length);
   }
+}
+
+/// How many workers a pool starts with, applying [affordableWorkers] only for
+/// Flutter runs with the memory guard enabled.
+int startupWorkerCount({
+  required int requestedWorkers,
+  required bool isFlutter,
+  required bool memoryGuard,
+  required int? totalMemoryBytes,
+  required int? availableBytes,
+  MemoryPressure? pressure,
+}) {
+  if (!isFlutter || !memoryGuard) {
+    return requestedWorkers;
+  }
+  return affordableWorkers(
+    requestedWorkers,
+    totalMemoryBytes: totalMemoryBytes,
+    availableBytes: availableBytes,
+    pressure: pressure,
+  );
+}
+
+/// Returns the latest sample from [monitor] if it is within [maxAgeMs] of the
+/// monitor's current clock, or null when missing or stale.
+ResourceSample? freshResourceSample(ResourceMonitor? monitor, {int maxAgeMs = 5000}) {
+  if (monitor == null) {
+    return null;
+  }
+  final sample = monitor.samples.lastOrNull;
+  if (sample == null || monitor.nowMs - sample.tMs > maxAgeMs) {
+    return null;
+  }
+  return sample;
+}
+
+/// Captures a worker's baseline footprint once when none is recorded yet and
+/// the worker either just ran its first engine or still sits below
+/// [minBytesBeforeRecycle].
+int? recordWorkerBaseline({
+  required int? currentBaselineBytes,
+  required int enginesSpawned,
+  required int? workerBytes,
+}) {
+  if (currentBaselineBytes != null || workerBytes == null) {
+    return currentBaselineBytes;
+  }
+  if (enginesSpawned == 1 || workerBytes <= minBytesBeforeRecycle) {
+    return workerBytes;
+  }
+  return null;
+}
+
+/// Whether a worker should be recycled before starting its next isolated unit.
+bool shouldRecycleWorker({
+  required WorkerConcurrency concurrency,
+  required bool isFlutter,
+  required bool memoryGuard,
+  required int enginesSpawned,
+  required int? totalMemoryBytes,
+  required int? workerBytes,
+  required int? baselineBytes,
+  required ResourceSample? sample,
+  required int? Function({MemoryPressure? pressure}) fallbackAvailableBytes,
+  required MemoryPressure? Function() fallbackPressure,
+}) {
+  if (!isFlutter || enginesSpawned == 0) {
+    return false;
+  }
+  if (!memoryGuard) {
+    return enginesSpawned >= maxEnginesBeforeRecycle;
+  }
+  final pressure = sample?.memoryPressure ?? fallbackPressure();
+  final available = sample?.availableMemoryBytes ?? fallbackAvailableBytes(pressure: pressure);
+  return concurrency.shouldRecycleFlutterWorker(
+    engines: enginesSpawned,
+    totalMemoryBytes: totalMemoryBytes,
+    workerBytes: workerBytes,
+    baselineBytes: baselineBytes,
+    budgetBytes: workerMemoryBudget(
+      totalMemoryBytes: totalMemoryBytes,
+      workerBytes: sample?.rssBytes ?? workerBytes ?? 0,
+      availableBytes: available,
+      pressure: pressure,
+    ),
+    workerCount: sample?.workers.length,
+  );
+}
+
+/// Whether a parked worker should exit to free memory instead of staying warm.
+bool shouldRetireParkedWorker(WorkerConcurrency concurrency, {required bool keepsWorkers}) =>
+    concurrency.retireParked && !keepsWorkers;
+
+/// Creates the [AdaptiveWorkerScaler] for a run, or null when neither
+/// auto-scaling nor memory-driven retirement applies (watch mode without
+/// Flutter memory guard, or no [resourceMonitor]).
+AdaptiveWorkerScaler? createWorkerScaler({
+  required ResourceMonitor? resourceMonitor,
+  required bool keepsWorkers,
+  required bool isFlutter,
+  required Options options,
+  required int? totalMemoryBytes,
+}) {
+  final needsMemoryWatch = isFlutter && options.memoryGuard;
+  if (resourceMonitor == null || (keepsWorkers && !needsMemoryWatch)) {
+    return null;
+  }
+  return AdaptiveWorkerScaler(
+    processors: resourceMonitor.cpuCapacity,
+    baseWorkers: options.workers,
+    // --workers is a ceiling, only a lack of memory lowers it.
+    maxWorkers: options.autoScaleWorkers ? null : options.workers,
+    totalMemoryBytes: totalMemoryBytes,
+    isFlutter: isFlutter,
+    memoryGuard: options.memoryGuard,
+  );
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed macOS worker scaling getting stuck at 1–2 workers on busy 32 GiB+ Macs ([#62](https://github.com/passsy/hottest/issues/62)): reads kernel memory pressure (`kern.memorystatus_vm_pressure_level`), counts cold inactive pages under `normal` pressure, caps the OS reserve at 2 GiB, drops the artificial 55% RAM ceiling when free memory is measured, sizes new workers from the median live worker RSS, and allows conservative `+1` measured scale-up under sticky `warn` pressure while retiring parked workers on `warn` and active workers on tight strict headroom or `critical` pressure.
+- Added `--no-memory-guard` (and `HOTTEST_MEMORY_GUARD=off|false|no|0`) to disable RAM limits on worker count and size-based Flutter worker recycling while keeping the 200-engine cap.
+- Fixed Linux `resources.json` `systemMemoryBytes` to report cgroup-scoped memory usage when running inside a memory-limited container, and serialized `availableMemoryBytes`, `memoryPressure`, and summary telemetry fields in `resources.json`.
+
 ## 0.3.0
 
 - **Breaking** Every test file runs in its own fresh lightweight Flutter engine or Dart isolate inside warm workers by default (`--isolation=file`), resetting `Directory.current` between files. Slow files are no longer split automatically; hottest warns when a single file dominates a run instead.

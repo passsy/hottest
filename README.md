@@ -218,7 +218,7 @@ Instead of changing how you write tests, `hottest` changes how the runner spends
 
 `hottest` starts as a native executable (no `flutter` CLI boot lag), keeps a pool of warm `flutter_tester` and Dart VM workers alive, and runs each test file in its own fresh lightweight engine or isolate. Using timings from earlier runs, it runs **failed files first** (so you see red immediately) and schedules the **longest files first** so workers finish together. Once every file has an owner, workers that finish their last file shut down to release memory. Watch mode keeps them ready for the next run. If one giant test file dominates a run, `hottest` names it and suggests splitting it (or opting into `--isolation=test`).
 
-By default (outside `--watch`), `hottest` starts at three-quarters of available CPU cores (two on a 2-core machine, capped by available RAM for Flutter, and respecting Linux cgroup CPU and memory limits) and **scales workers automatically** during the run: adding workers when the CPU has room, soft-parking warm workers when the CPU saturates, and retiring or recycling Flutter workers to stay within the memory other processes leave over (down to a single worker if needed). Pass `-j` / `--workers` to set a ceiling (low memory can still reduce it); watch mode defaults to 4 workers.
+By default (outside `--watch`), `hottest` starts at three-quarters of available CPU cores (two on a 2-core machine, capped by available RAM for Flutter, and respecting Linux cgroup CPU and memory limits) and **scales workers automatically** during the run: adding workers when the CPU has room, soft-parking warm workers when the CPU saturates, and retiring or recycling Flutter workers to stay within the memory other processes leave over (down to a single worker if needed). On macOS, `hottest` reads kernel memory pressure (`kern.memorystatus_vm_pressure_level`) and counts cold inactive pages under `normal` pressure without retiring active workers until workers alone exceed physical RAM minus the OS reserve. Pass `-j` / `--workers` to set a ceiling (low memory can still reduce it), or pass `--no-memory-guard` (or set `HOTTEST_MEMORY_GUARD=off`) to disable RAM limits on worker count and size-based worker recycling while keeping the 200-engine cap. Watch mode defaults to 4 workers.
 
 ### 2. Incremental compilation and three-level kernel caching
 `hottest` runs native build hooks first, then builds one combined test entrypoint and compiles incrementally from `build/hottest/entry.dill`—or skips compilation altogether when nothing changed. Flutter test assets are bundled in parallel with compilation, and only when `pubspec.yaml`, `pubspec.lock`, or an asset changes.
@@ -368,6 +368,9 @@ Run
                                 Default starts at 3 per 4 cores and adapts.
                                 Watch mode defaults to 4.
                                 Also --concurrency, like flutter test.
+  --no-memory-guard             Disable RAM limits on worker count and
+                                size-based recycling (keeps the 200-engine cap;
+                                or set HOTTEST_MEMORY_GUARD=off).
   --isolation=<file|test>       file: a file's tests one after another in a fresh
                                 isolate or engine, like flutter test (default).
                                 test: every test in a fresh isolate or engine of
@@ -442,7 +445,7 @@ Zooming updates the peaks to cover the visible interval.
 Hottest includes the coordinator and workers.
 Other usage is the system total minus Hottest, an estimate because per-process memory can count shared pages more than once and samples can differ in timing.
 On macOS, physical RAM usage includes non-free cache pages.
-On Linux, CPU reflects applicable CPU limits and RAM covers the host.
+On Linux, CPU and RAM reflect applicable cgroup limits.
 Very short runs may finish between samples.
 
 `--watch --timeline` replaces the report after each run.

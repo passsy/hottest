@@ -177,7 +177,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   // Also with --workers, whose workers are recycled by the memory they use.
   final resourceMonitor = ResourceMonitor(
     clock: total,
-    sampleMemory: options.timelinePath != null,
+    sampleMemory: recordTimeline,
     liveWorkers: () => pool.liveWorkerPids,
     interval: recordTimeline ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
   )..start();
@@ -237,6 +237,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
             totalMs: total.elapsedMilliseconds,
             testsMs: phases['tests'] ?? 0,
             tests: pool.timeline,
+            totalMemoryBytes: availableMemoryBytes(),
           ),
         ),
       );

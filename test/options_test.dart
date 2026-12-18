@@ -41,4 +41,24 @@ void main() {
     expect(Options.parse(['--isolate-fonts']).isolateFonts, isTrue);
     expect(Options.parse(['--isolate-fonts', '--no-isolate-fonts']).isolateFonts, isFalse);
   });
+
+  test('--memory-guard is on by default, accepts on/off env values, and rejects typos', () {
+    expect(Options.parse([], environment: const {}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': ''}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': '1'}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'on'}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'true'}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'YES'}).memoryGuard, isTrue);
+    expect(Options.parse(['--no-memory-guard'], environment: const {}).memoryGuard, isFalse);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'off'}).memoryGuard, isFalse);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'false'}).memoryGuard, isFalse);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'no'}).memoryGuard, isFalse);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': ' 0 '}).memoryGuard, isFalse);
+    expect(Options.parse(['--memory-guard'], environment: const {'HOTTEST_MEMORY_GUARD': 'off'}).memoryGuard, isTrue);
+    expect(() => Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'of'}), throwsA(isA<UsageException>()));
+    expect(
+      () => Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'disabled'}),
+      throwsA(isA<UsageException>()),
+    );
+  });
 }

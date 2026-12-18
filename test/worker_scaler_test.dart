@@ -13,6 +13,8 @@ ResourceSample _sample({
   required int workerCount,
   double? systemCpuCores,
   int? availableMemoryBytes,
+  MemoryPressure? memoryPressure,
+  List<int>? workerRssBytes,
 }) {
   final perCpu = workerCount == 0 ? 0.0 : cpuCores / workerCount;
   final perRss = workerCount == 0 ? 0 : rssBytes ~/ workerCount;
@@ -22,9 +24,13 @@ ResourceSample _sample({
     rssBytes: rssBytes,
     coordinatorCpuCores: 0.05,
     coordinatorRssBytes: 30 * 1024 * 1024,
-    workers: {for (var i = 0; i < workerCount; i++) i: (cpuCores: perCpu, rssBytes: perRss)},
+    workers: {
+      for (var i = 0; i < workerCount; i++)
+        i: (cpuCores: perCpu, rssBytes: workerRssBytes != null ? workerRssBytes[i] : perRss),
+    },
     systemCpuCores: systemCpuCores,
     availableMemoryBytes: availableMemoryBytes,
+    memoryPressure: memoryPressure,
   );
 }
 
@@ -226,8 +232,8 @@ MemFree:        16000000 kB
         );
     expect(decide(4 * gb), (delta: 0, retireParked: false));
     expect(decide(4 * gb, active: 9), (delta: 0, retireParked: false));
-    expect(decide(12 * gb), (delta: -4, retireParked: true));
-    expect(decide(12 * gb, active: 11), (delta: 0, retireParked: true));
+    expect(decide(9 * gb), (delta: -1, retireParked: true));
+    expect(decide(9 * gb, active: 11), (delta: 0, retireParked: true));
   });
 
   test('growth during initial ramp-up never lowers the concurrency target', () {
@@ -398,7 +404,7 @@ MemFree:        16000000 kB
   });
 
   test('enforces RAM budget on scale-up, allows unparking warm workers, and retires under RAM pressure', () {
-    // 16 GB machine -> 55% budget = 8.8 GB.
+    // 16 GB machine without availableMemoryBytes -> 55% fallback budget = 8.8 GB.
     final scaler = AdaptiveWorkerScaler(processors: 12, baseWorkers: 9, totalMemoryBytes: 16 * gb, isFlutter: true);
     // Already at 8.5 GB RSS with no parked workers -> no RAM headroom to spawn new workers.
     expect(
@@ -428,15 +434,15 @@ MemFree:        16000000 kB
     );
     expect(unpark, (delta: 3, retireParked: false));
 
-    // Over budget (9.6 GB > 8.8 GB) while parked workers exist -> retires parked workers first.
+    // Over budget (9.5 GB > 8.8 GB) while parked workers exist -> retires parked workers first.
     final retireParkedFirst = scaler.decide(
       elapsedMs: 12000,
       activeWorkers: 10,
       liveWorkerCount: 12,
       remainingWorkMs: 500000,
       samples: [
-        _sample(tMs: 11000, cpuCores: 6.0, rssBytes: (9.6 * gb).round(), workerCount: 12),
-        _sample(tMs: 12000, cpuCores: 6.0, rssBytes: (9.6 * gb).round(), workerCount: 12),
+        _sample(tMs: 11000, cpuCores: 6.0, rssBytes: (9.5 * gb).round(), workerCount: 12),
+        _sample(tMs: 12000, cpuCores: 6.0, rssBytes: (9.5 * gb).round(), workerCount: 12),
       ],
     );
     expect(retireParkedFirst, (delta: 0, retireParked: true));
@@ -448,8 +454,8 @@ MemFree:        16000000 kB
       liveWorkerCount: 12,
       remainingWorkMs: 500000,
       samples: [
-        _sample(tMs: 16000, cpuCores: 6.0, rssBytes: (10.5 * gb).round(), workerCount: 12),
-        _sample(tMs: 17000, cpuCores: 6.0, rssBytes: (10.5 * gb).round(), workerCount: 12),
+        _sample(tMs: 16000, cpuCores: 6.0, rssBytes: 10 * gb, workerCount: 12),
+        _sample(tMs: 17000, cpuCores: 6.0, rssBytes: 10 * gb, workerCount: 12),
       ],
     );
     expect(retireActive.delta, lessThan(0));
@@ -492,18 +498,35 @@ MemFree:        16000000 kB
     expect(recycle(200), isTrue);
   });
 
-  test('the memory budget shrinks with what other processes leave over', () {
-    int? budget({int workers = 0, int? available}) =>
-        workerMemoryBudget(totalMemoryBytes: 64 * gb, workerBytes: workers, availableBytes: available);
+  test('the memory budget uses available RAM minus a capped 2 GiB OS reserve', () {
+    expect(osReserveBytes(4 * gb), 4 * gb ~/ 10);
+    expect(osReserveBytes(8 * gb), 8 * gb ~/ 10);
+    expect(osReserveBytes(16 * gb), 16 * gb ~/ 10);
+    expect(osReserveBytes(32 * gb), 2 * gb);
+    expect(osReserveBytes(64 * gb), 2 * gb);
+    expect(osReserveBytes(128 * gb), 2 * gb);
+
+    int? budget({int workers = 0, int? available, MemoryPressure? pressure}) => workerMemoryBudget(
+      totalMemoryBytes: 64 * gb,
+      workerBytes: workers,
+      availableBytes: available,
+      pressure: pressure,
+    );
     expect(budget(), (64 * gb * 0.55).round());
-    expect(budget(available: 60 * gb), (64 * gb * 0.55).round());
-    expect(budget(workers: 10 * gb, available: 8 * gb), 18 * gb - 64 * gb ~/ 10);
-    expect(budget(workers: 2 * gb, available: 1 * gb), 0);
+    expect(budget(available: 60 * gb), 58 * gb);
+    expect(budget(workers: 10 * gb, available: 60 * gb), 62 * gb);
+    expect(budget(workers: 10 * gb, available: 8 * gb), 16 * gb);
+    expect(budget(available: 1 * gb), 0);
+    expect(budget(workers: 4 * gb, available: 20 * gb, pressure: MemoryPressure.critical), 0);
     expect(workerMemoryBudget(totalMemoryBytes: null, workerBytes: 0, availableBytes: gb), isNull);
+    expect(
+      workerMemoryBudget(totalMemoryBytes: null, workerBytes: 0, availableBytes: gb, pressure: MemoryPressure.critical),
+      0,
+    );
   });
 
   test('retires workers below the base count when the machine runs out of memory', () {
-    // 64 GB, of which a local model and a VM hold 46 GB.
+    // 64 GB, of which a local model and a VM hold 46 GB (18 GB left; 2 GB reserve -> 16 GB budget).
     final scaler = AdaptiveWorkerScaler(processors: 18, baseWorkers: 13, totalMemoryBytes: 64 * gb, isFlutter: true);
     ScaleDecision decide(int elapsedMs, int workers, int rssBytes) => scaler.decide(
       elapsedMs: elapsedMs,
@@ -522,11 +545,11 @@ MemFree:        16000000 kB
       ],
     );
 
-    final decision = decide(10000, 13, 16 * gb);
+    final decision = decide(10000, 13, 17 * gb);
     expect(decision.delta, lessThan(0));
     expect(decision.retireParked, isTrue);
     // Within the budget, but without room for another worker.
-    expect(decide(20000, 9, 11 * gb), (delta: 0, retireParked: false));
+    expect(decide(20000, 9, 15 * gb), (delta: 0, retireParked: false));
     // The last worker stays, whatever it uses.
     expect(decide(30000, 1, 17 * gb), (delta: 0, retireParked: false));
   });
@@ -588,11 +611,12 @@ MemFree:        16000000 kB
         affordableWorkers(13, totalMemoryBytes: 64 * gb, availableBytes: availableGb == null ? null : availableGb * gb);
     expect(affordable(null), 13);
     expect(affordable(40), 13);
-    expect(affordable(14), 5);
+    expect(affordable(14), 12);
+    expect(affordable(6), 4);
     expect(affordable(1), 1);
   });
 
-  test('scale-up leaves room for every worker to reach the recycling floor', () {
+  test('scale-up leaves room for every worker within the memory budget', () {
     final scaler = AdaptiveWorkerScaler(processors: 18, baseWorkers: 4, totalMemoryBytes: 16 * gb, isFlutter: true);
     final decision = scaler.decide(
       elapsedMs: 8000,
@@ -600,10 +624,11 @@ MemFree:        16000000 kB
       liveWorkerCount: 4,
       remainingWorkMs: 1000000,
       samples: [
-        for (final t in [7500, 8000]) _sample(tMs: t, cpuCores: 1, rssBytes: 2 * gb, workerCount: 4),
+        for (final t in [7500, 8000])
+          _sample(tMs: t, cpuCores: 1, rssBytes: 2 * gb, workerCount: 4, availableMemoryBytes: (4.6 * gb).round()),
       ],
     );
-    // 8.8 GiB supports five workers at 1.5 GiB each.
+    // 2 GiB + 4.6 GiB - 1.6 GiB reserve = 5 GiB -> supports 5 workers at 1 GiB each.
     expect(decision.delta, 1);
   });
 
@@ -629,7 +654,7 @@ MemFree:        16000000 kB
     expect(decide(free: 4 * gb).delta, 1);
     expect(decide(free: 4 * gb, age: 2000).delta, 0);
     expect(decide(free: 4 * gb, count: 1).delta, 0);
-    expect(decide(free: 4 * gb, peak: 2 * gb).delta, 0);
+    expect(decide(free: 3 * gb, peak: 2 * gb).delta, 0);
     expect(decide(free: 3 * gb).delta, 1);
     expect(decide(free: 2 * gb).delta, 0);
     expect(decide(free: 0, count: 3, live: 3), (delta: 0, retireParked: true));
@@ -693,7 +718,7 @@ MemFree:        16000000 kB
       activeWorkers: 4,
       liveWorkerCount: 4,
       remainingWorkMs: 1000,
-      samples: [_sample(tMs: 1000, cpuCores: 0.4, rssBytes: 6 * gb, workerCount: 4)],
+      samples: [_sample(tMs: 1000, cpuCores: 0.4, rssBytes: 7 * gb, workerCount: 4)],
     );
     expect(decision.delta, lessThan(0));
     expect(decision.retireParked, isTrue);
@@ -712,10 +737,10 @@ MemFree:        16000000 kB
       ],
     );
     expect(decide(10000, 13, 8 * gb).delta, greaterThan(0));
-    expect(decide(11000, 16, 40 * gb).delta, lessThan(0));
+    expect(decide(11000, 16, 50 * gb).delta, lessThan(0));
     // Gives the workers time to leave before the next step.
-    expect(decide(12000, 16, 40 * gb).delta, 0);
-    expect(decide(13000, 16, 40 * gb).delta, lessThan(0));
+    expect(decide(12000, 16, 50 * gb).delta, 0);
+    expect(decide(13000, 16, 50 * gb).delta, lessThan(0));
   });
 
   test('--workers is a ceiling that only memory lowers', () {
@@ -737,7 +762,582 @@ MemFree:        16000000 kB
         );
     expect(decide(cpuCores: 2, rssBytes: 8 * gb).delta, 0);
     expect(decide(cpuCores: 18, rssBytes: 8 * gb).delta, 0);
-    expect(decide(cpuCores: 2, rssBytes: 40 * gb).delta, lessThan(0));
+    expect(decide(cpuCores: 2, rssBytes: 50 * gb).delta, lessThan(0));
+  });
+
+  test('8-core 32 GB Mac starts at 6 workers and scales up to 8-12 even with one bloated worker', () {
+    const mb = 1024 * 1024;
+    // Normal desktop with 8 GiB reclaimable (free + inactive) starts at all 6 default workers.
+    expect(affordableWorkers(6, totalMemoryBytes: 32 * gb, availableBytes: 8 * gb), 6);
+
+    final scaler = AdaptiveWorkerScaler(processors: 8, baseWorkers: 6, totalMemoryBytes: 32 * gb, isFlutter: true);
+    // One worker leaked to 3.2 GiB while others sit at 700-900 MiB (baseline 700 MiB).
+    final perWorker = [700 * mb, 800 * mb, 850 * mb, 900 * mb, 900 * mb, 3200 * mb];
+    final totalRss = perWorker.reduce((a, b) => a + b);
+    final upFromSix = scaler.decide(
+      elapsedMs: 8000,
+      activeWorkers: 6,
+      liveWorkerCount: 6,
+      remainingWorkMs: 600000,
+      samples: [
+        for (final t in [6000, 7000, 8000])
+          _sample(
+            tMs: t,
+            cpuCores: 3.0,
+            rssBytes: totalRss,
+            workerCount: 6,
+            workerRssBytes: perWorker,
+            availableMemoryBytes: 8 * gb,
+            memoryPressure: MemoryPressure.normal,
+          ),
+      ],
+    );
+    expect(upFromSix.delta, greaterThanOrEqualTo(2));
+
+    // Wait-bound suite at 10 workers with 6 GiB still free can reach 12 workers.
+    final upToTwelve = scaler.decide(
+      elapsedMs: 14000,
+      activeWorkers: 10,
+      liveWorkerCount: 10,
+      remainingWorkMs: 600000,
+      samples: [
+        for (final t in [12000, 13000, 14000])
+          _sample(
+            tMs: t,
+            cpuCores: 3.5,
+            rssBytes: 10 * 700 * mb,
+            workerCount: 10,
+            availableMemoryBytes: 6 * gb,
+            memoryPressure: MemoryPressure.normal,
+          ),
+      ],
+    );
+    expect(upToTwelve.delta, greaterThanOrEqualTo(2));
+
+    // Heavy suite where live workers genuinely sit at 3 GiB each does not
+    // underprice new spawns into 5 GiB available (3 GiB after 2 GiB reserve).
+    final heavyScaler = AdaptiveWorkerScaler(processors: 8, baseWorkers: 2, totalMemoryBytes: 32 * gb, isFlutter: true);
+    final heavyDecision = heavyScaler.decide(
+      elapsedMs: 8000,
+      activeWorkers: 2,
+      liveWorkerCount: 2,
+      remainingWorkMs: 600000,
+      samples: [
+        for (final t in [6000, 7000, 8000])
+          _sample(
+            tMs: t,
+            cpuCores: 1.0,
+            rssBytes: 6 * gb,
+            workerCount: 2,
+            workerRssBytes: [3 * gb, 3 * gb],
+            availableMemoryBytes: 5 * gb,
+            memoryPressure: MemoryPressure.normal,
+          ),
+      ],
+    );
+    expect(heavyDecision, (delta: 0, retireParked: false));
+  });
+
+  test('macOS memory pressure controls emergency retirement and blocks scale-up on warn/critical', () {
+    final scaler = AdaptiveWorkerScaler(processors: 8, baseWorkers: 6, totalMemoryBytes: 32 * gb, isFlutter: true);
+
+    // Under normal pressure, a low availableMemoryBytes reading stops scale-up
+    // and retires parked workers, but does not panic-retire active workers.
+    expect(
+      scaler.decide(
+        elapsedMs: 8000,
+        activeWorkers: 4,
+        liveWorkerCount: 4,
+        remainingWorkMs: 600000,
+        samples: [
+          for (final t in [7000, 8000])
+            _sample(
+              tMs: t,
+              cpuCores: 2.0,
+              rssBytes: 8 * gb,
+              workerCount: 4,
+              availableMemoryBytes: 1 * gb,
+              memoryPressure: MemoryPressure.normal,
+            ),
+        ],
+      ),
+      (delta: 0, retireParked: false),
+    );
+
+    // Under warn pressure, scale-up is capped to at most +1 measured worker
+    // when strict headroom clearly fits, and stays 0 when strict headroom is tight.
+    expect(
+      scaler.decide(
+        elapsedMs: 10000,
+        activeWorkers: 4,
+        liveWorkerCount: 4,
+        remainingWorkMs: 600000,
+        samples: [
+          for (final t in [9000, 9500, 10000])
+            _sample(
+              tMs: t,
+              cpuCores: 2.0,
+              rssBytes: 6 * gb,
+              workerCount: 4,
+              availableMemoryBytes: 6 * gb,
+              memoryPressure: MemoryPressure.warn,
+            ),
+        ],
+      ),
+      (delta: 1, retireParked: false),
+    );
+    expect(
+      scaler.decide(
+        elapsedMs: 15000,
+        activeWorkers: 5,
+        liveWorkerCount: 5,
+        remainingWorkMs: 600000,
+        samples: [
+          for (final t in [14000, 14500, 15000])
+            _sample(
+              tMs: t,
+              cpuCores: 2.0,
+              rssBytes: 7 * gb,
+              workerCount: 5,
+              availableMemoryBytes: (2.5 * gb).round(),
+              memoryPressure: MemoryPressure.warn,
+            ),
+        ],
+      ),
+      (delta: 0, retireParked: false),
+    );
+
+    // Warn pressure retires parked workers immediately, and retires active
+    // workers once over the strict byte budget (available < 2 GiB reserve).
+    expect(
+      scaler.decide(
+        elapsedMs: 16000,
+        activeWorkers: 4,
+        liveWorkerCount: 6,
+        remainingWorkMs: 600000,
+        samples: [
+          _sample(
+            tMs: 16000,
+            cpuCores: 2.0,
+            rssBytes: 6 * gb,
+            workerCount: 6,
+            availableMemoryBytes: 6 * gb,
+            memoryPressure: MemoryPressure.warn,
+          ),
+        ],
+      ),
+      (delta: 0, retireParked: true),
+    );
+    final warnOverBudget = scaler.decide(
+      elapsedMs: 18500,
+      activeWorkers: 4,
+      liveWorkerCount: 4,
+      remainingWorkMs: 600000,
+      samples: [
+        _sample(
+          tMs: 18500,
+          cpuCores: 2.0,
+          rssBytes: 6 * gb,
+          workerCount: 4,
+          availableMemoryBytes: 1 * gb,
+          memoryPressure: MemoryPressure.warn,
+        ),
+      ],
+    );
+    expect(warnOverBudget.delta, lessThan(0));
+    expect(warnOverBudget.retireParked, isTrue);
+
+    // Critical pressure retires active workers immediately even when the
+    // strict measurement still reports non-zero free/file-backed pages.
+    final critical = scaler.decide(
+      elapsedMs: 21000,
+      activeWorkers: 4,
+      liveWorkerCount: 4,
+      remainingWorkMs: 600000,
+      samples: [
+        _sample(
+          tMs: 21000,
+          cpuCores: 2.0,
+          rssBytes: 6 * gb,
+          workerCount: 4,
+          availableMemoryBytes: 4 * gb,
+          memoryPressure: MemoryPressure.critical,
+        ),
+      ],
+    );
+    expect(critical.delta, lessThan(0));
+    expect(critical.retireParked, isTrue);
+  });
+
+  test('covers normal-pressure total cap, non-Flutter warn cap, and single-worker critical gate', () {
+    // 1. Under normal pressure, active workers still retire once their RSS
+    // alone exceeds physical RAM minus the OS reserve (32 GiB - 2 GiB = 30 GiB).
+    final normalCapScaler = AdaptiveWorkerScaler(
+      processors: 8,
+      baseWorkers: 6,
+      totalMemoryBytes: 32 * gb,
+      isFlutter: true,
+    );
+    expect(
+      normalCapScaler.decide(
+        elapsedMs: 8000,
+        activeWorkers: 4,
+        liveWorkerCount: 4,
+        remainingWorkMs: 600000,
+        samples: [
+          for (final t in [7000, 8000])
+            _sample(
+              tMs: t,
+              cpuCores: 2.0,
+              rssBytes: 29 * gb,
+              workerCount: 4,
+              availableMemoryBytes: 1 * gb,
+              memoryPressure: MemoryPressure.normal,
+            ),
+        ],
+      ),
+      (delta: 0, retireParked: false),
+    );
+    final overTotalCap = normalCapScaler.decide(
+      elapsedMs: 12000,
+      activeWorkers: 4,
+      liveWorkerCount: 4,
+      remainingWorkMs: 600000,
+      samples: [
+        for (final t in [11000, 12000])
+          _sample(
+            tMs: t,
+            cpuCores: 2.0,
+            rssBytes: 31 * gb,
+            workerCount: 4,
+            availableMemoryBytes: 1 * gb,
+            memoryPressure: MemoryPressure.normal,
+          ),
+      ],
+    );
+    expect(overTotalCap.delta, lessThan(0));
+    expect(overTotalCap.retireParked, isTrue);
+
+    // 2. Non-Flutter suites add at most one worker per step under warn pressure,
+    // even when CPU and RAM would fit several workers.
+    final dartWarnScaler = AdaptiveWorkerScaler(
+      processors: 8,
+      baseWorkers: 4,
+      totalMemoryBytes: 32 * gb,
+      isFlutter: false,
+    );
+    final dartWarn = dartWarnScaler.decide(
+      elapsedMs: 8000,
+      activeWorkers: 4,
+      liveWorkerCount: 4,
+      remainingWorkMs: 600000,
+      samples: [
+        for (final t in [7000, 8000])
+          _sample(
+            tMs: t,
+            cpuCores: 0.8,
+            rssBytes: 512 * 1024 * 1024,
+            workerCount: 4,
+            availableMemoryBytes: 10 * gb,
+            memoryPressure: MemoryPressure.warn,
+          ),
+      ],
+    );
+    expect(dartWarn, (delta: 1, retireParked: false));
+
+    final dartNormal = AdaptiveWorkerScaler(processors: 8, baseWorkers: 4, totalMemoryBytes: 32 * gb, isFlutter: false)
+        .decide(
+          elapsedMs: 8000,
+          activeWorkers: 4,
+          liveWorkerCount: 4,
+          remainingWorkMs: 600000,
+          samples: [
+            for (final t in [7000, 8000])
+              _sample(
+                tMs: t,
+                cpuCores: 0.8,
+                rssBytes: 512 * 1024 * 1024,
+                workerCount: 4,
+                availableMemoryBytes: 10 * gb,
+                memoryPressure: MemoryPressure.normal,
+              ),
+          ],
+        );
+    expect(dartNormal.delta, greaterThan(1));
+
+    // 3. Under critical pressure, a pool already down to 1 active worker
+    // never scales up even when strict availableMemoryBytes is non-zero.
+    final singleCritical =
+        AdaptiveWorkerScaler(processors: 8, baseWorkers: 6, totalMemoryBytes: 32 * gb, isFlutter: true).decide(
+          elapsedMs: 8000,
+          activeWorkers: 1,
+          liveWorkerCount: 1,
+          remainingWorkMs: 600000,
+          samples: [
+            for (final t in [7000, 8000])
+              _sample(
+                tMs: t,
+                cpuCores: 0.3,
+                rssBytes: 600 * 1024 * 1024,
+                workerCount: 1,
+                availableMemoryBytes: 8 * gb,
+                memoryPressure: MemoryPressure.critical,
+              ),
+          ],
+        );
+    expect(singleCritical, (delta: 0, retireParked: false));
+  });
+
+  test('WorkerPool memory helpers enforce startup cap, baseline capture, recycling, and scaler wiring', () {
+    // startupWorkerCount skips affordableWorkers when not Flutter or guard is off.
+    expect(
+      startupWorkerCount(
+        requestedWorkers: 8,
+        isFlutter: false,
+        memoryGuard: true,
+        totalMemoryBytes: 32 * gb,
+        availableBytes: 512 * 1024 * 1024,
+        pressure: MemoryPressure.critical,
+      ),
+      8,
+    );
+    expect(
+      startupWorkerCount(
+        requestedWorkers: 8,
+        isFlutter: true,
+        memoryGuard: false,
+        totalMemoryBytes: 32 * gb,
+        availableBytes: 512 * 1024 * 1024,
+        pressure: MemoryPressure.critical,
+      ),
+      8,
+    );
+    expect(
+      startupWorkerCount(
+        requestedWorkers: 8,
+        isFlutter: true,
+        memoryGuard: true,
+        totalMemoryBytes: 32 * gb,
+        availableBytes: 4 * gb,
+        pressure: MemoryPressure.normal,
+      ),
+      2,
+    );
+    expect(
+      startupWorkerCount(
+        requestedWorkers: 8,
+        isFlutter: true,
+        memoryGuard: true,
+        totalMemoryBytes: 32 * gb,
+        availableBytes: 10 * gb,
+        pressure: MemoryPressure.critical,
+      ),
+      1,
+    );
+
+    // freshResourceSample drops samples older than 5s.
+    var clockMs = 10000;
+    final monitor = ResourceMonitor(
+      clock: Stopwatch(),
+      liveWorkers: () => const [],
+      processors: 8,
+      nowMs: () => clockMs,
+    );
+    expect(freshResourceSample(null), isNull);
+    expect(freshResourceSample(monitor), isNull);
+    final fresh = _sample(tMs: 6000, cpuCores: 1.0, rssBytes: gb, workerCount: 1);
+    monitor.samples.add(fresh);
+    expect(freshResourceSample(monitor), same(fresh));
+    clockMs = 11001;
+    expect(freshResourceSample(monitor), isNull);
+
+    // recordWorkerBaseline captures once on engine 1 or <= minBytesBeforeRecycle.
+    expect(recordWorkerBaseline(currentBaselineBytes: null, enginesSpawned: 1, workerBytes: 2 * gb), 2 * gb);
+    expect(recordWorkerBaseline(currentBaselineBytes: null, enginesSpawned: 5, workerBytes: 700 << 20), 700 << 20);
+    expect(recordWorkerBaseline(currentBaselineBytes: null, enginesSpawned: 5, workerBytes: 2 * gb), isNull);
+    expect(recordWorkerBaseline(currentBaselineBytes: 700 << 20, enginesSpawned: 2, workerBytes: 900 << 20), 700 << 20);
+
+    // shouldRecycleWorker respects isFlutter, enginesSpawned, memoryGuard, and critical pressure.
+    final scheduler = FileScheduler(
+      {
+        'a': [0],
+      },
+      expectedMs: (_) => 1000,
+      workers: 4,
+    );
+    final concurrency = WorkerConcurrency(scheduler, live: 4);
+    expect(
+      shouldRecycleWorker(
+        concurrency: concurrency,
+        isFlutter: false,
+        memoryGuard: true,
+        enginesSpawned: 500,
+        totalMemoryBytes: 16 * gb,
+        workerBytes: 8 * gb,
+        baselineBytes: 500 << 20,
+        sample: null,
+        fallbackAvailableBytes: ({pressure}) => 0,
+        fallbackPressure: () => MemoryPressure.critical,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecycleWorker(
+        concurrency: concurrency,
+        isFlutter: true,
+        memoryGuard: true,
+        enginesSpawned: 0,
+        totalMemoryBytes: 16 * gb,
+        workerBytes: 8 * gb,
+        baselineBytes: null,
+        sample: null,
+        fallbackAvailableBytes: ({pressure}) => 0,
+        fallbackPressure: () => MemoryPressure.critical,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecycleWorker(
+        concurrency: concurrency,
+        isFlutter: true,
+        memoryGuard: false,
+        enginesSpawned: maxEnginesBeforeRecycle - 1,
+        totalMemoryBytes: 16 * gb,
+        workerBytes: 8 * gb,
+        baselineBytes: 500 << 20,
+        sample: null,
+        fallbackAvailableBytes: ({pressure}) => 0,
+        fallbackPressure: () => MemoryPressure.critical,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecycleWorker(
+        concurrency: concurrency,
+        isFlutter: true,
+        memoryGuard: false,
+        enginesSpawned: maxEnginesBeforeRecycle,
+        totalMemoryBytes: 16 * gb,
+        workerBytes: 500 << 20,
+        baselineBytes: 500 << 20,
+        sample: null,
+        fallbackAvailableBytes: ({pressure}) => 10 * gb,
+        fallbackPressure: () => MemoryPressure.normal,
+      ),
+      isTrue,
+    );
+    // Under critical pressure with non-zero availableMemoryBytes, recycling
+    // still treats budget as 0 and recycles a worker that grew > 256 MiB.
+    expect(
+      shouldRecycleWorker(
+        concurrency: concurrency,
+        isFlutter: true,
+        memoryGuard: true,
+        enginesSpawned: 3,
+        totalMemoryBytes: 32 * gb,
+        workerBytes: 1100 << 20,
+        baselineBytes: 700 << 20,
+        sample: _sample(
+          tMs: 5000,
+          cpuCores: 2.0,
+          rssBytes: 4 * gb,
+          workerCount: 4,
+          availableMemoryBytes: 10 * gb,
+          memoryPressure: MemoryPressure.critical,
+        ),
+        fallbackAvailableBytes: ({pressure}) => 10 * gb,
+        fallbackPressure: () => MemoryPressure.normal,
+      ),
+      isTrue,
+    );
+
+    // shouldRetireParkedWorker honors keepsWorkers.
+    concurrency.retireParked = true;
+    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: false), isTrue);
+    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: true), isFalse);
+    concurrency.retireParked = false;
+    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: false), isFalse);
+
+    // createWorkerScaler wiring for watch/non-watch, Flutter/Dart, and memoryGuard.
+    expect(
+      createWorkerScaler(
+        resourceMonitor: null,
+        keepsWorkers: false,
+        isFlutter: true,
+        options: Options.parse(const [], environment: const {}),
+        totalMemoryBytes: 32 * gb,
+      ),
+      isNull,
+    );
+    expect(
+      createWorkerScaler(
+        resourceMonitor: monitor,
+        keepsWorkers: true,
+        isFlutter: false,
+        options: Options.parse(const ['--watch'], environment: const {}),
+        totalMemoryBytes: 32 * gb,
+      ),
+      isNull,
+    );
+    expect(
+      createWorkerScaler(
+        resourceMonitor: monitor,
+        keepsWorkers: true,
+        isFlutter: true,
+        options: Options.parse(const ['--watch', '--no-memory-guard'], environment: const {}),
+        totalMemoryBytes: 32 * gb,
+      ),
+      isNull,
+    );
+    final watchFlutterScaler = createWorkerScaler(
+      resourceMonitor: monitor,
+      keepsWorkers: true,
+      isFlutter: true,
+      options: Options.parse(const ['--watch'], environment: const {}),
+      totalMemoryBytes: 32 * gb,
+    );
+    expect(watchFlutterScaler, isNotNull);
+    expect(watchFlutterScaler!.memoryGuard, isTrue);
+    expect(watchFlutterScaler.maxWorkers, 4);
+
+    final unguardedScaler = createWorkerScaler(
+      resourceMonitor: monitor,
+      keepsWorkers: false,
+      isFlutter: true,
+      options: Options.parse(const ['--no-memory-guard'], environment: const {}),
+      totalMemoryBytes: 32 * gb,
+    );
+    expect(unguardedScaler, isNotNull);
+    expect(unguardedScaler!.memoryGuard, isFalse);
+  });
+
+  test('memoryGuard: false disables RAM-driven retirement and spawn caps', () {
+    final scaler = AdaptiveWorkerScaler(
+      processors: 8,
+      baseWorkers: 4,
+      totalMemoryBytes: 16 * gb,
+      isFlutter: true,
+      memoryGuard: false,
+    );
+    final up = scaler.decide(
+      elapsedMs: 8000,
+      activeWorkers: 4,
+      liveWorkerCount: 4,
+      remainingWorkMs: 600000,
+      samples: [
+        for (final t in [7000, 8000])
+          _sample(
+            tMs: t,
+            cpuCores: 1.5,
+            rssBytes: 15 * gb,
+            workerCount: 4,
+            availableMemoryBytes: 0,
+            memoryPressure: MemoryPressure.critical,
+          ),
+      ],
+    );
+    expect(up.delta, greaterThan(0));
+    expect(up.retireParked, isFalse);
   });
 
   test('recycles an oversized worker also when little work is left', () {

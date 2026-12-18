@@ -101,6 +101,16 @@ void main() {
       );
       expect(run.exitCode, 0, reason: '${run.stdout}\n${run.stderr}');
       final report = jsonDecode(File('${fixture.root}/resources.json').readAsStringSync()) as Map;
+      final meta = report['meta'] as Map;
+      final samples = (report['samples'] as List).cast<Map>();
+      expect(meta['totalMemoryBytes'], greaterThan(0));
+      expect(samples, isNotEmpty);
+      expect(meta['minAvailableMemoryBytes'], isA<int>());
+      expect(samples.first['availableMemoryBytes'], isA<int>());
+      if (Platform.isMacOS) {
+        expect(meta['memoryPressureCounts'], isA<Map>());
+        expect(samples.first['memoryPressure'], isA<String>());
+      }
       expect(report['tests'], hasLength(count));
       final workers = (report['tests'] as List).cast<Map>().map((entry) => entry['worker'] as int).toSet();
       expect(workers.length, greaterThan(1));
