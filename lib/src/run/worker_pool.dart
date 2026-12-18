@@ -668,7 +668,7 @@ class WorkerPool {
           // Wait for that result before sending another RUN to this worker.
           final checkFontsPerTest = _sdk.isFlutter && _options.isolateFonts && isolation == Isolation.test;
           final int maxBatch;
-          if (checkFontsPerTest || _processPerTest) {
+          if (checkFontsPerTest || (_processPerUnit && isolation == Isolation.test)) {
             maxBatch = 1;
           } else if (_sdk.isFlutter && isolation == Isolation.test) {
             // History may come from file isolation, where a 1 ms test
@@ -696,7 +696,9 @@ class WorkerPool {
               (isolation == Isolation.test || worker.loadedFontsFile != batchFile);
           // A file's tests stay in one worker with --isolation=file.
           final startsUnit = isolation == Isolation.test || worker.lastFile != batchFile;
-          if (fontsStale || (startsUnit && isOversized(worker)) || (_processPerTest && worker.lastTest != null)) {
+          if (fontsStale ||
+              (startsUnit && isOversized(worker)) ||
+              (_processPerUnit && startsUnit && worker.lastTest != null)) {
             // flutter_tester's native FontCollection is shared across Spawn()ed
             // engines in the same worker process and cannot be cleared
             // (flutter/flutter#78997, flutter/flutter#186925, passsy/hottest#39),
@@ -1166,17 +1168,19 @@ class WorkerPool {
   /// Experiment: coverage per test, by its full name, when
   /// `HOTTEST_COVERAGE_PER_TEST` names where to write it. A Dart worker
   /// starts an isolate group per test (`HOTTEST_NEW_GROUP`), a Flutter
-  /// worker process runs a single test.
+  /// worker process runs a single test, or file with `--isolation=file`,
+  /// keyed by the file then.
   final Map<String, List<vm.SourceReport>> perTestCoverage = {};
 
   static final bool _perTestCoverage = Platform.environment['HOTTEST_COVERAGE_PER_TEST'] != null;
 
-  bool get _processPerTest => _perTestCoverage && _sdk.isFlutter;
+  bool get _processPerUnit => _perTestCoverage && _sdk.isFlutter;
 
   void _addPerTest(Worker worker, vm.SourceReport report) {
     final test = worker.lastTest;
-    if (_processPerTest && test != null) {
-      (perTestCoverage[test] ??= []).add(report);
+    if (_processPerUnit && test != null) {
+      final key = _options.isolatePerTest ? test : splitTestName(test).$1;
+      (perTestCoverage[key] ??= []).add(report);
     }
   }
 
