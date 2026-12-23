@@ -1214,10 +1214,12 @@ Future<void> _runWorker(
   void send(String type, Map<String, Object?> payload) {
     // The worker's own isolate can't tell which file loads fonts late.
     _noteFonts(engineFile ?? 'unknown');
-    final message = {
-      ...payload,
-      if (_fontSources.isNotEmpty) 'fontSources': [..._fontSources],
-    };
+    final message = _fontSources.isEmpty
+        ? payload
+        : {
+            ...payload,
+            'fontSources': [..._fontSources],
+          };
     if (worker != null) {
       worker.send([type, message]);
       return;
@@ -1229,7 +1231,7 @@ Future<void> _runWorker(
   // engine.
   void sendReady() {
     if (engineFile != null && !engineReportDeclarations) {
-      send('READY', const <String, Object?>{});
+      send('READY', <String, Object?>{});
       return;
     }
     send('READY', {
