@@ -101,6 +101,8 @@ void main() {
       await watch.nextSummary(failed: 1, passed: 1);
       await watch.next('Watching ');
 
+      fixture.write('test/flutter_test_config.dart', '${config(loadsFont: false)} broken');
+      await watch.next('compile failed, fix the error and save again');
       fixture.write('test/flutter_test_config.dart', config(loadsFont: false));
       await watch.next('flutter_test_config.dart changed, restarting workers.');
       await watch.nextSummary(passed: 2);

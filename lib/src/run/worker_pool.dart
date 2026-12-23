@@ -814,6 +814,11 @@ class WorkerPool {
               expected: expected(index),
               errors: result.errors,
             );
+            if (_isolateFonts && result.infraFailure) {
+              // Its engine ended without telling which fonts it loaded, the
+              // rest of its file gets a new process.
+              hung = true;
+            }
             if (hung || worker.hasExited) {
               // The rest of the batch never ran in it.
               scheduler.giveBack(batch.sublist(i + 1));

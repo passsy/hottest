@@ -553,7 +553,7 @@ class _FileEngine {
       if (type != 'RESULT') {
         throw StateError('the engine of $file sent $type, expected RESULT');
       }
-      final result = {...(message[1]! as Map<Object?, Object?>).cast<String, Object?>()};
+      final result = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
       _takeFontSources(result);
       commands ??= result.remove('commands') as SendPort?;
       final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited)
@@ -593,7 +593,7 @@ class _FileEngine {
     if (got != type) {
       throw StateError('the engine of $file sent $got, expected $type');
     }
-    final message = {...(payload! as Map<Object?, Object?>).cast<String, Object?>()};
+    final message = (payload! as Map<Object?, Object?>).cast<String, Object?>();
     _takeFontSources(message);
     return message;
   }
@@ -618,7 +618,19 @@ class _FileEngine {
           await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
         } else {
           commands.send('EXIT');
-          final bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
+          Map<String, Object?>? bye;
+          try {
+            bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
+          } on Object {
+            // A tearDownAll ended the engine.
+            if (!_isolateFonts) {
+              rethrow;
+            }
+          }
+          if (bye == null && _isolateFonts) {
+            // It may have loaded fonts before it ended.
+            _fontSources.add(file);
+          }
           final isolateId = bye?['isolateId'] as String?;
           if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
             await drainIsolate(isolateId);

@@ -303,6 +303,20 @@ void main() {
             'no fonts': passed,
           });
 
+          final killed = await run(['--isolate-fonts', 'test/fonts_then_kill_test.dart']);
+          expect(killed.exitCode, 1, reason: killed.combined);
+          expect(killed.stdout, _noFlaky);
+          expect(killed.tests, {'loads a font, kills its engine': failed, 'runs without the font': passed});
+
+          final killedInTearDown = await run([
+            '--isolate-fonts',
+            'test/fonts_then_kill_in_tear_down_all_test.dart',
+            'test/no_fonts_test.dart',
+          ]);
+          expect(killedInTearDown.exitCode, 0, reason: killedInTearDown.combined);
+          expect(killedInTearDown.stdout, _noFlaky);
+          expect(killedInTearDown.tests, {'kills in tearDownAll': passed, 'no fonts': passed});
+
           final shared = await run(files);
           expect(shared.exitCode, 1, reason: shared.combined);
           expect(shared.tests['no fonts'], failed, reason: 'without --isolate-fonts the fonts leak');
@@ -792,6 +806,34 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
       _fontTest('tearDownAll', [], main: "tearDownAll(() => loadRoboto('TearDownAll'));"),
     )
     ..write('test/no_fonts_test.dart', _fontTest('no fonts', []))
+    ..write('test/fonts_then_kill_test.dart', '''
+import 'dart:isolate';
+import 'package:fixture/fonts.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('loads a font, kills its engine', () async {
+    await loadRoboto('InFile');
+    Isolate.current.kill(priority: Isolate.immediate);
+    await Future<void>.delayed(const Duration(minutes: 1));
+  });
+  test('runs without the font', () => expect(loadedFonts(), isEmpty));
+}
+''')
+    ..write('test/fonts_then_kill_in_tear_down_all_test.dart', '''
+import 'dart:isolate';
+import 'package:fixture/fonts.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  tearDownAll(() async {
+    await loadRoboto('TearDownAll');
+    Isolate.current.kill(priority: Isolate.immediate);
+    await Future<void>.delayed(const Duration(minutes: 1));
+  });
+  test('kills in tearDownAll', () {});
+}
+''')
     ..write('test/fonts_in_file_test.dart', '''
 import 'package:fixture/fonts.dart';
 import 'package:flutter_test/flutter_test.dart';
