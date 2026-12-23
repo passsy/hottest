@@ -603,6 +603,7 @@ class _FileEngine {
 
   /// Runs the file's tearDownAlls and ends the engine or isolate.
   Future<void> close({Future<void> Function(String isolateId)? drainIsolate}) async {
+    Map<String, Object?>? bye;
     try {
       if (!_exited.isCompleted) {
         final commands = _commands;
@@ -610,7 +611,6 @@ class _FileEngine {
           await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
         } else {
           commands.send('EXIT');
-          Map<String, Object?>? bye;
           try {
             bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
           } on Object {
@@ -618,10 +618,6 @@ class _FileEngine {
             if (!_isolateFonts) {
               rethrow;
             }
-          }
-          if (bye == null && _isolateFonts) {
-            // It may have loaded fonts before it ended.
-            _fontSources.add(file);
           }
           final isolateId = bye?['isolateId'] as String?;
           if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
@@ -632,6 +628,10 @@ class _FileEngine {
             await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
           }
         }
+      }
+      if (bye == null && _isolateFonts) {
+        // It ended by itself and may have loaded fonts before.
+        _fontSources.add(file);
       }
     } finally {
       _onExit.close();
@@ -1404,6 +1404,9 @@ Future<void> _runWorker(
     return autoClose;
   }
 
+  // With --isolate-fonts, the coordinator replaces this process once an engine
+  // ended by itself, and runs the tests it has queued here in the new one.
+  var isReplaced = false;
   var autoClosing = false;
   if (singleTest != null && engineFile != null) {
     autoClosing = await executeDeclaredTest(
@@ -1479,7 +1482,7 @@ Future<void> _runWorker(
         send('ENGINE_CLOSED', const {});
         continue;
       }
-      if (!line.startsWith('RUN ')) {
+      if (!line.startsWith('RUN ') || isReplaced) {
         continue;
       }
       // `RUN <index> <position> <file>[\t<jsonName>]`: the test at that
@@ -1537,6 +1540,7 @@ Future<void> _runWorker(
           }
         } on Object catch (error, stack) {
           if (_isolateFonts) {
+            isReplaced = true;
             // The engine may have loaded fonts before it ended.
             _fontSources.add(file);
           }

@@ -66,6 +66,7 @@ void main() {
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
+import 'package:fixture/config.dart';
 
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   final artifacts = File(Platform.resolvedExecutable).parent.parent.parent;
@@ -75,6 +76,7 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
 }
 ''';
       fixture
+        ..write('lib/config.dart', '')
         ..write('test/flutter_test_config.dart', config(loadsFont: true))
         ..write('test/font_test.dart', '''
 import 'dart:io';
@@ -101,9 +103,10 @@ void main() {
       await watch.nextSummary(failed: 1, passed: 1);
       await watch.next('Watching ');
 
-      fixture.write('test/flutter_test_config.dart', '${config(loadsFont: false)} broken');
+      // It compiles once another file is saved too.
+      fixture.write('test/flutter_test_config.dart', "${config(loadsFont: false)}\nfinal unused = missing;\n");
       await watch.next('compile failed, fix the error and save again');
-      fixture.write('test/flutter_test_config.dart', config(loadsFont: false));
+      fixture.write('lib/config.dart', 'const missing = 1;\n');
       await watch.next('flutter_test_config.dart changed, restarting workers.');
       await watch.nextSummary(passed: 2);
       await watch.next('Watching ');

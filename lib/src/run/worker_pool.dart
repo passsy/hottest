@@ -732,6 +732,9 @@ class WorkerPool {
           worker.lastFile = batchFile;
           final pending = worker.runBatch(batch.map(_address).toList());
           var hung = false;
+          // Its engine ended without telling which fonts it loaded, so the rest
+          // of its file gets a new process, see isReplaced in worker.dart.
+          var engineEnded = false;
           for (var i = 0; i < batch.length; i++) {
             final index = batch[i];
             final (file, name) = splitTestName(names[index]);
@@ -814,25 +817,21 @@ class WorkerPool {
               expected: expected(index),
               errors: result.errors,
             );
-            if (_isolateFonts && result.infraFailure) {
-              // Its engine ended without telling which fonts it loaded, the
-              // rest of its file gets a new process.
-              hung = true;
-            }
-            if (hung || worker.hasExited) {
+            engineEnded = _isolateFonts && result.infraFailure && !hung;
+            if (hung || engineEnded || worker.hasExited) {
               // The rest of the batch never ran in it.
               scheduler.giveBack(batch.sublist(i + 1));
               break;
             }
           }
-          if (!hung && !worker.hasExited) {
+          if (!hung && !engineEnded && !worker.hasExited) {
             _snapshotCoverage(worker);
           }
-          if (hung || worker.hasExited) {
+          if (hung || engineEnded || worker.hasExited) {
             // Hung or crashed: replace the worker. The test already failed.
             // An idle one exits, so its tearDownAll cleans up. The tests that
             // passed in it before keep their coverage.
-            await _salvageCoverage(worker);
+            await _salvageCoverage(worker, forceCompile: engineEnded);
             await (worker.isIdle ? worker.exit() : worker.kill());
             if (!keepsWorkers && scheduler.isDrained) {
               return;
@@ -1021,13 +1020,12 @@ class WorkerPool {
         Future<TestResult> runOneOn(Worker worker, int index) async {
           worker.enginesSpawned++;
           final running = worker.runBatch([_address(index)]).single;
-          final result = await untilHung(
+          return await untilHung(
             running,
             declarations[index].timeoutMs,
             (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true),
             maxLimit: rerunLimit(_historyTimingMs(names, index)),
           );
-          return result;
         }
 
         // Phase 1: retries that can change a test to flaky (test #0 /
@@ -1253,7 +1251,10 @@ class WorkerPool {
   /// snapshot, as when its process crashed.
   ///
   /// Only for workers whose coverage counts, like a worker of [_retire].
-  Future<void> _salvageCoverage(Worker worker) async {
+  ///
+  /// [forceCompile] also reports code that never ran, which takes a worker
+  /// that is not stuck.
+  Future<void> _salvageCoverage(Worker worker, {bool forceCompile = false}) async {
     if (_options.coveragePath == null || _coverageCollected.contains(worker)) {
       return;
     }
@@ -1269,7 +1270,7 @@ class WorkerPool {
     worker.coverageSnapshot = null;
     if (!worker.hasExited) {
       try {
-        report = await worker.coverage(packageName(), forceCompile: false).timeout(const Duration(seconds: 5));
+        report = await worker.coverage(packageName(), forceCompile: forceCompile).timeout(const Duration(seconds: 5));
       } on Object {
         // Stuck too deep to answer, or exited meanwhile. The kill that
         // follows disposes the connection, which ends the request.

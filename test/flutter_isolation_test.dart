@@ -303,10 +303,21 @@ void main() {
             'no fonts': passed,
           });
 
-          final killed = await run(['--isolate-fonts', 'test/fonts_then_kill_test.dart']);
+          // Quick tests, so the worker gets all of the file at once.
+          const killing = 'test/fonts_then_kill_test.dart';
+          fixture
+            ..runCounts()
+            ..write('build/hottest/timings.json', '{"version":1,"files":{"$killing":[1,1,1]}}');
+          final killed = await run(['--isolate-fonts', '--coverage', killing]);
           expect(killed.exitCode, 1, reason: killed.combined);
           expect(killed.stdout, _noFlaky);
           expect(killed.tests, {'loads a font, kills its engine': failed, 'runs without the font': passed});
+          expect(fixture.runCounts(), {'runs without the font': 1});
+          expect(
+            File('${fixture.root}/coverage/lcov.info').readAsStringSync(),
+            contains('SF:lib/state.dart\nDA:5,0'),
+            reason: 'coverage also lists code that never ran',
+          );
 
           final killedInTearDown = await run([
             '--isolate-fonts',
@@ -316,6 +327,15 @@ void main() {
           expect(killedInTearDown.exitCode, 0, reason: killedInTearDown.combined);
           expect(killedInTearDown.stdout, _noFlaky);
           expect(killedInTearDown.tests, {'kills in tearDownAll': passed, 'no fonts': passed});
+
+          final killedLate = await run([
+            '--isolate-fonts',
+            'test/fonts_then_kill_late_test.dart',
+            'test/no_fonts_test.dart',
+          ]);
+          expect(killedLate.exitCode, 0, reason: killedLate.combined);
+          expect(killedLate.stdout, _noFlaky);
+          expect(killedLate.tests, {'kills after its result': passed, 'no fonts': passed});
 
           final shared = await run(files);
           expect(shared.exitCode, 1, reason: shared.combined);
@@ -809,15 +829,37 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
     ..write('test/fonts_then_kill_test.dart', '''
 import 'dart:isolate';
 import 'package:fixture/fonts.dart';
+import 'package:fixture/runs.dart';
+import 'package:fixture/state.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  tearDownAll(() => counter = 0);
   test('loads a font, kills its engine', () async {
     await loadRoboto('InFile');
     Isolate.current.kill(priority: Isolate.immediate);
     await Future<void>.delayed(const Duration(minutes: 1));
   });
-  test('runs without the font', () => expect(loadedFonts(), isEmpty));
+  test('runs without the font', () {
+    recordRun('runs without the font');
+    expect(loadedFonts(), isEmpty);
+  });
+}
+''')
+    ..write('test/fonts_then_kill_late_test.dart', '''
+import 'dart:async';
+import 'dart:isolate';
+import 'package:fixture/fonts.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('kills after its result', () {
+    Zone.root.run(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+      await loadRoboto('InFile');
+      Isolate.current.kill(priority: Isolate.immediate);
+    });
+  });
 }
 ''')
     ..write('test/fonts_then_kill_in_tear_down_all_test.dart', '''
