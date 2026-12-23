@@ -245,7 +245,7 @@ void main() {
         });
 
         for (final configFirst in [true, false]) {
-          final order = configFirst ? 'before' : 'after';
+          final order = configFirst ? 'after' : 'before';
           test('--isolate-fonts keeps fonts of a flutter_test_config.dart from the files $order it', () async {
             const withConfig = ['test/config_fonts/a_test.dart', 'test/config_fonts/b_test.dart'];
             const plain = 'test/without_config_fonts_test.dart';
