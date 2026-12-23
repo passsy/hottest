@@ -195,8 +195,11 @@ void _watchFonts() {
 
 /// Moves the font sources that an engine attached to its message to those of
 /// this process.
-void _takeFontSources(Map<String, Object?> message) =>
-    _fontSources.addAll((message.remove('fontSources') as List? ?? const []).cast<String>());
+void _takeFontSources(Map<String, Object?> message) {
+  if (message.remove('fontSources') case final List<Object?> sources) {
+    _fontSources.addAll(sources.cast<String>());
+  }
+}
 
 void _noteFonts(String source) {
   if (_fontsLoaded) {
