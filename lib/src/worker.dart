@@ -190,13 +190,7 @@ void _watchFonts() {
 void _takeFontSources(Map<String, Object?> message) =>
     _fontSources.addAll((message.remove('fontSources') as List? ?? const []).cast<String>());
 
-Future<void> _noteFonts(String source) async {
-  if (!_isolateFonts) {
-    return;
-  }
-  _watchFonts();
-  // The binding may hear of the fonts only after their load completed.
-  await Future<void>.delayed(Duration.zero);
+void _noteFonts(String source) {
   if (_fontsLoaded) {
     _fontsLoaded = false;
     _fontSources.add(source);
@@ -205,7 +199,7 @@ Future<void> _noteFonts(String source) async {
 
 /// The `flutter_test_config.dart` at [path] set up what it does and runs the
 /// main of a file now.
-Future<void> configSetUp(String path) => _noteFonts(path);
+void configSetUp(String path) => _noteFonts(path);
 
 /// [flutterSettings] when this engine ran its first test, before the setUpAll
 /// of the file: what a fresh engine starts with.
@@ -801,7 +795,7 @@ Future<void> declareFile(
     _notDeclared[path] = '$error\n$stack';
     return;
   } finally {
-    await _noteFonts(path);
+    _noteFonts(path);
     _resetDirectory();
   }
   _filePaths.add(path);
@@ -1206,11 +1200,8 @@ Future<void> _runWorker(
 
   // Every message tells which files loaded fonts into the process so far.
   void send(String type, Map<String, Object?> payload) {
-    if (_fontsLoaded) {
-      _fontsLoaded = false;
-      // The worker's own isolate can't tell which file loads fonts late.
-      _fontSources.add(engineFile ?? 'unknown');
-    }
+    // The worker's own isolate can't tell which file loads fonts late.
+    _noteFonts(engineFile ?? 'unknown');
     final message = {
       ...payload,
       if (_fontSources.isNotEmpty) 'fontSources': [..._fontSources],

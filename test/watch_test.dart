@@ -57,7 +57,7 @@ void main() {
   });
 
   test(
-    'Flutter: --isolate-fonts drops the fonts a flutter_test_config.dart no longer loads',
+    'Flutter: --isolate-fonts drops the fonts of the run before',
     () async {
       final fixture = await Fixture.flutter('hottest_watch_fonts_');
       addTearDown(fixture.dispose);
@@ -77,25 +77,38 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
       fixture
         ..write('test/flutter_test_config.dart', config(loadsFont: true))
         ..write('test/font_test.dart', '''
+import 'dart:io';
 import 'dart:ui';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('draws squares', () {
-    final builder = ParagraphBuilder(ParagraphStyle(fontFamily: 'Config', fontSize: 10))..addText('Hello');
-    final paragraph = builder.build()..layout(const ParagraphConstraints(width: 1000));
-    expect(paragraph.maxIntrinsicWidth, 50);
+    for (final family in ['Config', 'File']) {
+      final builder = ParagraphBuilder(ParagraphStyle(fontFamily: family, fontSize: 10))..addText('Hello');
+      final paragraph = builder.build()..layout(const ParagraphConstraints(width: 1000));
+      expect(paragraph.maxIntrinsicWidth, 50, reason: family);
+    }
+  });
+  test('loads a font', () async {
+    final artifacts = File(Platform.resolvedExecutable).parent.parent.parent;
+    final roboto = File('\${artifacts.path}/material_fonts/Roboto-Regular.ttf');
+    await loadFontFromList(roboto.readAsBytesSync(), fontFamily: 'File');
   });
 }
 ''');
 
       final watch = await fixture.watch(['--workers=1', '--isolate-fonts', 'test/font_test.dart']);
-      await watch.nextSummary(failed: 1, passed: 0);
+      await watch.nextSummary(failed: 1, passed: 1);
       await watch.next('Watching ');
 
       fixture.write('test/flutter_test_config.dart', config(loadsFont: false));
       await watch.next('flutter_test_config.dart changed, restarting workers.');
-      await watch.nextSummary(passed: 1);
+      await watch.nextSummary(passed: 2);
+      await watch.next('Watching ');
+
+      // The last test of the run before loaded a font. Both names match.
+      watch.send('a');
+      await watch.nextSummary(passed: 2, filter: 'a');
       expect(await watch.quit(), 0, reason: watch.log);
     },
     tags: 'flutter',

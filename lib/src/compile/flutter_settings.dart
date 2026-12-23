@@ -87,14 +87,19 @@ String? _surfaceConstraints(flutter_widgets.WidgetsBinding binding) {
 /// `onPlatformMessage` hears of them without a binding, so also when a
 /// `flutter_test_config.dart` installs one and loads fonts right after. It is
 /// deprecated: a Flutter without it falls back to
-/// `PaintingBinding.instance.systemFonts`, once there is a binding.
+/// `PaintingBinding.instance.systemFonts`, which misses the fonts loaded
+/// before there is a binding to listen to.
 bool _watchSystemFonts(void Function() onFontsLoaded) {
   try {
     (ui.PlatformDispatcher.instance as dynamic).onPlatformMessage = (dynamic name, dynamic data, dynamic callback) {
       if (name == 'flutter/system') {
-        final dynamic message = flutter_services.SystemChannels.system.codec.decodeMessage(data);
-        if (message is Map && message['type'] == 'fontsChange') {
-          onFontsLoaded();
+        try {
+          final dynamic message = flutter_services.SystemChannels.system.codec.decodeMessage(data);
+          if (message is Map && message['type'] == 'fontsChange') {
+            onFontsLoaded();
+          }
+        } on FormatException {
+          // A test's own message, for its handler.
         }
       }
       // What the dispatcher does without an onPlatformMessage.

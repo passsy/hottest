@@ -271,15 +271,18 @@ class WorkerPool {
 
   String? _configOf(String file) => _configs.putIfAbsent(file, () => configOf(file));
 
-  /// Whether [worker] has fonts that a fresh process does not have when it runs
-  /// [file], with [perTest] also those of an earlier test of [file]. Fonts of
-  /// the `flutter_test_config.dart` of [file] are the same in every process.
-  bool _hasOtherFonts(Worker worker, String file, {bool perTest = false}) =>
-      worker.fontSources.any((source) => source != _configOf(file) && (perTest || source != file));
+  /// Pure Dart has no fonts to isolate.
+  bool get _isolateFonts => _sdk.isFlutter && _options.isolateFonts;
+
+  /// Whether [worker] has fonts that a fresh process does not have when an
+  /// engine of [file] starts, also those of an earlier engine of [file]. Fonts
+  /// of the `flutter_test_config.dart` of [file] are the same in every process.
+  bool _hasOtherFonts(Worker worker, String file) =>
+      _isolateFonts && worker.fontSources.any((source) => source != _configOf(file));
 
   /// The files the replacement of the worker in [slot] declares: none with
   /// `--isolate-fonts`, as declaring them can load the fonts it is replaced for.
-  Set<String> _replacementShard(int slot) => _options.isolateFonts ? const {} : _shards[slot];
+  Set<String> _replacementShard(int slot) => _isolateFonts ? const {} : _shards[slot];
 
   Future<Map<int, TestResult>> runAll(List<String> names, String? filter, {ResourceMonitor? resourceMonitor}) async {
     final seed = _options.seed;
@@ -676,7 +679,7 @@ class WorkerPool {
           }
           // A font load can require a fresh process for the very next test.
           // Wait for that result before sending another RUN to this worker.
-          final checkFontsPerTest = _sdk.isFlutter && _options.isolateFonts && isolation == Isolation.test;
+          final checkFontsPerTest = _isolateFonts && isolation == Isolation.test;
           final int maxBatch;
           if (checkFontsPerTest) {
             maxBatch = 1;
@@ -702,13 +705,11 @@ class WorkerPool {
           final batchFile = splitTestName(names[batch.first]).$1;
           // A file's tests stay in one worker with --isolation=file.
           final startsUnit = isolation == Isolation.test || worker.lastFile != batchFile;
-          if (_options.isolateFonts && startsUnit && worker.lastFile != null && !worker.hasExited) {
+          if (_isolateFonts && startsUnit && worker.lastFile != null && !worker.hasExited) {
             // Its tearDownAll can load fonts too.
             await closeFileEngine(slot);
           }
-          final fontsStale =
-              _options.isolateFonts && _hasOtherFonts(worker, batchFile, perTest: isolation == Isolation.test);
-          if (startsUnit && (fontsStale || isOversized(worker))) {
+          if (startsUnit && (_hasOtherFonts(worker, batchFile) || isOversized(worker))) {
             // flutter_tester's native FontCollection is shared across Spawn()ed
             // engines in the same worker process and cannot be cleared
             // (flutter/flutter#78997, flutter/flutter#186925, passsy/hottest#39),
@@ -955,9 +956,7 @@ class WorkerPool {
           required bool taintOnFalse,
         }) async {
           final pool = allowPhase2Pool && phase2Workers.isNotEmpty ? phase2Workers : retryWorkers;
-          final cleanIndex = _options.isolateFonts
-              ? pool.lastIndexWhere((w) => !_hasOtherFonts(w, file, perTest: true))
-              : pool.length - 1;
+          final cleanIndex = pool.lastIndexWhere((w) => !_hasOtherFonts(w, file));
           // Reuse a slot even if its process must be replaced for fonts,
           // memory or coverage. Otherwise every dirty retry can add a process.
           Worker? borrowed;
@@ -991,9 +990,7 @@ class WorkerPool {
               // A failed retry can also mask a passing retry in this same
               // file: its hits would already be in the next diff's baseline.
               // Fonts of the file's earlier tests could make it pass too.
-              if (!cleanForCoverage ||
-                  isOversized(worker) ||
-                  (_options.isolateFonts && _hasOtherFonts(worker, file, perTest: true))) {
+              if (!cleanForCoverage || isOversized(worker) || _hasOtherFonts(worker, file)) {
                 worker = await replace(worker);
                 cleanForCoverage = true;
               }

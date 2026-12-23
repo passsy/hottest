@@ -74,7 +74,7 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
     }
     buffer.writeln('    await ($execute)(() async {');
     if (config != null) {
-      buffer.writeln("      await configSetUp('$config');");
+      buffer.writeln("      configSetUp('$config');");
     }
     if (flutter) {
       // Before the file's own setUp, which may replace the comparator for

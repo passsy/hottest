@@ -733,6 +733,8 @@ import 'dart:ui';
 
 const _families = ['Config', 'CustomBinding', 'Main', 'WithoutBinding', 'TearDownAll', 'InFile'];
 
+var mainStarted = false;
+
 /// Loads Roboto as [family], without a binding.
 Future<void> loadRoboto(String family) {
   final artifacts = File(Platform.resolvedExecutable).parent.parent.parent;
@@ -759,7 +761,10 @@ import 'package:flutter_test/flutter_test.dart';
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   TestWidgetsFlutterBinding.ensureInitialized();
   await loadRoboto('Config');
-  await testMain();
+  final declared = testMain();
+  // As with flutter test, which calls main right away.
+  if (!mainStarted) throw StateError('main was deferred');
+  await declared;
 }
 ''')
     ..write('test/fonts_in_config/a_test.dart', _fontTest('config', ['Config']))
@@ -805,6 +810,7 @@ import 'package:fixture/fonts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Future<void> main() async {
+  mainStarted = true;
   $main
   test('$name', () async {
     $body
