@@ -261,6 +261,13 @@ Future<({String? filter, bool restart})> _watchSession(
           restartWorkers();
           return;
         }
+        // Its fonts stay in the workers, which files of the config share.
+        // shortcut: not for a file the config imports, restart by hand then.
+        if (options.isolateFonts && paths.any((it) => baseName(it) == 'flutter_test_config.dart')) {
+          stdout.writeln('flutter_test_config.dart changed, restarting workers.');
+          restartWorkers();
+          return;
+        }
         final stopwatch = Stopwatch()..start();
         final delta = await compiler.recompile(entry, files);
         if (delta == null) {

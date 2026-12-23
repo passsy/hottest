@@ -29,7 +29,6 @@ class TestResult {
     this.notRun = false,
     this.flutterSettings = const {},
     this.differingSettings = const [],
-    this.fontsLoaded = false,
     this.cpuMs,
     this.processCpuMs,
     this.worker,
@@ -89,11 +88,6 @@ class TestResult {
   /// differed between its run alone and its run after the earlier tests of its
   /// file, see [differingSettings].
   final List<String> differingSettings;
-
-  /// Whether this test (or its file's `setUpAll`) loaded custom fonts into
-  /// `flutter_tester`'s process-global `FontCollection`, which persists across
-  /// `Spawn()`ed engines until the worker process is recycled.
-  final bool fontsLoaded;
 
   bool get passed => errors.isEmpty;
 

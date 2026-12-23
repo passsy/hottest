@@ -55,6 +55,52 @@ void main() {
     addTearDown(fixture.dispose);
     await _editReloadRerun(fixture, testImport: 'package:flutter_test/flutter_test.dart', testFunction: 'testWidgets');
   });
+
+  test(
+    'Flutter: --isolate-fonts drops the fonts a flutter_test_config.dart no longer loads',
+    () async {
+      final fixture = await Fixture.flutter('hottest_watch_fonts_');
+      addTearDown(fixture.dispose);
+      String config({required bool loadsFont}) =>
+          '''
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui';
+
+Future<void> testExecutable(FutureOr<void> Function() testMain) async {
+  final artifacts = File(Platform.resolvedExecutable).parent.parent.parent;
+  final roboto = File('\${artifacts.path}/material_fonts/Roboto-Regular.ttf');
+  if ($loadsFont) await loadFontFromList(roboto.readAsBytesSync(), fontFamily: 'Config');
+  await testMain();
+}
+''';
+      fixture
+        ..write('test/flutter_test_config.dart', config(loadsFont: true))
+        ..write('test/font_test.dart', '''
+import 'dart:ui';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('draws squares', () {
+    final builder = ParagraphBuilder(ParagraphStyle(fontFamily: 'Config', fontSize: 10))..addText('Hello');
+    final paragraph = builder.build()..layout(const ParagraphConstraints(width: 1000));
+    expect(paragraph.maxIntrinsicWidth, 50);
+  });
+}
+''');
+
+      final watch = await fixture.watch(['--workers=1', '--isolate-fonts', 'test/font_test.dart']);
+      await watch.nextSummary(failed: 1, passed: 0);
+      await watch.next('Watching ');
+
+      fixture.write('test/flutter_test_config.dart', config(loadsFont: false));
+      await watch.next('flutter_test_config.dart changed, restarting workers.');
+      await watch.nextSummary(passed: 1);
+      expect(await watch.quit(), 0, reason: watch.log);
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
 }
 
 /// Edits a library under a running `hottest --watch` like a user, and reads

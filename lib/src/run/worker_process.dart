@@ -155,6 +155,7 @@ class Worker {
         'UNIT_TEST_ASSETS': testAssetsDirectory,
         if (!locate) 'HOTTEST_LOCATE': 'false',
         'HOTTEST_ISOLATION': options.isolation.name,
+        if (options.isolateFonts) 'HOTTEST_ISOLATE_FONTS': 'true',
         if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
         if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
       },
@@ -247,8 +248,9 @@ class Worker {
   Future<void>? snapshotting;
 
   /// The test files and `flutter_test_config.dart` files that loaded custom
-  /// fonts into this Flutter worker's process-global `FontCollection`, in a
-  /// test or when the worker declared its files. Because `FontCollection`
+  /// fonts into this Flutter worker's process-global `FontCollection`, from
+  /// declaring files to their tearDownAll. Only known with `--isolate-fonts`,
+  /// see `send` in worker.dart. Because `FontCollection`
   /// cannot be cleared across `Spawn()`ed engines (flutter/flutter#78997,
   /// flutter/flutter#186925, passsy/hottest#39), `--isolate-fonts` recycles
   /// this worker before the next isolated unit (next test under
@@ -298,11 +300,13 @@ class Worker {
       _log.writeln('Cut off: ${line.length > 200 ? line.substring(0, 200) : line}');
       return;
     }
+    if (payload case {'fontSources': final List<dynamic> sources}) {
+      fontSources.addAll(sources.cast<String>());
+    }
     switch (type) {
       case 'READY':
         final map = payload as Map;
         _vmPid = map['pid'] as int?;
-        fontSources.addAll((map['fontSources'] as List? ?? const []).cast<String>());
         final declarations = [
           for (final test in (map['tests'] as List).cast<Map>())
             (
@@ -367,7 +371,6 @@ class Worker {
               for (final MapEntry(:key, :value) in ((map['flutterSettings'] as Map?) ?? const {}).entries)
                 key as String: (value as List).cast<String?>(),
             },
-            fontsLoaded: map['fontsLoaded'] == true,
             cpuMs: map['cpuMs'] as int?,
             processCpuMs: map['processCpuMs'] as int?,
             worker: id,

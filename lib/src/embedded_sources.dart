@@ -170,24 +170,39 @@ SendPort? Function(String name)? lookupPort;
 Map<String, String> Function()? flutterSettings;
 
 /// Registers a callback invoked when `loadFontFromList` / `FontLoader.load`
-/// notifies `PaintingBinding.instance.systemFonts`. Returns whether a listener
-/// was attached. Set by the entry of a Flutter project.
+/// loaded fonts into this isolate's process. Returns whether it is registered.
+/// Set by the entry of a Flutter project.
 bool Function(void Function() onFontsLoaded)? watchSystemFonts;
 
-/// The `flutter_test_config.dart` and test files that loaded fonts while the
-/// worker's own isolate declared files. The fonts stay in its process, and the
-/// engine of each file loads those of its config again.
+/// The `flutter_test_config.dart` and test files that loaded fonts, in the
+/// worker's own isolate also those its engines reported. The fonts stay in its
+/// process, and the engine of each file loads those of its config again.
 final _fontSources = <String>{};
 
-/// Whether the worker's own isolate notices fonts, and noticed any since the
-/// last [_noteFonts].
+/// `--isolate-fonts`, without it nothing watches for fonts.
+final bool _isolateFonts = Platform.environment['HOTTEST_ISOLATE_FONTS'] == 'true';
+
+/// Whether this isolate notices fonts, and noticed any since [_fontSources]
+/// was last updated.
 bool _watchesFonts = false;
 bool _fontsLoaded = false;
 
+void _watchFonts() {
+  if (_isolateFonts && !_watchesFonts) {
+    _watchesFonts = watchSystemFonts?.call(() => _fontsLoaded = true) ?? false;
+  }
+}
+
+/// Moves the font sources that an engine attached to its message to those of
+/// this process.
+void _takeFontSources(Map<String, Object?> message) =>
+    _fontSources.addAll((message.remove('fontSources') as List? ?? const []).cast<String>());
+
 Future<void> _noteFonts(String source) async {
-  if (!_watchesFonts) {
+  if (!_isolateFonts) {
     return;
   }
+  _watchFonts();
   // The binding may hear of the fonts only after their load completed.
   await Future<void>.delayed(Duration.zero);
   if (_fontsLoaded) {
@@ -544,7 +559,8 @@ class _FileEngine {
       if (type != 'RESULT') {
         throw StateError('the engine of $file sent $type, expected RESULT');
       }
-      final result = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
+      final result = {...(message[1]! as Map<Object?, Object?>).cast<String, Object?>()};
+      _takeFontSources(result);
       commands ??= result.remove('commands') as SendPort?;
       final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited)
         ..positions.add(singleTest.position);
@@ -583,7 +599,9 @@ class _FileEngine {
     if (got != type) {
       throw StateError('the engine of $file sent $got, expected $type');
     }
-    return (payload! as Map<Object?, Object?>).cast<String, Object?>();
+    final message = {...(payload! as Map<Object?, Object?>).cast<String, Object?>()};
+    _takeFontSources(message);
+    return message;
   }
 
   /// The positions in [file] of the tests this engine ran, in order.
@@ -1046,6 +1064,10 @@ Future<void> _runWorker(
           _engineTests[file] = declaring.declared['tests']! as List<Object?>;
         }
       } on Object catch (engineError, stack) {
+        if (_isolateFonts) {
+          // It may have loaded fonts before it ended.
+          _fontSources.add(file);
+        }
         _undeclarable[file] = '$error\nand alone in a fresh engine: $engineError\n$stack';
       } finally {
         // Declaration engines have no test profile to drain.
@@ -1132,9 +1154,7 @@ Future<void> _runWorker(
   }
 
   final declareStartUs = _profiling && relays ? developer.Timeline.now : 0;
-  if (relays) {
-    _watchesFonts = watchSystemFonts?.call(() => _fontsLoaded = true) ?? false;
-  }
+  _watchFonts();
   var suite = await declare();
   if (_profiling && relays) {
     final count = _filePaths.length + _engineTests.length;
@@ -1149,17 +1169,6 @@ Future<void> _runWorker(
   // A test that skipped itself while it ran, with markTestSkipped, which
   // flutter test reports as skipped, not passed.
   var skippedWhileRunning = false;
-  // Whether this engine has attached a listener to PaintingBinding.systemFonts
-  // and whether any test/setUpAll in it loaded a custom font into the worker's
-  // process-global FontCollection.
-  var watchingFonts = false;
-  var fontsLoaded = false;
-
-  void ensureWatchingFonts() {
-    if (!watchingFonts && watchSystemFonts != null) {
-      watchingFonts = watchSystemFonts!(() => fontsLoaded = true);
-    }
-  }
 
   Future<List<String>> runLiveTest(Test test, List<Group> groups, StringBuffer output) async {
     final liveTest = test.load(suite, groups: groups);
@@ -1203,12 +1212,22 @@ Future<void> _runWorker(
     }
   }
 
-  void send(String type, Object payload) {
+  // Every message tells which files loaded fonts into the process so far.
+  void send(String type, Map<String, Object?> payload) {
+    if (_fontsLoaded) {
+      _fontsLoaded = false;
+      // The worker's own isolate can't tell which file loads fonts late.
+      _fontSources.add(engineFile ?? 'unknown');
+    }
+    final message = {
+      ...payload,
+      if (_fontSources.isNotEmpty) 'fontSources': [..._fontSources],
+    };
     if (worker != null) {
-      worker.send([type, payload]);
+      worker.send([type, message]);
       return;
     }
-    stdout.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
+    stdout.writeln('$protocolPrefix$type ${jsonEncode(message)}');
   }
 
   // The tests of this isolate, then those of the files declared in an
@@ -1226,7 +1245,6 @@ Future<void> _runWorker(
         for (final tests in _engineTests.values) ...tests,
       ],
       'undeclarable': _undeclarable,
-      if (_fontSources.isNotEmpty) 'fontSources': [..._fontSources],
     });
   }
 
@@ -1322,7 +1340,7 @@ Future<void> _runWorker(
     final stopwatch = Stopwatch()..start();
     final errors = _currentErrors = <String>[];
     _initialSettings ??= flutterSettings?.call();
-    ensureWatchingFonts();
+    _watchFonts();
     final setUpAllWatch = Stopwatch();
     int? setUpAllStartUs;
     int? setUpAllEndUs;
@@ -1348,7 +1366,7 @@ Future<void> _runWorker(
     }
     skippedWhileRunning = false;
     final changedSettings = _changedSettings();
-    ensureWatchingFonts();
+    _watchFonts();
     if (errors.isEmpty) {
       errors.addAll(await runLive(test, groups, output));
     }
@@ -1384,7 +1402,6 @@ Future<void> _runWorker(
       if (autoClose) 'autoClosing': true,
       if (replyCommands != null) 'commands': replyCommands,
       if (changedSettings.isNotEmpty) 'flutterSettings': changedSettings,
-      if (fontsLoaded) 'fontsLoaded': true,
       'errors': errors,
       if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
@@ -1524,6 +1541,10 @@ Future<void> _runWorker(
             }
           }
         } on Object catch (error, stack) {
+          if (_isolateFonts) {
+            // The engine may have loaded fonts before it ended.
+            _fontSources.add(file);
+          }
           try {
             await closeEngine();
           } on Object {

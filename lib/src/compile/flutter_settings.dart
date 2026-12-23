@@ -15,6 +15,7 @@ const flutterSettingsImports = '''
 import 'package:flutter/foundation.dart' as flutter_foundation;
 import 'package:flutter/painting.dart' as flutter_painting;
 import 'package:flutter/scheduler.dart' as flutter_scheduler;
+import 'package:flutter/services.dart' as flutter_services;
 import 'package:flutter/widgets.dart' as flutter_widgets;
 ''';
 
@@ -80,10 +81,29 @@ String? _surfaceConstraints(flutter_widgets.WidgetsBinding binding) {
   }
 }
 
-/// Registers [onFontsLoaded] on `PaintingBinding.instance.systemFonts` once a
-/// binding is initialized, so the worker detects when a test loads custom fonts
-/// into `flutter_tester`'s process-global `FontCollection`.
+/// Calls [onFontsLoaded] when this isolate loads custom fonts into
+/// `flutter_tester`'s process-global `FontCollection`.
+///
+/// `onPlatformMessage` hears of them without a binding, so also when a
+/// `flutter_test_config.dart` installs one and loads fonts right after. It is
+/// deprecated: a Flutter without it falls back to
+/// `PaintingBinding.instance.systemFonts`, once there is a binding.
 bool _watchSystemFonts(void Function() onFontsLoaded) {
+  try {
+    (ui.PlatformDispatcher.instance as dynamic).onPlatformMessage = (dynamic name, dynamic data, dynamic callback) {
+      if (name == 'flutter/system') {
+        final dynamic message = flutter_services.SystemChannels.system.codec.decodeMessage(data);
+        if (message is Map && message['type'] == 'fontsChange') {
+          onFontsLoaded();
+        }
+      }
+      // What the dispatcher does without an onPlatformMessage.
+      ui.channelBuffers.push(name, data, callback ?? (dynamic _) {});
+    };
+    return true;
+  } on NoSuchMethodError {
+    // Falls back to systemFonts.
+  }
   if (flutter_foundation.BindingBase.debugBindingType() == null) {
     return false;
   }
