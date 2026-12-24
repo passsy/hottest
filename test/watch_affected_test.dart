@@ -351,7 +351,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
         ),
       );
     final watch = await fixture.watch(['--workers=1']);
-    final log = File('${fixture.root}/runs.log');
+    final log = File('${fixture.root}/build/runs.log');
     while (!log.existsSync()) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }

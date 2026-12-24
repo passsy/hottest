@@ -1,0 +1,236 @@
+/// Notes which files tests read by their path, in the process of the tests.
+library;
+
+import 'dart:io';
+
+/// How a test read a path: the path itself, the entries of a directory, or
+/// everything below it.
+enum ReadKind { path, list, tree }
+
+/// Whether a change of [path] can matter to a test that read it: a file below
+/// one of [roots], and no output of a build or of a golden that failed.
+bool isReadInScope(String path, Iterable<String> roots) {
+  final separator = Platform.pathSeparator;
+  var isInRoot = false;
+  // A package can be in another one, each has its own outputs.
+  for (final root in roots) {
+    if (path.startsWith('$root$separator')) {
+      final segments = path.substring(root.length + 1).split(separator);
+      const outputs = {'build', '.dart_tool', '.git'};
+      // flutter_test writes the images of a failed golden into failures/.
+      if (outputs.contains(segments.first) || segments.contains('failures')) {
+        return false;
+      }
+      isInRoot = true;
+    }
+    isInRoot |= path == root;
+  }
+  return isInRoot;
+}
+
+/// The [IOOverrides] of a test process, which note paths and change nothing.
+///
+/// Files are noted when their object is made, as wrapping a [File] would show
+/// in the tests. A [Directory] is also made for each `File.parent`, so it is
+/// wrapped to note only what is read of it.
+final class ReadRecorder extends IOOverrides {
+  ReadRecorder(this._roots) {
+    resetDirectory();
+  }
+
+  final List<String> _roots;
+  final Set<(ReadKind, String)> _reads = {};
+
+  /// The working directories since [resetDirectory]. A relative path belongs
+  /// to the one at the time of the read, which nothing tells.
+  final Set<String> _workingDirectories = {};
+
+  /// More would cost more than running the file again on every change.
+  static const _limit = 2000;
+
+  void note(ReadKind kind, String path) {
+    if (_reads.length <= _limit) {
+      _reads.add((kind, path));
+    }
+  }
+
+  /// The next file starts in the working directory of now.
+  void resetDirectory() {
+    _workingDirectories
+      ..clear()
+      ..add(super.getCurrentDirectory().path);
+  }
+
+  /// What was read since the last call, as absolute paths. Null when that is
+  /// too much to tell.
+  List<(ReadKind, String)>? take() {
+    final reads = [..._reads];
+    _reads.clear();
+    if (reads.length > _limit) {
+      return null;
+    }
+    return {
+      for (final (kind, path) in reads)
+        for (final directory in _workingDirectories)
+          if (_normalized(directory, path) case final normalized when isReadInScope(normalized, _roots))
+            (kind, normalized),
+    }.toList();
+  }
+
+  static String _normalized(String directory, String path) {
+    final path_ = Uri.directory(directory).resolveUri(Uri.file(path)).toFilePath();
+    final hasSlash = path_.length > 1 && path_.endsWith(Platform.pathSeparator);
+    return hasSlash ? path_.substring(0, path_.length - 1) : path_;
+  }
+
+  Directory _recording(Directory directory) => _RecordedDirectory(directory, this);
+
+  @override
+  Directory createDirectory(String path) => _recording(super.createDirectory(path));
+
+  @override
+  Directory getCurrentDirectory() => _recording(super.getCurrentDirectory());
+
+  @override
+  void setCurrentDirectory(String path) {
+    super.setCurrentDirectory(path);
+    _workingDirectories.add(super.getCurrentDirectory().path);
+  }
+
+  @override
+  File createFile(String path) {
+    note(ReadKind.path, path);
+    return super.createFile(path);
+  }
+
+  @override
+  Link createLink(String path) {
+    note(ReadKind.path, path);
+    return super.createLink(path);
+  }
+
+  @override
+  Future<FileStat> stat(String path) {
+    note(ReadKind.path, path);
+    return super.stat(path);
+  }
+
+  @override
+  FileStat statSync(String path) {
+    note(ReadKind.path, path);
+    return super.statSync(path);
+  }
+
+  @override
+  Future<FileSystemEntityType> fseGetType(String path, bool followLinks) {
+    note(ReadKind.path, path);
+    return super.fseGetType(path, followLinks);
+  }
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
+    note(ReadKind.path, path);
+    return super.fseGetTypeSync(path, followLinks);
+  }
+}
+
+class _RecordedDirectory implements Directory {
+  _RecordedDirectory(this._directory, this._recorder);
+
+  final Directory _directory;
+  final ReadRecorder _recorder;
+
+  void _noteList(bool recursive) => _recorder.note(recursive ? ReadKind.tree : ReadKind.list, path);
+
+  FileSystemEntity _recording(FileSystemEntity entity) => entity is Directory ? _recorder._recording(entity) : entity;
+
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) {
+    _noteList(recursive);
+    return _directory.list(recursive: recursive, followLinks: followLinks).map(_recording);
+  }
+
+  @override
+  List<FileSystemEntity> listSync({bool recursive = false, bool followLinks = true}) {
+    _noteList(recursive);
+    return [
+      for (final entity in _directory.listSync(recursive: recursive, followLinks: followLinks)) _recording(entity),
+    ];
+  }
+
+  @override
+  Future<bool> exists() {
+    _recorder.note(ReadKind.path, path);
+    return _directory.exists();
+  }
+
+  @override
+  bool existsSync() {
+    _recorder.note(ReadKind.path, path);
+    return _directory.existsSync();
+  }
+
+  @override
+  Future<FileStat> stat() => FileStat.stat(path);
+
+  @override
+  FileStat statSync() => FileStat.statSync(path);
+
+  @override
+  String get path => _directory.path;
+
+  @override
+  Uri get uri => _directory.uri;
+
+  @override
+  bool get isAbsolute => _directory.isAbsolute;
+
+  @override
+  Directory get absolute => Directory(_directory.absolute.path);
+
+  @override
+  Directory get parent => Directory(_directory.parent.path);
+
+  @override
+  Future<Directory> create({bool recursive = false}) async {
+    await _directory.create(recursive: recursive);
+    return this;
+  }
+
+  @override
+  void createSync({bool recursive = false}) => _directory.createSync(recursive: recursive);
+
+  @override
+  Future<Directory> createTemp([String? prefix]) async => Directory((await _directory.createTemp(prefix)).path);
+
+  @override
+  Directory createTempSync([String? prefix]) => Directory(_directory.createTempSync(prefix).path);
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    await _directory.delete(recursive: recursive);
+    return this;
+  }
+
+  @override
+  void deleteSync({bool recursive = false}) => _directory.deleteSync(recursive: recursive);
+
+  @override
+  Future<Directory> rename(String newPath) async => Directory((await _directory.rename(newPath)).path);
+
+  @override
+  Directory renameSync(String newPath) => Directory(_directory.renameSync(newPath).path);
+
+  @override
+  Future<String> resolveSymbolicLinks() => _directory.resolveSymbolicLinks();
+
+  @override
+  String resolveSymbolicLinksSync() => _directory.resolveSymbolicLinksSync();
+
+  @override
+  Stream<FileSystemEvent> watch({int events = FileSystemEvent.all, bool recursive = false}) =>
+      _directory.watch(events: events, recursive: recursive);
+
+  @override
+  String toString() => _directory.toString();
+}

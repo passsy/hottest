@@ -24,6 +24,8 @@ import 'package:test_api/src/backend/test.dart';
 // Copied next to this file into the project, which has no hottest package.
 // ignore: always_use_package_imports
 import 'hybrid.dart';
+// ignore: always_use_package_imports
+import 'reads.dart';
 
 /// Prefix of every protocol line on stdout, so engine and app output can't
 /// be confused with it.
@@ -185,9 +187,58 @@ void _watchFonts() {
   }
 }
 
-/// Moves the font sources that an engine attached to its message to those of
-/// this process.
-void _takeFontSources(Map<String, Object?> message) {
+/// Notes the files that tests read by their path, for `--watch`, which sets
+/// the directories where changes count.
+final ReadRecorder? _recorder = switch (Platform.environment['HOTTEST_READ_ROOTS']) {
+  final roots? => ReadRecorder((jsonDecode(roots) as List).cast<String>()),
+  null => null,
+};
+
+/// What test files and configs read, for the next message to the coordinator.
+final _reads = <Map<Object?, Object?>>[];
+
+/// The test file that [declareFile] declares.
+String? _declaringFile;
+
+void _recordReads() {
+  // Not in place of overrides of a test, which hold for its whole process.
+  if (_recorder != null && IOOverrides.current == null) {
+    IOOverrides.global = _recorder;
+  }
+}
+
+/// Everything read since the last note was read by [sources], while they
+/// declared their tests or ran them.
+void _noteReads(Iterable<String> sources, {required bool declaring}) {
+  final reads = _recorder?.take();
+  if (_recorder == null || (reads != null && reads.isEmpty)) {
+    return;
+  }
+  for (final source in sources) {
+    _addReads(source, reads, declaring: declaring);
+  }
+}
+
+/// Without [reads], what [source] read is unknown.
+void _addReads(String source, List<(ReadKind, String)>? reads, {required bool declaring}) {
+  _reads.add({
+    'source': source,
+    'declaring': declaring,
+    if (reads != null)
+      for (final kind in ReadKind.values)
+        kind.name: [
+          for (final (it, path) in reads)
+            if (it == kind) path,
+        ],
+  });
+}
+
+/// Moves what an engine attached to its message, the font sources and the
+/// files it read, to that of this process.
+void _takeNotes(Map<String, Object?> message) {
+  if (message.remove('reads') case final List<Object?> reads) {
+    _reads.addAll(reads.cast<Map<Object?, Object?>>());
+  }
   if (message.remove('fontSources') case final List<Object?> sources) {
     _fontSources.addAll(sources.cast<String>());
   }
@@ -202,7 +253,10 @@ void _noteFonts(String source) {
 
 /// The `flutter_test_config.dart` at [path] set up what it does and runs the
 /// main of a file now.
-void configSetUp(String path) => _noteFonts(path);
+void configSetUp(String path) {
+  _noteFonts(path);
+  _noteReads([path, ?_declaringFile], declaring: true);
+}
 
 /// [flutterSettings] when this engine ran its first test, before the setUpAll
 /// of the file: what a fresh engine starts with.
@@ -243,6 +297,11 @@ final bool _isolatePerTest = _isolation == 'test';
 String? _initialDirectory;
 
 void _resetDirectory() {
+  _restoreDirectory();
+  _recorder?.resetDirectory();
+}
+
+void _restoreDirectory() {
   final dir = _initialDirectory;
   if (dir == null) {
     return;
@@ -549,7 +608,7 @@ class _FileEngine {
         throw StateError('the engine of $file sent $type, expected RESULT');
       }
       final result = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
-      _takeFontSources(result);
+      _takeNotes(result);
       commands ??= result.remove('commands') as SendPort?;
       final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited)
         ..positions.add(singleTest.position);
@@ -589,7 +648,7 @@ class _FileEngine {
       throw StateError('the engine of $file sent $got, expected $type');
     }
     final message = (payload! as Map<Object?, Object?>).cast<String, Object?>();
-    _takeFontSources(message);
+    _takeNotes(message);
     return message;
   }
 
@@ -634,6 +693,10 @@ class _FileEngine {
             await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
           }
         }
+      }
+      if (bye == null && _recorder != null) {
+        // It ended without telling what it read.
+        _addReads(file, null, declaring: false);
       }
       if (bye == null && _isolateFonts) {
         // It ended by itself and may have loaded fonts before.
@@ -801,6 +864,9 @@ Future<void> declareFile(
       ),
     ),
   );
+  _declaringFile = path;
+  // What the worker itself read before.
+  _recorder?.take();
   try {
     // Not the binding's mock, which may only print in a test: a
     // flutter_test_config.dart like Flutter's own creates an HttpClient.
@@ -815,6 +881,8 @@ Future<void> declareFile(
     return;
   } finally {
     _noteFonts(path);
+    _noteReads([path], declaring: true);
+    _declaringFile = null;
     _resetDirectory();
   }
   _filePaths.add(path);
@@ -1170,6 +1238,7 @@ Future<void> _runWorker(
 
   final declareStartUs = _profiling && relays ? developer.Timeline.now : 0;
   _watchFonts();
+  _recordReads();
   var suite = await declare();
   if (_profiling && relays) {
     final count = _filePaths.length + _engineTests.length;
@@ -1242,12 +1311,15 @@ Future<void> _runWorker(
   void send(String type, Map<String, Object?> payload) {
     // The worker's own isolate can't tell which file loads fonts late.
     _noteFonts(engineFile ?? 'unknown');
-    final message = _fontSources.isEmpty
-        ? payload
-        : {
-            ...payload,
-            'fontSources': [..._fontSources],
-          };
+    if (engineFile != null) {
+      _noteReads([engineFile], declaring: false);
+    }
+    final message = {
+      ...payload,
+      if (_fontSources.isNotEmpty) 'fontSources': [..._fontSources],
+      if (_reads.isNotEmpty) 'reads': [..._reads],
+    };
+    _reads.clear();
     if (worker != null) {
       worker.send([type, message]);
       return;

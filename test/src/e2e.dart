@@ -198,13 +198,14 @@ dev_dependencies:
 import 'dart:io';
 
 void recordRun(String name) {
-  File('runs.log').writeAsStringSync('\$name\\n', mode: FileMode.append, flush: true);
+  // Not among the files that --watch reruns tests for.
+  File('build/runs.log').writeAsStringSync('\$name\\n', mode: FileMode.append, flush: true);
 }
 ''';
 
   /// How often each test ran since the last call, by the name it recorded.
   Map<String, int> runCounts() {
-    final log = File('$root/runs.log');
+    final log = File('$root/build/runs.log');
     final counts = <String, int>{};
     if (!log.existsSync()) {
       return counts;

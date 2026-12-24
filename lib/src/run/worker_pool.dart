@@ -1384,6 +1384,26 @@ class WorkerPool {
     return _names;
   }
 
+  /// Workers with fonts of [sources] get replaced.
+  void replaceFontsOf(Set<String> sources) {
+    for (final worker in _workers) {
+      worker.hasFontsOfOldCode |= worker.fontSources.any(sources.contains);
+    }
+  }
+
+  /// Declares the tests again in new workers and returns their names.
+  ///
+  /// A [redeclare] keeps the variables of the test files, and with them what
+  /// they read before, like `final cases = jsonDecode(...)`.
+  Future<List<String>> renew() async {
+    final old = [..._workers];
+    _workers.clear();
+    _shards.clear();
+    undeclarable.clear();
+    await Future.wait(old.map((w) => w.isReady ? _retire(w) : w.kill()));
+    return start();
+  }
+
   /// Line coverage of the libraries of [package] in every worker.
   ///
   /// A worker that crashed counts with its last snapshot, so tests that ran

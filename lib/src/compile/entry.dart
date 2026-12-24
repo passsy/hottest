@@ -22,7 +22,7 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   Directory(outDir).createSync(recursive: true);
   // The worker compiles with the project's packages, so the project needs no
   // dependency on this package.
-  for (final name in const ['worker.dart', 'hybrid.dart']) {
+  for (final name in const ['worker.dart', 'hybrid.dart', 'reads.dart']) {
     final source = hottestSource('lib/src/$name');
     writeIfChanged(File('$outDir/$name'), '$languageVersion\n$source');
   }

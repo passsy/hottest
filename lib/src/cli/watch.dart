@@ -13,9 +13,11 @@ import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
+import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/worker_pool.dart';
@@ -157,9 +159,9 @@ Future<({String? filter, bool restart})> _watchSession(
   final links = <String, String>{};
   void findLinks(String path) {
     for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
-      final link = _inRealDirectory(it);
+      final link = inRealDirectory(it);
       if (!links.containsKey(link) && FileSystemEntity.isLinkSync(link)) {
-        links[link] = _realPath(link);
+        links[link] = realPath(link);
         // It can lead to another symlink.
         findLinks(withoutSlash(File(link).uri.resolveUri(Uri.file(Link(link).targetSync())).toFilePath()));
       }
@@ -168,7 +170,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   void remember(String path, String source) {
     compiled[path] = source;
-    final file = _realPath(path);
+    final file = realPath(path);
     (sourcesOfFile[file] ??= {}).add(path);
     if (file != path) {
       findLinks(path);
@@ -197,6 +199,11 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   readNewSources();
+  final reads = fileReads = FileReads([
+    Directory.current.path,
+    for (final package in packages.packages)
+      if (!isPinned(withSeparator(package.root))) package.root,
+  ]);
 
   phase = Stopwatch()..start();
   status.show('starting workers');
@@ -275,8 +282,21 @@ Future<({String? filter, bool restart})> _watchSession(
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
 
+  // Tests can write the files they read. When their last run goes on, and
+  // when it started and ended.
+  var isRunning = false;
+  var runStart = DateTime.now();
+  var runEnd = runStart;
+  // Assigned below, after onChange, which it registers.
+  late final void Function() watchReads;
+
   /// Runs the tests of [files], or all, that match the filter.
   Future<void> runSelected({Set<String>? files}) async {
+    if (filter == null) {
+      reads.forgetUnknown(files ?? testFiles);
+    }
+    isRunning = true;
+    runStart = DateTime.now();
     pool.timeline.clear();
     stopwatch
       ..reset()
@@ -286,8 +306,13 @@ Future<({String? filter, bool restart})> _watchSession(
       sampleMemory: options.timelinePath != null,
       liveWorkers: () => pool.liveWorkerPids,
     )..start();
-    final results = await pool.runAll(names, filter, files: files, resourceMonitor: monitor).whenComplete(monitor.stop);
+    final results = await pool.runAll(names, filter, files: files, resourceMonitor: monitor).whenComplete(() {
+      isRunning = false;
+      runEnd = DateTime.now();
+      return monitor.stop();
+    });
     stopwatch.stop();
+    watchReads();
     if (options.timelinePath case final path?) {
       writeTimeline(path, pool.timeline, monitor, pool.workersUsed);
     }
@@ -375,11 +400,125 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
+  // The changes of files that tests can read, until the tests ran with them.
+  final readChanges = <String, _ReadChange>{};
+  // The test files whose last run was for a change during the run before, and
+  // those that then changed what they read again. These would rerun forever.
+  final reruns = <String>{};
+  final writers = <String>{};
+
+  /// Whether the run that goes on or ended just now can have changed [path].
+  bool isOfRun(String path) {
+    if (isRunning) {
+      return true;
+    }
+    final at = _changedAt(path);
+    if (at != null && at.isAfter(runEnd)) {
+      return false;
+    }
+    // An event can be late.
+    return (at != null && !at.isBefore(runStart)) || DateTime.now().difference(runEnd) < const Duration(seconds: 1);
+  }
+
+  void onReadChange(String path, {required bool isStructural}) {
+    final before = readChanges[path];
+    readChanges[path] = (
+      isStructural: isStructural || (before?.isStructural ?? false),
+      isOfRun: isOfRun(path) && (before?.isOfRun ?? true),
+    );
+  }
+
+  bool hasReaders() =>
+      readChanges.entries.any((it) => reads.readersOf(it.key, isStructural: it.value.isStructural).isNotEmpty);
+
+  /// The test files to run for [readChanges], which it clears, and whether
+  /// they can declare other tests now. [willRun] are those that run anyway,
+  /// null for all.
+  ({Set<String> files, bool isDeclaring}) takeReaders(Set<String>? willRun) {
+    final files = <String>{};
+    final ofRun = <String>{};
+    final configs = <String>{};
+    final skipped = <String, String>{};
+    var isDeclaring = false;
+    readChanges.forEach((path, change) {
+      reads.readersOf(path, isStructural: change.isStructural).forEach((source, declaring) {
+        if (!testPaths.containsKey(source)) {
+          configs.add(source);
+          return;
+        }
+        if (change.isOfRun && willRun != null && !willRun.contains(source)) {
+          if (writers.contains(source) || reruns.contains(source)) {
+            writers.add(source);
+            skipped[source] = path;
+            return;
+          }
+          ofRun.add(source);
+        } else {
+          files.add(source);
+        }
+        isDeclaring |= declaring;
+      });
+    });
+    readChanges.clear();
+    reruns
+      ..removeAll(files)
+      ..removeAll(willRun ?? testFiles)
+      ..addAll(ofRun.difference(files));
+    files.addAll(ofRun);
+    skipped.removeWhere((file, _) => files.contains(file));
+    if (skipped.isNotEmpty) {
+      final MapEntry(key: file, value: path) = skipped.entries.first;
+      final more = skipped.length == 1 ? '' : ' and ${skipped.length - 1} more';
+      stdout.writeln('$file$more did not rerun, though ${_relative(path)} changed while tests ran. ${enterRunsAll()}');
+    }
+    if (files.isNotEmpty) {
+      pool.replaceFontsOf({...files, ...configs});
+    }
+    return (files: files, isDeclaring: isDeclaring);
+  }
+
+  /// Declares the tests again, in new workers when they depend on a file that
+  /// changed. False when the session needs to restart for it.
+  Future<bool> redeclare({required bool isNew}) async {
+    if (isNew) {
+      names = await pool.renew();
+      reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
+      return true;
+    }
+    final redeclared = await pool.redeclare();
+    if (redeclared == null) {
+      stdout.writeln('A test file no longer declares its tests, restarting workers.');
+      restartWorkers();
+      return false;
+    }
+    names = redeclared;
+    return true;
+  }
+
+  /// Runs the tests of [files], or all, for a change.
+  Future<void> runAffected(Set<String>? files) async {
+    bool isSelected(String name) =>
+        (filter == null || name.contains(filter!)) && files!.contains(splitTestName(name).$1);
+    if (files == null || files.length == testFiles.length) {
+      await runSelected();
+    } else if (names.any(isSelected)) {
+      await runSelected(files: files);
+    } else {
+      final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
+      stdout.writeln('The change affects no test$matching. ${enterRunsAll()}');
+    }
+  }
+
+  final watchStart = DateTime.now();
+
+  /// macOS also reports changes from shortly before the watch.
+  bool isFromBefore(String path) => Platform.isMacOS && (_changedAt(path)?.isBefore(watchStart) ?? false);
+
   Timer? debounce;
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
 
-  void onPathChange(String path) {
+  void onPathChange(String path, {bool isStructural = false, bool isDirectory = false}) {
     if (done.isCompleted) {
       return;
     }
@@ -391,24 +530,43 @@ Future<({String? filter, bool restart})> _watchSession(
       restartWorkers();
       return;
     }
-    final target = links[_inRealDirectory(path)];
-    if (target != null && target != _realPath(path)) {
+    final target = links[inRealDirectory(path)];
+    if (target != null && target != realPath(path)) {
       stdout.writeln('${baseName(path)} links to another place, restarting.');
       restartWorkers();
       return;
     }
-    if (!path.endsWith('.dart') || path.startsWith(generatedDirectory)) {
+    if (path.startsWith(generatedDirectory)) {
       return;
     }
-    changed.add(File(path).absolute.path);
+    final isDart = path.endsWith('.dart');
+    // A directory is also modified when something in it is, which has an event
+    // of its own.
+    final canBeRead = (isStructural || !isDirectory) && reads.isInScope(path) && !isFromBefore(path);
+    if (isDart) {
+      changed.add(File(path).absolute.path);
+    }
+    if (canBeRead) {
+      onReadChange(path, isStructural: isStructural);
+    }
+    if (!isDart && !canBeRead) {
+      return;
+    }
     debounce?.cancel();
     debounce = Timer(const Duration(milliseconds: 50), () {
       serialize(() async {
         final failedBefore = pending.isNotEmpty;
+        final isRead = hasReaders();
+        if (changed.isEmpty && !isRead) {
+          if (!failedBefore) {
+            readChanges.clear();
+          }
+          return;
+        }
         for (final path in changed) {
           pending
             ..add(path)
-            ..addAll(sourcesOfFile[_realPath(path)] ?? const {});
+            ..addAll(sourcesOfFile[realPath(path)] ?? const {});
         }
         changed.clear();
         // Only files the tests compile from matter, a new file is in an
@@ -417,7 +575,20 @@ Future<({String? filter, bool restart})> _watchSession(
         if (!failedBefore) {
           pending.removeWhere((it) => !isSource(it));
         }
-        if (pending.isEmpty || done.isCompleted) {
+        if (done.isCompleted) {
+          return;
+        }
+        if (pending.isEmpty) {
+          final paths = {...readChanges.keys};
+          final (:files, :isDeclaring) = takeReaders(const {});
+          if (files.isEmpty) {
+            return;
+          }
+          if (isDeclaring) {
+            await redeclare(isNew: true);
+          }
+          stdout.writeln('${paths.map(_relative).join(', ')} changed');
+          await runAffected(files);
           return;
         }
         final paths = {...pending};
@@ -490,34 +661,23 @@ Future<({String? filter, bool restart})> _watchSession(
         hotReloads.add(copy.path);
         contents.forEach(remember);
         readNewSources();
-        final redeclared = await pool.redeclare();
-        if (redeclared == null) {
-          stdout.writeln('A test file no longer declares its tests, restarting workers.');
-          restartWorkers();
-          return;
-        }
-        names = redeclared;
-        watchNewRoots();
-        stdout.writeln(
-          '${paths.map(baseName).join(', ')}: '
-          'compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms',
-        );
         final files = affected == null
             ? null
             : {
                 for (final MapEntry(key: file, value: path) in testPaths.entries)
                   if (affected.contains(path)) file,
               };
-        bool isSelected(String name) =>
-            (filter == null || name.contains(filter!)) && files!.contains(splitTestName(name).$1);
-        if (files == null || files.length == testFiles.length) {
-          await runSelected();
-        } else if (names.any(isSelected)) {
-          await runSelected(files: files);
-        } else {
-          final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
-          stdout.writeln('The change affects no test$matching. ${enterRunsAll()}');
+        final readers = takeReaders(files);
+        if (!await redeclare(isNew: readers.isDeclaring)) {
+          return;
         }
+        files?.addAll(readers.files);
+        watchNewRoots();
+        stdout.writeln(
+          '${paths.map(baseName).join(', ')}: '
+          'compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms',
+        );
+        await runAffected(files);
         if (!done.isCompleted) {
           await updateGraph(before, paths);
         }
@@ -526,11 +686,12 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   void onChange(FileSystemEvent event) {
-    onPathChange(event.path);
+    final isStructural = event is! FileSystemModifyEvent;
+    onPathChange(event.path, isStructural: isStructural, isDirectory: event.isDirectory);
     // On Linux, a save that renames a temporary file to the source.
     if (event is FileSystemMoveEvent) {
       if (event.destination case final destination?) {
-        onPathChange(destination);
+        onPathChange(destination, isStructural: true, isDirectory: event.isDirectory);
       }
     }
   }
@@ -584,6 +745,42 @@ Future<({String? filter, bool restart})> _watchSession(
       final isWatched = watchedDirectories.any((it) => parent == it || parent.startsWith(withSeparator(it)));
       if (!isWatched && watchedParents.add(parent)) {
         subscriptions.add(Directory(parent).watch().listen(onChange));
+      }
+    }
+  };
+
+  /// Watches what the tests read, where no watch above does.
+  watchReads = () {
+    final directories = <String>{};
+    for (final (kind, path) in reads.paths) {
+      if (Platform.isLinux) {
+        final closest = _closestDirectory(kind == ReadKind.path ? File(path).parent.path : path);
+        directories.add(closest);
+        if (kind == ReadKind.tree && closest == path) {
+          directories.addAll(_directoriesBelow(path).where(reads.isInScope));
+        }
+      } else if (!watchedDirectories.any((it) => path == it || path.startsWith(withSeparator(it)))) {
+        directories.addAll(reads.roots.where((it) => path == it || path.startsWith(withSeparator(it))));
+      }
+    }
+    final added = directories.difference(watchedDirectories).where((it) => Directory(it).existsSync()).toSet();
+    for (final directory in added) {
+      watchedDirectories.add(directory);
+      subscriptions.add(
+        Directory(directory)
+            .watch(recursive: !Platform.isLinux)
+            .listen(
+              onChange,
+              // Deleted, it can come back.
+              onDone: () => watchedDirectories.remove(directory),
+            ),
+      );
+    }
+    // Those saved during the run, before the watch.
+    for (final (_, path) in added.isEmpty ? const <(ReadKind, String)>[] : reads.paths.toList()) {
+      final isAdded = added.any((it) => path.startsWith(withSeparator(it)));
+      if (isAdded && (_changedAt(path)?.isAfter(runStart) ?? false)) {
+        onPathChange(path);
       }
     }
   };
@@ -663,22 +860,38 @@ Future<({String? filter, bool restart})> _watchSession(
   return (filter: filter, restart: restart);
 }
 
-/// [path] without symlinks, also when the file is gone.
-String _realPath(String path) {
-  try {
-    return File(path).resolveSymbolicLinksSync();
-  } on FileSystemException {
-    return _inRealDirectory(path);
+/// How a file changed that tests can read: with everything below it, and
+/// maybe by the tests themselves.
+typedef _ReadChange = ({bool isStructural, bool isOfRun});
+
+/// When the file at [path] got its content or its place, null when it is gone.
+DateTime? _changedAt(String path) {
+  final stat = FileStat.statSync(path);
+  if (stat.type == FileSystemEntityType.notFound) {
+    return null;
   }
+  // A file moved here keeps when it was modified. On Windows, `changed` is
+  // when it was created.
+  return stat.changed.isAfter(stat.modified) ? stat.changed : stat.modified;
 }
 
-/// [path] without symlinks on the way to it, which it can be itself.
-String _inRealDirectory(String path) {
-  try {
-    return '${withSeparator(File(path).parent.resolveSymbolicLinksSync())}${baseName(path)}';
-  } on FileSystemException {
-    return path;
+/// [path], or the closest directory above it that exists.
+String _closestDirectory(String path) {
+  var it = path;
+  while (!Directory(it).existsSync() && it != File(it).parent.path) {
+    it = File(it).parent.path;
   }
+  return it;
+}
+
+/// The directories below [path], without those behind symlinks.
+Iterable<String> _directoriesBelow(String path) =>
+    Directory(path).listSync(recursive: true, followLinks: false).whereType<Directory>().map((it) => it.path);
+
+/// [path] from the project, when it is in there.
+String _relative(String path) {
+  final project = withSeparator(Directory.current.path);
+  return path.startsWith(project) ? path.substring(project.length).replaceAll(r'\', '/') : path;
 }
 
 String? _contentOf(String path) => File(path).existsSync() ? File(path).readAsStringSync() : null;

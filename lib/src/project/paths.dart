@@ -77,6 +77,24 @@ String withSeparator(String path) {
   return path.endsWith(separator) ? path : '${withoutSlash(path)}$separator';
 }
 
+/// [path] without symlinks, also when the file is gone.
+String realPath(String path) {
+  try {
+    return File(path).resolveSymbolicLinksSync();
+  } on FileSystemException {
+    return inRealDirectory(path);
+  }
+}
+
+/// [path] without symlinks on the way to it, which it can be itself.
+String inRealDirectory(String path) {
+  try {
+    return '${withSeparator(File(path).parent.resolveSymbolicLinksSync())}${baseName(path)}';
+  } on FileSystemException {
+    return path;
+  }
+}
+
 /// The last segment of a file path, after either separator on Windows.
 String baseName(String path) => path.split(Platform.isWindows ? RegExp(r'[/\\]') : RegExp('/')).last;
 

@@ -32,6 +32,8 @@ import 'package:test_api/src/backend/test.dart';
 // Copied next to this file into the project, which has no hottest package.
 // ignore: always_use_package_imports
 import 'hybrid.dart';
+// ignore: always_use_package_imports
+import 'reads.dart';
 
 /// Prefix of every protocol line on stdout, so engine and app output can't
 /// be confused with it.
@@ -193,9 +195,58 @@ void _watchFonts() {
   }
 }
 
-/// Moves the font sources that an engine attached to its message to those of
-/// this process.
-void _takeFontSources(Map<String, Object?> message) {
+/// Notes the files that tests read by their path, for `--watch`, which sets
+/// the directories where changes count.
+final ReadRecorder? _recorder = switch (Platform.environment['HOTTEST_READ_ROOTS']) {
+  final roots? => ReadRecorder((jsonDecode(roots) as List).cast<String>()),
+  null => null,
+};
+
+/// What test files and configs read, for the next message to the coordinator.
+final _reads = <Map<Object?, Object?>>[];
+
+/// The test file that [declareFile] declares.
+String? _declaringFile;
+
+void _recordReads() {
+  // Not in place of overrides of a test, which hold for its whole process.
+  if (_recorder != null && IOOverrides.current == null) {
+    IOOverrides.global = _recorder;
+  }
+}
+
+/// Everything read since the last note was read by [sources], while they
+/// declared their tests or ran them.
+void _noteReads(Iterable<String> sources, {required bool declaring}) {
+  final reads = _recorder?.take();
+  if (_recorder == null || (reads != null && reads.isEmpty)) {
+    return;
+  }
+  for (final source in sources) {
+    _addReads(source, reads, declaring: declaring);
+  }
+}
+
+/// Without [reads], what [source] read is unknown.
+void _addReads(String source, List<(ReadKind, String)>? reads, {required bool declaring}) {
+  _reads.add({
+    'source': source,
+    'declaring': declaring,
+    if (reads != null)
+      for (final kind in ReadKind.values)
+        kind.name: [
+          for (final (it, path) in reads)
+            if (it == kind) path,
+        ],
+  });
+}
+
+/// Moves what an engine attached to its message, the font sources and the
+/// files it read, to that of this process.
+void _takeNotes(Map<String, Object?> message) {
+  if (message.remove('reads') case final List<Object?> reads) {
+    _reads.addAll(reads.cast<Map<Object?, Object?>>());
+  }
   if (message.remove('fontSources') case final List<Object?> sources) {
     _fontSources.addAll(sources.cast<String>());
   }
@@ -210,7 +261,10 @@ void _noteFonts(String source) {
 
 /// The `flutter_test_config.dart` at [path] set up what it does and runs the
 /// main of a file now.
-void configSetUp(String path) => _noteFonts(path);
+void configSetUp(String path) {
+  _noteFonts(path);
+  _noteReads([path, ?_declaringFile], declaring: true);
+}
 
 /// [flutterSettings] when this engine ran its first test, before the setUpAll
 /// of the file: what a fresh engine starts with.
@@ -251,6 +305,11 @@ final bool _isolatePerTest = _isolation == 'test';
 String? _initialDirectory;
 
 void _resetDirectory() {
+  _restoreDirectory();
+  _recorder?.resetDirectory();
+}
+
+void _restoreDirectory() {
   final dir = _initialDirectory;
   if (dir == null) {
     return;
@@ -557,7 +616,7 @@ class _FileEngine {
         throw StateError('the engine of $file sent $type, expected RESULT');
       }
       final result = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
-      _takeFontSources(result);
+      _takeNotes(result);
       commands ??= result.remove('commands') as SendPort?;
       final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited)
         ..positions.add(singleTest.position);
@@ -597,7 +656,7 @@ class _FileEngine {
       throw StateError('the engine of $file sent $got, expected $type');
     }
     final message = (payload! as Map<Object?, Object?>).cast<String, Object?>();
-    _takeFontSources(message);
+    _takeNotes(message);
     return message;
   }
 
@@ -642,6 +701,10 @@ class _FileEngine {
             await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
           }
         }
+      }
+      if (bye == null && _recorder != null) {
+        // It ended without telling what it read.
+        _addReads(file, null, declaring: false);
       }
       if (bye == null && _isolateFonts) {
         // It ended by itself and may have loaded fonts before.
@@ -809,6 +872,9 @@ Future<void> declareFile(
       ),
     ),
   );
+  _declaringFile = path;
+  // What the worker itself read before.
+  _recorder?.take();
   try {
     // Not the binding's mock, which may only print in a test: a
     // flutter_test_config.dart like Flutter's own creates an HttpClient.
@@ -823,6 +889,8 @@ Future<void> declareFile(
     return;
   } finally {
     _noteFonts(path);
+    _noteReads([path], declaring: true);
+    _declaringFile = null;
     _resetDirectory();
   }
   _filePaths.add(path);
@@ -1178,6 +1246,7 @@ Future<void> _runWorker(
 
   final declareStartUs = _profiling && relays ? developer.Timeline.now : 0;
   _watchFonts();
+  _recordReads();
   var suite = await declare();
   if (_profiling && relays) {
     final count = _filePaths.length + _engineTests.length;
@@ -1250,12 +1319,15 @@ Future<void> _runWorker(
   void send(String type, Map<String, Object?> payload) {
     // The worker's own isolate can't tell which file loads fonts late.
     _noteFonts(engineFile ?? 'unknown');
-    final message = _fontSources.isEmpty
-        ? payload
-        : {
-            ...payload,
-            'fontSources': [..._fontSources],
-          };
+    if (engineFile != null) {
+      _noteReads([engineFile], declaring: false);
+    }
+    final message = {
+      ...payload,
+      if (_fontSources.isNotEmpty) 'fontSources': [..._fontSources],
+      if (_reads.isNotEmpty) 'reads': [..._reads],
+    };
+    _reads.clear();
     if (worker != null) {
       worker.send([type, message]);
       return;
@@ -1854,6 +1926,243 @@ class _KillOnClose implements StreamSink<Object?> {
   Future<void> get done => _sink.done;
 }
 """,
+  'lib/src/reads.dart': r'''/// Notes which files tests read by their path, in the process of the tests.
+library;
+
+import 'dart:io';
+
+/// How a test read a path: the path itself, the entries of a directory, or
+/// everything below it.
+enum ReadKind { path, list, tree }
+
+/// Whether a change of [path] can matter to a test that read it: a file below
+/// one of [roots], and no output of a build or of a golden that failed.
+bool isReadInScope(String path, Iterable<String> roots) {
+  final separator = Platform.pathSeparator;
+  var isInRoot = false;
+  // A package can be in another one, each has its own outputs.
+  for (final root in roots) {
+    if (path.startsWith('$root$separator')) {
+      final segments = path.substring(root.length + 1).split(separator);
+      const outputs = {'build', '.dart_tool', '.git'};
+      // flutter_test writes the images of a failed golden into failures/.
+      if (outputs.contains(segments.first) || segments.contains('failures')) {
+        return false;
+      }
+      isInRoot = true;
+    }
+    isInRoot |= path == root;
+  }
+  return isInRoot;
+}
+
+/// The [IOOverrides] of a test process, which note paths and change nothing.
+///
+/// Files are noted when their object is made, as wrapping a [File] would show
+/// in the tests. A [Directory] is also made for each `File.parent`, so it is
+/// wrapped to note only what is read of it.
+final class ReadRecorder extends IOOverrides {
+  ReadRecorder(this._roots) {
+    resetDirectory();
+  }
+
+  final List<String> _roots;
+  final Set<(ReadKind, String)> _reads = {};
+
+  /// The working directories since [resetDirectory]. A relative path belongs
+  /// to the one at the time of the read, which nothing tells.
+  final Set<String> _workingDirectories = {};
+
+  /// More would cost more than running the file again on every change.
+  static const _limit = 2000;
+
+  void note(ReadKind kind, String path) {
+    if (_reads.length <= _limit) {
+      _reads.add((kind, path));
+    }
+  }
+
+  /// The next file starts in the working directory of now.
+  void resetDirectory() {
+    _workingDirectories
+      ..clear()
+      ..add(super.getCurrentDirectory().path);
+  }
+
+  /// What was read since the last call, as absolute paths. Null when that is
+  /// too much to tell.
+  List<(ReadKind, String)>? take() {
+    final reads = [..._reads];
+    _reads.clear();
+    if (reads.length > _limit) {
+      return null;
+    }
+    return {
+      for (final (kind, path) in reads)
+        for (final directory in _workingDirectories)
+          if (_normalized(directory, path) case final normalized when isReadInScope(normalized, _roots))
+            (kind, normalized),
+    }.toList();
+  }
+
+  static String _normalized(String directory, String path) {
+    final path_ = Uri.directory(directory).resolveUri(Uri.file(path)).toFilePath();
+    final hasSlash = path_.length > 1 && path_.endsWith(Platform.pathSeparator);
+    return hasSlash ? path_.substring(0, path_.length - 1) : path_;
+  }
+
+  Directory _recording(Directory directory) => _RecordedDirectory(directory, this);
+
+  @override
+  Directory createDirectory(String path) => _recording(super.createDirectory(path));
+
+  @override
+  Directory getCurrentDirectory() => _recording(super.getCurrentDirectory());
+
+  @override
+  void setCurrentDirectory(String path) {
+    super.setCurrentDirectory(path);
+    _workingDirectories.add(super.getCurrentDirectory().path);
+  }
+
+  @override
+  File createFile(String path) {
+    note(ReadKind.path, path);
+    return super.createFile(path);
+  }
+
+  @override
+  Link createLink(String path) {
+    note(ReadKind.path, path);
+    return super.createLink(path);
+  }
+
+  @override
+  Future<FileStat> stat(String path) {
+    note(ReadKind.path, path);
+    return super.stat(path);
+  }
+
+  @override
+  FileStat statSync(String path) {
+    note(ReadKind.path, path);
+    return super.statSync(path);
+  }
+
+  @override
+  Future<FileSystemEntityType> fseGetType(String path, bool followLinks) {
+    note(ReadKind.path, path);
+    return super.fseGetType(path, followLinks);
+  }
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
+    note(ReadKind.path, path);
+    return super.fseGetTypeSync(path, followLinks);
+  }
+}
+
+class _RecordedDirectory implements Directory {
+  _RecordedDirectory(this._directory, this._recorder);
+
+  final Directory _directory;
+  final ReadRecorder _recorder;
+
+  void _noteList(bool recursive) => _recorder.note(recursive ? ReadKind.tree : ReadKind.list, path);
+
+  FileSystemEntity _recording(FileSystemEntity entity) => entity is Directory ? _recorder._recording(entity) : entity;
+
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) {
+    _noteList(recursive);
+    return _directory.list(recursive: recursive, followLinks: followLinks).map(_recording);
+  }
+
+  @override
+  List<FileSystemEntity> listSync({bool recursive = false, bool followLinks = true}) {
+    _noteList(recursive);
+    return [
+      for (final entity in _directory.listSync(recursive: recursive, followLinks: followLinks)) _recording(entity),
+    ];
+  }
+
+  @override
+  Future<bool> exists() {
+    _recorder.note(ReadKind.path, path);
+    return _directory.exists();
+  }
+
+  @override
+  bool existsSync() {
+    _recorder.note(ReadKind.path, path);
+    return _directory.existsSync();
+  }
+
+  @override
+  Future<FileStat> stat() => FileStat.stat(path);
+
+  @override
+  FileStat statSync() => FileStat.statSync(path);
+
+  @override
+  String get path => _directory.path;
+
+  @override
+  Uri get uri => _directory.uri;
+
+  @override
+  bool get isAbsolute => _directory.isAbsolute;
+
+  @override
+  Directory get absolute => Directory(_directory.absolute.path);
+
+  @override
+  Directory get parent => Directory(_directory.parent.path);
+
+  @override
+  Future<Directory> create({bool recursive = false}) async {
+    await _directory.create(recursive: recursive);
+    return this;
+  }
+
+  @override
+  void createSync({bool recursive = false}) => _directory.createSync(recursive: recursive);
+
+  @override
+  Future<Directory> createTemp([String? prefix]) async => Directory((await _directory.createTemp(prefix)).path);
+
+  @override
+  Directory createTempSync([String? prefix]) => Directory(_directory.createTempSync(prefix).path);
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    await _directory.delete(recursive: recursive);
+    return this;
+  }
+
+  @override
+  void deleteSync({bool recursive = false}) => _directory.deleteSync(recursive: recursive);
+
+  @override
+  Future<Directory> rename(String newPath) async => Directory((await _directory.rename(newPath)).path);
+
+  @override
+  Directory renameSync(String newPath) => Directory(_directory.renameSync(newPath).path);
+
+  @override
+  Future<String> resolveSymbolicLinks() => _directory.resolveSymbolicLinks();
+
+  @override
+  String resolveSymbolicLinksSync() => _directory.resolveSymbolicLinksSync();
+
+  @override
+  Stream<FileSystemEvent> watch({int events = FileSystemEvent.all, bool recursive = false}) =>
+      _directory.watch(events: events, recursive: recursive);
+
+  @override
+  String toString() => _directory.toString();
+}
+''',
   'tool/analysis_helper.dart': r'''// Reads Dart files of a project for hottest, with the analyzer of the
 // project, so it knows the project's language.
 //
