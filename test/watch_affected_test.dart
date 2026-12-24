@@ -49,9 +49,11 @@ void main() {
     fixture.write('lib/a.dart', 'int a() => 4;\n');
     await expectRuns({'a', 'barrel'});
 
-    // The VM does not know a part without declarations.
+    // Before Dart 3.14, the VM does not know a part without declarations, and
+    // all tests run.
     fixture.write('lib/b_part.dart', "part of 'b.dart';\nint c() => 1;\n");
-    await expectRuns({'a', 'barrel', 'b'});
+    await watch.next(RegExp(r'^✓ [13] passed  in '));
+    expect(fixture.runCounts(), containsPair('b', 1), reason: watch.log);
     fixture.write('lib/b_part.dart', "part of 'b.dart';\nint c() => 2;\n");
     await expectRuns({'b'});
 
