@@ -255,7 +255,7 @@ void _noteFonts(String source) {
 /// main of a file now.
 void configSetUp(String path) {
   _noteFonts(path);
-  _noteReads([path, ?_declaringFile], declaring: true);
+  _noteReads([path, if (_declaringFile case final file?) file], declaring: true);
 }
 
 /// [flutterSettings] when this engine ran its first test, before the setUpAll
