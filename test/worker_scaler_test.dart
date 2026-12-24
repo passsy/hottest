@@ -52,6 +52,7 @@ MemFree:        16000000 kB
     expect(Options.parse(const ['-j', '8']).autoScaleWorkers, isFalse);
     expect(Options.parse(const ['--workers=12']).autoScaleWorkers, isFalse);
     expect(Options.parse(const ['--watch']).autoScaleWorkers, isFalse);
+    expect(Options.parse(const ['--watch']).workers, Options.parse(const []).workers);
   });
 
   test('does not scale up during warmup or when CPU is already saturated', () {
@@ -1298,7 +1299,7 @@ MemFree:        16000000 kB
     );
     expect(watchFlutterScaler, isNotNull);
     expect(watchFlutterScaler!.memoryGuard, isTrue);
-    expect(watchFlutterScaler.maxWorkers, 4);
+    expect(watchFlutterScaler.maxWorkers, Options.parse(const [], environment: const {}).workers);
 
     final unguardedScaler = createWorkerScaler(
       resourceMonitor: monitor,

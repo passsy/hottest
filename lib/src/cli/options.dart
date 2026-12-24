@@ -124,7 +124,7 @@ class Options {
     final memoryGuard = args.flag('memory-guard', orElse: defaultMemoryGuard);
 
     final watch = args.flag('watch');
-    final defaultWorkers = watch ? 4 : initialWorkerCount(availableProcessors());
+    final defaultWorkers = initialWorkerCount(availableProcessors());
     final totalShards = int.parse(value('total-shards') ?? '1');
     final shardIndex = int.parse(value('shard-index') ?? '0');
     if (shardIndex < 0 || shardIndex >= totalShards) {
