@@ -434,12 +434,16 @@ Future<({String? filter, bool restart})> _watchSession(
     final before = readChanges[path];
     readChanges[path] = (
       isStructural: isStructural || (before?.isStructural ?? false),
+      // The event of one that is gone does not tell.
+      isDirectory: !FileSystemEntity.isFileSync(path),
       isOfRun: isOfRun(path) && (before?.isOfRun ?? true),
     );
   }
 
-  bool hasReaders() =>
-      readChanges.entries.any((it) => reads.readersOf(it.key, isStructural: it.value.isStructural).isNotEmpty);
+  Map<String, bool> readersOf(String path, _ReadChange change) =>
+      reads.readersOf(path, isStructural: change.isStructural, isDirectory: change.isDirectory);
+
+  bool hasReaders() => readChanges.entries.any((it) => readersOf(it.key, it.value).isNotEmpty);
 
   /// The test files to run for [readChanges], which it clears. [willRun] are
   /// those that run anyway, null for all.
@@ -449,7 +453,7 @@ Future<({String? filter, bool restart})> _watchSession(
     final configs = <String>{};
     final skipped = <String, String>{};
     readChanges.forEach((path, change) {
-      final readers = reads.readersOf(path, isStructural: change.isStructural);
+      final readers = readersOf(path, change);
       final changedConfigs = readers.keys.where((it) => !testPaths.containsKey(it)).toSet();
       configs.addAll(changedConfigs);
       // A config runs before each test file it wraps.
@@ -636,7 +640,7 @@ Future<({String? filter, bool restart})> _watchSession(
         if (pending.isEmpty) {
           final paths = [
             for (final MapEntry(key: path, value: change) in readChanges.entries)
-              if (reads.readersOf(path, isStructural: change.isStructural).isNotEmpty) _relative(path),
+              if (readersOf(path, change).isNotEmpty) _relative(path),
           ];
           final files = takeReaders(const {});
           if (files.isEmpty) {
@@ -938,7 +942,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
 /// How a file changed that tests can read: with everything below it, and
 /// maybe by the tests themselves.
-typedef _ReadChange = ({bool isStructural, bool isOfRun});
+typedef _ReadChange = ({bool isStructural, bool isDirectory, bool isOfRun});
 
 /// When the file at [path] got its content or its place, see [_timesOf].
 DateTime? _changedAt(String path) {

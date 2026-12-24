@@ -30,6 +30,18 @@ bool isReadInScope(String path, Iterable<String> roots) {
   return isInRoot;
 }
 
+/// Whether [path] is below [directory] and not in a hidden directory there, or
+/// one itself when it [isDirectory]. Editors and other tools write to these all
+/// the time, a test that lists everything does not mean them.
+bool isVisibleBelow(String directory, String path, {required bool isDirectory}) {
+  final prefix = directory.endsWith(Platform.pathSeparator) ? directory : '$directory${Platform.pathSeparator}';
+  if (!path.startsWith(prefix)) {
+    return false;
+  }
+  final segments = path.substring(prefix.length).split(Platform.pathSeparator);
+  return !segments.take(isDirectory ? segments.length : segments.length - 1).any((it) => it.startsWith('.'));
+}
+
 /// The [IOOverrides] of a test process, which note paths and change nothing.
 ///
 /// Files are noted when their object is made, as wrapping a [File] would show
@@ -56,7 +68,8 @@ final class ReadRecorder extends IOOverrides {
 
   void note(ReadKind kind, String path) {
     // Tests that work in a temp directory can make thousands of those.
-    final isOutside = path.startsWith(Platform.pathSeparator) && !path.contains('..') && !_roots.any(path.startsWith);
+    final isAbsolute = !Platform.isWindows && path.startsWith('/');
+    final isOutside = isAbsolute && !path.contains('..') && !_roots.any(path.startsWith);
     if (!isOutside && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
     }
@@ -69,21 +82,22 @@ final class ReadRecorder extends IOOverrides {
       ..add(super.getCurrentDirectory().path);
   }
 
-  /// What was read since the last call, as absolute paths. Null when that is
-  /// too much to tell.
-  List<(ReadKind, String)>? take() {
+  /// What was read since the last call, as absolute paths. When that is too
+  /// much to tell, only what [isVisibleBelow] leaves out.
+  ({List<(ReadKind, String)> reads, bool isComplete}) take() {
     final reads = [..._reads];
     _reads.clear();
-    if (reads.length > _rawLimit) {
-      return null;
-    }
     final inScope = {
       for (final (kind, path) in reads)
         for (final directory in _workingDirectories)
           if (_normalized(directory, path) case final normalized? when isReadInScope(normalized, _roots))
             (kind, normalized),
     };
-    return inScope.length > _limit ? null : inScope.toList();
+    if (reads.length <= _rawLimit && inScope.length <= _limit) {
+      return (reads: inScope.toList(), isComplete: true);
+    }
+    final hidden = inScope.where((it) => !_roots.any((root) => isVisibleBelow(root, it.$2, isDirectory: true)));
+    return (reads: hidden.take(_limit).toList(), isComplete: false);
   }
 
   /// Null for a path that no file can have, like `package:a/b.dart` on Windows.

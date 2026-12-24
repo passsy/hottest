@@ -37,9 +37,8 @@ class FileReads {
     final isDeclaring = message['declaring']! as bool;
     void addTo(Map<String, bool> readers) =>
         readers.update(source, (before) => before || isDeclaring, ifAbsent: () => isDeclaring);
-    if (!message.containsKey(ReadKind.path.name)) {
+    if (message['isComplete'] == false) {
       (isDeclaring ? _unknownDeclaring : _unknown).add(source);
-      return;
     }
     for (final kind in ReadKind.values) {
       for (final path in (message[kind.name]! as List).cast<String>()) {
@@ -68,18 +67,6 @@ class FileReads {
   /// Whether any change can matter, not only one of [paths].
   bool get hasUnknown => _unknown.isNotEmpty || _unknownDeclaring.isNotEmpty;
 
-  /// Whether [path] is below [directory] and not in a hidden directory there.
-  /// Editors and other tools write to these all the time, a test that lists
-  /// everything does not mean them.
-  static bool _isBelow(String directory, String path) {
-    final prefix = withSeparator(directory);
-    if (!path.startsWith(prefix)) {
-      return false;
-    }
-    final segments = path.substring(prefix.length).split(Platform.pathSeparator);
-    return !segments.take(segments.length - 1).any((it) => it.startsWith('.'));
-  }
-
   /// Everything read so far.
   Iterable<(ReadKind, String)> get paths => _readers.keys;
 
@@ -88,11 +75,12 @@ class FileReads {
   /// The test files and configs that a change of [path] can matter to, and
   /// whether it can change the tests they declare. [isStructural] when it was
   /// created, deleted or moved, with everything below it.
-  Map<String, bool> readersOf(String path, {required bool isStructural}) {
+  Map<String, bool> readersOf(String path, {required bool isStructural, required bool isDirectory}) {
+    bool isVisible(String directory, String path) => isVisibleBelow(directory, path, isDirectory: isDirectory);
     final readers = <String, bool>{};
     void addAll(Map<String, bool>? some) =>
         some?.forEach((source, isDeclaring) => readers[source] = isDeclaring || (readers[source] ?? false));
-    if (roots.any((it) => _isBelow(it, path) || _isBelow(it, realPath(path)))) {
+    if (roots.any((it) => isVisible(it, path) || isVisible(it, realPath(path)))) {
       addAll({for (final source in _unknown) source: false, for (final source in _unknownDeclaring) source: true});
     }
     for (final changed in {path, realPath(path)}) {
@@ -102,7 +90,7 @@ class FileReads {
       addAll(_readers[(ReadKind.list, File(changed).parent.path)]);
       for (var it = changed; it != File(it).parent.path; it = File(it).parent.path) {
         final directory = File(it).parent.path;
-        if (_isBelow(directory, changed)) {
+        if (isVisible(directory, changed)) {
           addAll(_readers[(ReadKind.tree, directory)]);
         }
       }

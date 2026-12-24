@@ -286,7 +286,9 @@ void main() {
     for (final content in ['2', '3']) {
       fixture
         ..write('.tool/state', content)
-        ..write('.tool/.lock/owner', content);
+        ..write('.tool/.lock/owner', content)
+        ..write('.lock/owner', content);
+      Directory('${fixture.root}/.lock').deleteSync(recursive: true);
       await Future<void>.delayed(const Duration(seconds: 1));
       expect(fixture.runCounts(), isEmpty, reason: watch.log);
     }
@@ -477,6 +479,7 @@ void main() => test('runs', () {
     final fixture = await _fixture();
     fixture
       ..write('failures/input.txt', '1')
+      ..write('.tool/config', '1')
       ..write('test/none_test.dart', _test('none'))
       ..write('test/many_test.dart', r'''
 import 'dart:io';
@@ -486,6 +489,9 @@ import 'package:test/test.dart';
 void main() {
   for (var i = 0; i < 2100; i++) {
     File('item$i');
+  }
+  if (File('.tool/config').readAsStringSync() == '2') {
+    test('hidden', () => recordRun('hidden'));
   }
   if (File('failures/input.txt').readAsStringSync() == '2') {
     test('many', () => recordRun('many'));
@@ -500,6 +506,10 @@ void main() {
     fixture.write('failures/input.txt', '2');
     await watch.nextSummary(passed: 1);
     expect(fixture.runCounts(), {'many': 1}, reason: watch.log);
+    await _pause();
+    fixture.write('.tool/config', '2');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'many': 1, 'hidden': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

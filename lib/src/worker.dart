@@ -210,26 +210,30 @@ void _recordReads() {
 /// Everything read since the last note was read by [sources], while they
 /// declared their tests or ran them.
 void _noteReads(Iterable<String> sources, {required bool declaring}) {
-  final reads = _recorder?.take();
-  if (_recorder == null || (reads != null && reads.isEmpty)) {
+  final recorder = _recorder;
+  if (recorder == null) {
+    return;
+  }
+  final (:reads, :isComplete) = recorder.take();
+  if (reads.isEmpty && isComplete) {
     return;
   }
   for (final source in sources) {
-    _addReads(source, reads, declaring: declaring);
+    _addReads(source, reads, isComplete: isComplete, declaring: declaring);
   }
 }
 
-/// Without [reads], what [source] read is unknown.
-void _addReads(String source, List<(ReadKind, String)>? reads, {required bool declaring}) {
+/// Unless it [isComplete], [source] read more than [reads].
+void _addReads(String source, List<(ReadKind, String)> reads, {required bool isComplete, required bool declaring}) {
   _reads.add({
     'source': source,
     'declaring': declaring,
-    if (reads != null)
-      for (final kind in ReadKind.values)
-        kind.name: [
-          for (final (it, path) in reads)
-            if (it == kind) path,
-        ],
+    'isComplete': isComplete,
+    for (final kind in ReadKind.values)
+      kind.name: [
+        for (final (it, path) in reads)
+          if (it == kind) path,
+      ],
   });
 }
 
@@ -696,7 +700,7 @@ class _FileEngine {
       }
       if (bye == null && _recorder != null) {
         // It ended without telling what it read.
-        _addReads(file, null, declaring: false);
+        _addReads(file, const [], isComplete: false, declaring: false);
       }
       if (bye == null && _isolateFonts) {
         // It ended by itself and may have loaded fonts before.

@@ -218,26 +218,30 @@ void _recordReads() {
 /// Everything read since the last note was read by [sources], while they
 /// declared their tests or ran them.
 void _noteReads(Iterable<String> sources, {required bool declaring}) {
-  final reads = _recorder?.take();
-  if (_recorder == null || (reads != null && reads.isEmpty)) {
+  final recorder = _recorder;
+  if (recorder == null) {
+    return;
+  }
+  final (:reads, :isComplete) = recorder.take();
+  if (reads.isEmpty && isComplete) {
     return;
   }
   for (final source in sources) {
-    _addReads(source, reads, declaring: declaring);
+    _addReads(source, reads, isComplete: isComplete, declaring: declaring);
   }
 }
 
-/// Without [reads], what [source] read is unknown.
-void _addReads(String source, List<(ReadKind, String)>? reads, {required bool declaring}) {
+/// Unless it [isComplete], [source] read more than [reads].
+void _addReads(String source, List<(ReadKind, String)> reads, {required bool isComplete, required bool declaring}) {
   _reads.add({
     'source': source,
     'declaring': declaring,
-    if (reads != null)
-      for (final kind in ReadKind.values)
-        kind.name: [
-          for (final (it, path) in reads)
-            if (it == kind) path,
-        ],
+    'isComplete': isComplete,
+    for (final kind in ReadKind.values)
+      kind.name: [
+        for (final (it, path) in reads)
+          if (it == kind) path,
+      ],
   });
 }
 
@@ -704,7 +708,7 @@ class _FileEngine {
       }
       if (bye == null && _recorder != null) {
         // It ended without telling what it read.
-        _addReads(file, null, declaring: false);
+        _addReads(file, const [], isComplete: false, declaring: false);
       }
       if (bye == null && _isolateFonts) {
         // It ended by itself and may have loaded fonts before.
@@ -1958,6 +1962,18 @@ bool isReadInScope(String path, Iterable<String> roots) {
   return isInRoot;
 }
 
+/// Whether [path] is below [directory] and not in a hidden directory there, or
+/// one itself when it [isDirectory]. Editors and other tools write to these all
+/// the time, a test that lists everything does not mean them.
+bool isVisibleBelow(String directory, String path, {required bool isDirectory}) {
+  final prefix = directory.endsWith(Platform.pathSeparator) ? directory : '$directory${Platform.pathSeparator}';
+  if (!path.startsWith(prefix)) {
+    return false;
+  }
+  final segments = path.substring(prefix.length).split(Platform.pathSeparator);
+  return !segments.take(isDirectory ? segments.length : segments.length - 1).any((it) => it.startsWith('.'));
+}
+
 /// The [IOOverrides] of a test process, which note paths and change nothing.
 ///
 /// Files are noted when their object is made, as wrapping a [File] would show
@@ -1984,7 +2000,8 @@ final class ReadRecorder extends IOOverrides {
 
   void note(ReadKind kind, String path) {
     // Tests that work in a temp directory can make thousands of those.
-    final isOutside = path.startsWith(Platform.pathSeparator) && !path.contains('..') && !_roots.any(path.startsWith);
+    final isAbsolute = !Platform.isWindows && path.startsWith('/');
+    final isOutside = isAbsolute && !path.contains('..') && !_roots.any(path.startsWith);
     if (!isOutside && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
     }
@@ -1997,21 +2014,22 @@ final class ReadRecorder extends IOOverrides {
       ..add(super.getCurrentDirectory().path);
   }
 
-  /// What was read since the last call, as absolute paths. Null when that is
-  /// too much to tell.
-  List<(ReadKind, String)>? take() {
+  /// What was read since the last call, as absolute paths. When that is too
+  /// much to tell, only what [isVisibleBelow] leaves out.
+  ({List<(ReadKind, String)> reads, bool isComplete}) take() {
     final reads = [..._reads];
     _reads.clear();
-    if (reads.length > _rawLimit) {
-      return null;
-    }
     final inScope = {
       for (final (kind, path) in reads)
         for (final directory in _workingDirectories)
           if (_normalized(directory, path) case final normalized? when isReadInScope(normalized, _roots))
             (kind, normalized),
     };
-    return inScope.length > _limit ? null : inScope.toList();
+    if (reads.length <= _rawLimit && inScope.length <= _limit) {
+      return (reads: inScope.toList(), isComplete: true);
+    }
+    final hidden = inScope.where((it) => !_roots.any((root) => isVisibleBelow(root, it.$2, isDirectory: true)));
+    return (reads: hidden.take(_limit).toList(), isComplete: false);
   }
 
   /// Null for a path that no file can have, like `package:a/b.dart` on Windows.
