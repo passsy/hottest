@@ -20,6 +20,7 @@ class ResourceSample {
     required this.coordinatorRssBytes,
     required this.workers,
     this.systemCpuCores,
+    this.recentSystemCpuCores,
     this.systemMemoryBytes,
     this.availableMemoryBytes,
     this.memoryPressure,
@@ -48,6 +49,10 @@ class ResourceSample {
   /// during this interval, including processes outside hottest, or null when
   /// unavailable (e.g. first sample).
   final double? systemCpuCores;
+
+  /// The average [systemCpuCores] of about the last second, for display. A
+  /// single sample jumps, and is missing when the OS did not count on yet.
+  final double? recentSystemCpuCores;
 
   /// Physical memory in use, including non-free cache pages on macOS.
   final int? systemMemoryBytes;
@@ -186,6 +191,7 @@ class ResourceMonitor {
   final bool keepHistory;
   final List<ResourceSample> samples = [];
   final Map<int, ({int tMs, int cpuTimeMs})> _prev = {};
+  final List<double> _recentSystemCpu = [];
 
   Timer? _timer;
   Future<void>? _inFlight;
@@ -265,6 +271,12 @@ class ResourceMonitor {
     // (Linux `ps time` has 1-second resolution and oscillates per 500ms sample;
     // AdaptiveWorkerScaler compares window averages instead).
     final systemCpu = clampSystemCpu(rawSystemCpu);
+    if (systemCpu != null) {
+      _recentSystemCpu.add(systemCpu);
+      if (_recentSystemCpu.length > 4) {
+        _recentSystemCpu.removeAt(0);
+      }
+    }
     final pressure = _sampler.memoryPressure();
     if (!keepHistory) samples.clear();
     samples.add(
@@ -276,6 +288,9 @@ class ResourceMonitor {
         coordinatorRssBytes: coordinatorRss,
         workers: perWorker,
         systemCpuCores: systemCpu,
+        recentSystemCpuCores: _recentSystemCpu.isEmpty
+            ? null
+            : _recentSystemCpu.reduce((a, b) => a + b) / _recentSystemCpu.length,
         systemMemoryBytes: systemMemory,
         availableMemoryBytes: _sampler.memoryHeadroomBytes(pressure: pressure),
         memoryPressure: pressure,

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
+import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/package_config.dart';
@@ -158,7 +159,8 @@ Future<({String? filter, bool restart})> _watchSession(
   var names = await pool.start();
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
-  stdout.writeln('${pool.slots} workers ready in ${phase.elapsedMilliseconds}ms');
+  final why = workerCountReason(options, started: pool.slots, processors: availableProcessors());
+  stdout.writeln('${pool.slots} workers ready in ${phase.elapsedMilliseconds}ms ($why)');
 
   var filter = initialFilter;
   Future<void> runSelected() async {
@@ -455,4 +457,12 @@ Set<String> watchRoots(
     roots.add(root);
   }
   return roots;
+}
+
+/// Why a watch session [started] that many workers.
+String workerCountReason(Options options, {required int started, required int processors}) {
+  if (started < options.workers) {
+    return 'free memory allows no more, ${options.workers} otherwise';
+  }
+  return options.autoScaleWorkers ? '$processors cores, adapts to 80% CPU, -j sets a fixed number' : 'set by --workers';
 }

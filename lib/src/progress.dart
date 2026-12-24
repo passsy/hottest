@@ -185,7 +185,7 @@ class LogProgress implements Progress {
         counts,
         if (left != null) '~${formatDuration(left)} left',
         if (sample != null && capacity != null)
-          '${formatCpu(sample.cpuCores + sample.coordinatorCpuCores, capacity)} cores',
+          '${formatCpu(sample.cpuCores + sample.coordinatorCpuCores, capacity)} cores${_machine(sample, capacity)}',
         if (sample != null) '${formatRamGb(sample.rssBytes + sample.coordinatorRssBytes)} GB',
         if (sample?.availableMemoryBytes case final free?) '${formatRamGb(free)} GB free',
         '(${formatDuration(now().difference(_start))})',
@@ -422,9 +422,8 @@ class LiveProgress implements Progress {
     }
   }
 
-  /// The worker rows show it.
   @override
-  void scaled(int from, int to, String why) {}
+  void scaled(int from, int to, String why) => state.lastScaling = '$from → $to, $why';
 
   @override
   void stopped(WorkerId worker) {
@@ -516,6 +515,9 @@ class LiveState {
 
   /// What the run waits for while no test runs.
   String? waiting;
+
+  /// The last time the number of workers changed, and why.
+  String? lastScaling;
 
   int get done => passed + failed + skipped;
 
@@ -667,6 +669,15 @@ String formatCpu(double cores, double capacity) {
   return '${cores.toStringAsFixed(1)}/$limit';
 }
 
+/// How busy the whole machine is, also with other apps and the processes that
+/// tests start. Empty where that is unknown.
+String _machine(ResourceSample sample, double? capacity) {
+  final cores = sample.recentSystemCpuCores;
+  return cores == null || capacity == null ? '' : ' (machine ${formatShare(cores / capacity)})';
+}
+
+String formatShare(double share) => '${(share * 100).round()}%';
+
 String formatRamGb(int bytes) => (bytes / 1e9).toStringAsFixed(2);
 
 List<String> _workerTable(LiveState state, String title, int width, int height, DateTime now) {
@@ -682,7 +693,7 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   final cpuWidth = max(7, cpu(capacity ?? 0).length);
   final total = sample == null
       ? 'CPU —  RSS —'
-      : 'CPU ${cpu(sample.cpuCores + sample.coordinatorCpuCores)}  RSS ${formatRamGb(sample.rssBytes + sample.coordinatorRssBytes)} GB';
+      : 'CPU ${cpu(sample.cpuCores + sample.coordinatorCpuCores)}${_machine(sample, capacity)}  RSS ${formatRamGb(sample.rssBytes + sample.coordinatorRssBytes)} GB';
   final statuses = <String, int>{};
   for (final row in rows) {
     final status = state.running.containsKey(row.id) ? 'busy' : row.status;
@@ -692,7 +703,8 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
     for (final status in ['busy', 'idle', 'parked', 'starting', 'stopping', 'off'])
       if (statuses[status] case final count?) '$count $status',
   ].join('  ');
-  final lines = [title, ' Total $_cyan$total$_reset  $_dim$counts$_reset'];
+  final scaling = state.lastScaling == null ? '' : '  workers ${state.lastScaling}';
+  final lines = [title, ' Total $_cyan$total$_reset  $_dim$counts$scaling$_reset'];
   // Index before filtering so a surviving worker keeps its label and history.
   final slots = rows.indexed.where((slot) => slot.$2.status != 'off').toList();
   if (slots.isEmpty) return lines.map((line) => truncate(line, width)).toList();

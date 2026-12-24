@@ -113,6 +113,10 @@ class AdaptiveWorkerScaler {
   /// Maximum workers to add or pause in a single scaling step.
   final int maxStep;
 
+  /// The share of the machine's CPU in use at the last look, null before.
+  double? get observedCpuShare => _observedCpuShare;
+  double? _observedCpuShare;
+
   int? _lastDecisionMs;
   int? _lastMemoryDecisionMs;
 
@@ -213,6 +217,8 @@ class AdaptiveWorkerScaler {
         ? null
         : systemSamples.fold<double>(0, (sum, c) => sum + c) / systemSamples.length;
     final effectiveCpu = avgSystemCpu == null ? avgWorkerCpu : max(avgWorkerCpu, avgSystemCpu);
+
+    _observedCpuShare = effectiveCpu / processors;
 
     // 2. CPU saturation scale-down: step back down toward minWorkers when
     // total CPU reaches the saturation threshold, soft-parking warm workers.

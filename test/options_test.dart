@@ -1,4 +1,5 @@
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/cli/watch.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -7,6 +8,15 @@ void main() {
     expect(Options.parse(['--workers=1']).workers, 1);
     expect([1, 2, 4, 8, 18].map(initialWatchWorkerCount), [1, 2, 2, 4, 10]);
     expect(Options.parse(['--watch', '--workers=1']).workers, 1);
+  });
+
+  test('--watch says why it starts that many workers', () {
+    String reason(List<String> arguments, int started) =>
+        workerCountReason(Options.parse(arguments), started: started, processors: 18);
+    final planned = Options.parse(['--watch']).workers;
+    expect(reason(['--watch'], planned), '18 cores, adapts to 80% CPU, -j sets a fixed number');
+    expect(reason(['--watch', '-j', '6'], 6), 'set by --workers');
+    expect(reason(['--watch', '-j', '6'], 2), 'free memory allows no more, 6 otherwise');
   });
 
   test('live rails and the HTML timeline can be used independently or together', () {

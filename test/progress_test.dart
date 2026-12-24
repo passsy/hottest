@@ -196,6 +196,7 @@ void main() {
         coordinatorRssBytes: 200000000,
         workers: const {},
         availableMemoryBytes: 3100000000,
+        recentSystemCpuCores: 14.1,
       );
       progress.workers = () => (live: 8, parked: 2);
       progress
@@ -207,7 +208,7 @@ void main() {
       cores = 3;
       progress.reportCounts();
       expect(await output(), [
-        '1/4 done, 0 failed, 0 running  8 workers (2 parked)  ~4.0s left  11.2/18 cores  9.40 GB  3.10 GB free  (1.0s)',
+        '1/4 done, 0 failed, 0 running  8 workers (2 parked)  ~4.0s left  11.2/18 cores (machine 78%)  9.40 GB  3.10 GB free  (1.0s)',
       ]);
     });
 
@@ -291,6 +292,24 @@ void main() {
       expect(lines[1], contains('CPU 1.6/2.5'));
       expect(lines[3], contains('1.4/2.5'));
       expect(lines.join(), isNot(contains('MiB')));
+    });
+
+    test('shows how busy the machine is and why the workers changed', () {
+      live
+        ..lastScaling = '10 → 7, the CPU is saturated (machine 92%, target 80%)'
+        ..resources = () => const ResourceSample(
+          tMs: 200,
+          cpuCores: 1.5,
+          rssBytes: 300 * 1024 * 1024,
+          coordinatorCpuCores: 0.1,
+          coordinatorRssBytes: 50 * 1024 * 1024,
+          workers: {},
+          recentSystemCpuCores: 29.44,
+        );
+      final total = render(width: 160)[1];
+      expect(total, contains('Total CPU 1.6/32 (machine 92%)  RSS 0.37 GB'));
+      expect(total, endsWith('workers 10 → 7, the CPU is saturated (machine 92%, target 80%)'));
+      expect(render(width: 60)[1].length, lessThanOrEqualTo(60));
     });
 
     test('slot order, file assignments, process samples and coordinator-inclusive totals', () {
