@@ -149,8 +149,12 @@ Future<({String? filter, bool restart})> _watchSession(
   final compiled = <String, String>{};
   // Those that start another Dart program.
   final starters = <String>{};
+  // The sources by the file they are on disk, which can be several through
+  // symlinks.
+  final sourcesOfFile = <String, Set<String>>{};
   void remember(String path, String source) {
     compiled[path] = source;
+    (sourcesOfFile[_realPath(path)] ??= {}).add(path);
     if (startsDartProgram(source)) {
       starters.add(path);
     } else {
@@ -278,11 +282,11 @@ Future<({String? filter, bool restart})> _watchSession(
       workers: pool.workersUsed,
       color: isInteractiveTerminal(),
     );
-    final scope = files == null ? '' : '  (${files.length} of ${testFiles.length} test files)';
-    stdout.writeln('$summary$scope  (filter: ${filter ?? 'all'})');
-
     final ran = {for (final index in results.keys) names[index]};
     final ranFiles = {for (final name in ran) splitTestName(name).$1};
+    final scope = files == null ? '' : '  (${ranFiles.length} of ${testFiles.length} test files)';
+    stdout.writeln('$summary$scope  (filter: ${filter ?? 'all'})');
+
     failedTests
       ..removeAll(ran)
       ..retainAll(names)
@@ -364,7 +368,11 @@ Future<({String? filter, bool restart})> _watchSession(
     debounce = Timer(const Duration(milliseconds: 50), () {
       serialize(() async {
         final failedBefore = pending.isNotEmpty;
-        pending.addAll(changed);
+        for (final path in changed) {
+          pending
+            ..add(path)
+            ..addAll(sourcesOfFile[_realPath(path)] ?? const {});
+        }
         changed.clear();
         // Only files the tests compile from matter, a new file is in an
         // import. Not checked before, as the compile that ended just now can
@@ -484,8 +492,10 @@ Future<({String? filter, bool restart})> _watchSession(
   // Package roots of all compiled sources, and the directories of compiled
   // files outside any package (such as test files in test/, e2e/ or elsewhere).
   watchNewRoots = () {
+    // A watch does not follow a symlink in its directory.
+    final paths = {...compiler.sourcePaths, ...sourcesOfFile.keys};
     final roots = watchRoots(
-      compiler.sourcePaths,
+      paths,
       packageRootOf: packages.rootOf,
       generatedDirectory: generatedDirectory,
       extraDirectories: assetDirectories,
@@ -499,7 +509,7 @@ Future<({String? filter, bool restart})> _watchSession(
     // a restart of the watcher watches it again.
     if (Platform.isLinux) {
       final directories = {
-        for (final path in compiler.sourcePaths)
+        for (final path in paths)
           if (!path.startsWith(generatedDirectory)) File(path).parent.path,
         ...assetDirectories,
       };
@@ -569,10 +579,13 @@ Future<({String? filter, bool restart})> _watchSession(
           }
           return;
         }
-        if (line.isNotEmpty) {
-          filter = line;
-        }
-        serialize(runAndUpdateGraph);
+        serialize(() async {
+          // Not before, a run that is still going has the filter before.
+          if (line.isNotEmpty) {
+            filter = line;
+          }
+          await runAndUpdateGraph();
+        });
       }),
     );
   stdout.writeln(
@@ -588,6 +601,16 @@ Future<({String? filter, bool restart})> _watchSession(
   await pool.exit();
   await compiler.quit();
   return (filter: filter, restart: restart);
+}
+
+/// [path] without symlinks, also when the file is gone.
+String _realPath(String path) {
+  try {
+    return File(path).resolveSymbolicLinksSync();
+  } on FileSystemException {
+    final parent = File(path).parent;
+    return parent.existsSync() ? '${withSeparator(parent.resolveSymbolicLinksSync())}${baseName(path)}' : path;
+  }
 }
 
 String? _contentOf(String path) => File(path).existsSync() ? File(path).readAsStringSync() : null;

@@ -128,6 +128,33 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test(
+    'reloads a file through its symlinks',
+    skip: Platform.isWindows ? 'Symlinks need admin rights.' : false,
+    () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('lib/a.dart', 'int a() => 1;\n')
+        ..write('../shared/b.dart', 'int b() => 1;\n')
+        ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart'], body: 'expect(a(), 1);'))
+        ..write('test/link_test.dart', _test('link', imports: ['package:fixture/link.dart'], body: 'expect(a(), 1);'))
+        ..write('test/b_test.dart', _test('b', imports: ['package:fixture/shared/b.dart'], body: 'expect(b(), 1);'));
+      Link('${fixture.root}/lib/link.dart').createSync('a.dart');
+      Link('${fixture.root}/lib/shared').createSync('../../shared');
+      final watch = await fixture.watch(['--workers=1']);
+      await watch.nextSummary(passed: 3);
+      await watch.next('Watching ');
+
+      fixture.write('lib/a.dart', 'int a() => 2;\n');
+      await watch.nextSummary(passed: 0, failed: 2);
+      fixture.write('lib/a.dart', 'int a() => 1;\n');
+      await watch.nextSummary(passed: 2);
+      fixture.write('../shared/b.dart', 'int b() => 2;\n');
+      await watch.nextSummary(passed: 0, failed: 1);
+      expect(await watch.quit(), 0, reason: watch.log);
+    },
+  );
+
   test('runs tests that start another Dart program with every change of its code', () async {
     final fixture = await _fixture();
     fixture
