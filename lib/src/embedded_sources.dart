@@ -1978,8 +1978,14 @@ final class ReadRecorder extends IOOverrides {
   /// More would cost more than running the file again on every change.
   static const _limit = 2000;
 
+  /// Of the paths as the tests write them, before most turn out to be outside
+  /// the project.
+  static const _rawLimit = 10 * _limit;
+
   void note(ReadKind kind, String path) {
-    if (_reads.length <= _limit) {
+    // Tests that work in a temp directory can make thousands of those.
+    final isOutside = path.startsWith(Platform.pathSeparator) && !path.contains('..') && !_roots.any(path.startsWith);
+    if (!isOutside && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
     }
   }
@@ -1996,15 +2002,16 @@ final class ReadRecorder extends IOOverrides {
   List<(ReadKind, String)>? take() {
     final reads = [..._reads];
     _reads.clear();
-    if (reads.length > _limit) {
+    if (reads.length > _rawLimit) {
       return null;
     }
-    return {
+    final inScope = {
       for (final (kind, path) in reads)
         for (final directory in _workingDirectories)
           if (_normalized(directory, path) case final normalized? when isReadInScope(normalized, _roots))
             (kind, normalized),
-    }.toList();
+    };
+    return inScope.length > _limit ? null : inScope.toList();
   }
 
   /// Null for a path that no file can have, like `package:a/b.dart` on Windows.

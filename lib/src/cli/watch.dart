@@ -408,7 +408,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // The changes of files that tests can read, until the tests ran with them.
   final readChanges = <String, _ReadChange>{};
   // When the files changed that the tests ran with last.
-  final handledChanges = <String, DateTime>{};
+  final handledChanges = <String, ({DateTime modified, DateTime changed})>{};
   // The test files whose last run was for a change during the run before, and
   // those that then changed what they read again. These would rerun forever.
   final reruns = <String>{};
@@ -481,8 +481,8 @@ Future<({String? filter, bool restart})> _watchSession(
     });
     // Before the tests read them, so a save from now on has a later time.
     for (final path in readChanges.keys) {
-      if (_changedAt(path) case final at?) {
-        handledChanges[path] = at;
+      if (_timesOf(path) case final times?) {
+        handledChanges[path] = times;
       }
     }
     readChanges.clear();
@@ -547,8 +547,8 @@ Future<({String? filter, bool restart})> _watchSession(
   /// macOS can report one save several times, also after the tests ran for it.
   bool isHandled(String path) =>
       Platform.isMacOS &&
-      switch (_changedAt(path)) {
-        final at? => handledChanges[path] == at,
+      switch (_timesOf(path)) {
+        final times? => handledChanges[path] == times,
         null => false,
       };
 
@@ -634,7 +634,10 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         if (pending.isEmpty) {
-          final paths = {...readChanges.keys};
+          final paths = [
+            for (final MapEntry(key: path, value: change) in readChanges.entries)
+              if (reads.readersOf(path, isStructural: change.isStructural).isNotEmpty) _relative(path),
+          ];
           final files = takeReaders(const {});
           if (files.isEmpty) {
             return;
@@ -643,7 +646,8 @@ Future<({String? filter, bool restart})> _watchSession(
             if (needsNewWorkers) {
               await redeclare();
             }
-            stdout.writeln('${paths.map(_relative).join(', ')} changed');
+            final more = paths.length > 3 ? ' and ${paths.length - 3} more' : '';
+            stdout.writeln('${paths.take(3).join(', ')}$more changed');
             // As in affectedBy, a new test can move others into this shard.
             await runAffected(options.totalShards > 1 ? null : files);
           });
@@ -936,9 +940,19 @@ Future<({String? filter, bool restart})> _watchSession(
 /// maybe by the tests themselves.
 typedef _ReadChange = ({bool isStructural, bool isOfRun});
 
-/// When the file at [path] got its content or its place. Null when it is gone,
-/// or a symlink, as the time is that of the file it leads to.
+/// When the file at [path] got its content or its place, see [_timesOf].
 DateTime? _changedAt(String path) {
+  final times = _timesOf(path);
+  if (times == null) {
+    return null;
+  }
+  // A file moved here keeps when it was modified.
+  return times.changed.isAfter(times.modified) ? times.changed : times.modified;
+}
+
+/// Null when the file at [path] is gone, or a symlink, as the times are those
+/// of the file it leads to. On Windows, `changed` is when it was created.
+({DateTime modified, DateTime changed})? _timesOf(String path) {
   if (FileSystemEntity.isLinkSync(path)) {
     return null;
   }
@@ -946,9 +960,7 @@ DateTime? _changedAt(String path) {
   if (stat.type == FileSystemEntityType.notFound) {
     return null;
   }
-  // A file moved here keeps when it was modified. On Windows, `changed` is
-  // when it was created.
-  return stat.changed.isAfter(stat.modified) ? stat.changed : stat.modified;
+  return (modified: stat.modified, changed: stat.changed);
 }
 
 /// [path], or the closest directory above it that exists.

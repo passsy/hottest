@@ -264,6 +264,43 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   }, testOn: '!windows');
 
+  test('a tool that writes into a hidden directory reruns nothing', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('.tool/state', '1')
+      ..write('.tool/read.txt', '1')
+      ..write('input.txt', '1')
+      ..write('test/hidden_test.dart', _test('hidden', body: "File('.tool/read.txt').readAsStringSync();"))
+      ..write('test/tree_test.dart', _test('tree', body: "Directory('.').listSync(recursive: true);"))
+      ..write('test/crash_test.dart', _test('crash', body: "if (File('input.txt').readAsStringSync() == '1') exit(3);"))
+      // Outside the project, so they do not hide what else it reads.
+      ..write(
+        'test/temp_test.dart',
+        _test('temp', body: r"for (var i = 0; i < 5000; i++) { File('${Directory.systemTemp.path}/no_$i'); }"),
+      );
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 3, failed: 1);
+    await watch.next('Watching ');
+    await Future<void>.delayed(const Duration(seconds: 2));
+    fixture.runCounts();
+    for (final content in ['2', '3']) {
+      fixture
+        ..write('.tool/state', content)
+        ..write('.tool/.lock/owner', content);
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(fixture.runCounts(), isEmpty, reason: watch.log);
+    }
+    fixture.write('.tool/read.txt', '2');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'hidden': 1}, reason: watch.log);
+    await _pause();
+    // What a crashed test read is unknown, any other change can matter to it.
+    fixture.write('input.txt', '2');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'crash': 1, 'tree': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('a shard runs all its tests', () async {
     final fixture = await _fixture();
     for (final name in ['a', 'b', 'c', 'd']) {

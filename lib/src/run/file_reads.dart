@@ -68,6 +68,18 @@ class FileReads {
   /// Whether any change can matter, not only one of [paths].
   bool get hasUnknown => _unknown.isNotEmpty || _unknownDeclaring.isNotEmpty;
 
+  /// Whether [path] is below [directory] and not in a hidden directory there.
+  /// Editors and other tools write to these all the time, a test that lists
+  /// everything does not mean them.
+  static bool _isBelow(String directory, String path) {
+    final prefix = withSeparator(directory);
+    if (!path.startsWith(prefix)) {
+      return false;
+    }
+    final segments = path.substring(prefix.length).split(Platform.pathSeparator);
+    return !segments.take(segments.length - 1).any((it) => it.startsWith('.'));
+  }
+
   /// Everything read so far.
   Iterable<(ReadKind, String)> get paths => _readers.keys;
 
@@ -80,14 +92,19 @@ class FileReads {
     final readers = <String, bool>{};
     void addAll(Map<String, bool>? some) =>
         some?.forEach((source, isDeclaring) => readers[source] = isDeclaring || (readers[source] ?? false));
-    addAll({for (final source in _unknown) source: false, for (final source in _unknownDeclaring) source: true});
+    if (roots.any((it) => _isBelow(it, path) || _isBelow(it, realPath(path)))) {
+      addAll({for (final source in _unknown) source: false, for (final source in _unknownDeclaring) source: true});
+    }
     for (final changed in {path, realPath(path)}) {
       for (final kind in ReadKind.values) {
         addAll(_readers[(kind, changed)]);
       }
       addAll(_readers[(ReadKind.list, File(changed).parent.path)]);
       for (var it = changed; it != File(it).parent.path; it = File(it).parent.path) {
-        addAll(_readers[(ReadKind.tree, File(it).parent.path)]);
+        final directory = File(it).parent.path;
+        if (_isBelow(directory, changed)) {
+          addAll(_readers[(ReadKind.tree, directory)]);
+        }
       }
       if (isStructural) {
         final below = withSeparator(changed);
