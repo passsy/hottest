@@ -226,6 +226,31 @@ void main() {
     },
   );
 
+  test(
+    'restarts when a symlink behind a symlink leads to another place',
+    skip: Platform.isWindows ? 'Symlinks need admin rights.' : false,
+    () async {
+      final fixture = await _fixture();
+      _addPackages(fixture, {'linked': 'link'});
+      fixture
+        ..write('../old/linked.dart', 'int linked() => 1;\n')
+        ..write('../new/linked.dart', 'int linked() => 2;\n')
+        ..write('test/a_test.dart', _test('a', imports: ['package:linked/linked.dart'], body: 'expect(linked(), 1);'));
+      Directory('${fixture.temp.path}/vendor').createSync();
+      Link('${fixture.temp.path}/vendor/lib').createSync('../old/');
+      Link('${fixture.root}/link').createSync('../vendor');
+      final watch = await fixture.watch(['--workers=1']);
+      await watch.nextSummary(passed: 1);
+      await watch.next('Watching ');
+
+      Link('${fixture.temp.path}/vendor/next').createSync('../new');
+      Link('${fixture.temp.path}/vendor/next').renameSync('${fixture.temp.path}/vendor/lib');
+      await watch.next('lib links to another place, restarting.');
+      await watch.nextSummary(passed: 0, failed: 1);
+      expect(await watch.quit(), 0, reason: watch.log);
+    },
+  );
+
   test('notices a save that renames a temporary file to the source', () async {
     final fixture = await _fixture();
     fixture
@@ -280,18 +305,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     final fixture = await _fixture();
     // The cached package imports the one that the project links by its path.
     final packages = {'linked': '../linked', 'cached': '../hosted/pub.dev/cached-1.0.0'};
-    final config = File('${fixture.root}/.dart_tool/package_config.json');
-    final json = jsonDecode(config.readAsStringSync()) as Map<String, dynamic>;
-    (json['packages'] as List).addAll([
-      for (final MapEntry(key: name, value: path) in packages.entries)
-        {
-          'name': name,
-          'rootUri': Uri.directory(fixture.root).resolve('$path/').toString(),
-          'packageUri': 'lib/',
-          'languageVersion': '3.5',
-        },
-    ]);
-    config.writeAsStringSync(jsonEncode(json));
+    _addPackages(fixture, packages);
     String linked(int value) => 'final cache = <int>[];\nint linked() => $value;\n';
     fixture
       ..write('../linked/lib/linked.dart', linked(1))
@@ -430,6 +444,22 @@ Future<Fixture> _fixture() async {
   addTearDown(fixture.dispose);
   fixture.write('lib/runs.dart', Fixture.runsLibrary);
   return fixture;
+}
+
+/// Adds packages by their name and their path from the project.
+void _addPackages(Fixture fixture, Map<String, String> packages) {
+  final config = File('${fixture.root}/.dart_tool/package_config.json');
+  final json = jsonDecode(config.readAsStringSync()) as Map<String, dynamic>;
+  (json['packages'] as List).addAll([
+    for (final MapEntry(key: name, value: path) in packages.entries)
+      {
+        'name': name,
+        'rootUri': Uri.directory(fixture.root).resolve('$path/').toString(),
+        'packageUri': 'lib/',
+        'languageVersion': '3.5',
+      },
+  ]);
+  config.writeAsStringSync(jsonEncode(json));
 }
 
 /// A test file whose test `<name> runs` records that it ran.

@@ -152,14 +152,16 @@ Future<({String? filter, bool restart})> _watchSession(
   // The sources by the file they are on disk, which can be several through
   // symlinks.
   final sourcesOfFile = <String, Set<String>>{};
-  // The symlinks on the way to a source, and where they lead.
+  // The symlinks on the way to a source, by where they are on disk, and where
+  // they lead.
   final links = <String, String>{};
   void findLinks(String path) {
     for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
-      if (!links.containsKey(it) && FileSystemEntity.isLinkSync(it)) {
-        links[it] = _realPath(it);
+      final link = _inRealDirectory(it);
+      if (!links.containsKey(link) && FileSystemEntity.isLinkSync(link)) {
+        links[link] = _realPath(link);
         // It can lead to another symlink.
-        findLinks(File(it).uri.resolveUri(Uri.file(Link(it).targetSync())).toFilePath());
+        findLinks(withoutSlash(File(link).uri.resolveUri(Uri.file(Link(link).targetSync())).toFilePath()));
       }
     }
   }
@@ -389,7 +391,7 @@ Future<({String? filter, bool restart})> _watchSession(
       restartWorkers();
       return;
     }
-    final target = links[path];
+    final target = links[_inRealDirectory(path)];
     if (target != null && target != _realPath(path)) {
       stdout.writeln('${baseName(path)} links to another place, restarting.');
       restartWorkers();
@@ -666,8 +668,16 @@ String _realPath(String path) {
   try {
     return File(path).resolveSymbolicLinksSync();
   } on FileSystemException {
-    final parent = File(path).parent;
-    return parent.existsSync() ? '${withSeparator(parent.resolveSymbolicLinksSync())}${baseName(path)}' : path;
+    return _inRealDirectory(path);
+  }
+}
+
+/// [path] without symlinks on the way to it, which it can be itself.
+String _inRealDirectory(String path) {
+  try {
+    return '${withSeparator(File(path).parent.resolveSymbolicLinksSync())}${baseName(path)}';
+  } on FileSystemException {
+    return path;
   }
 }
 
