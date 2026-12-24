@@ -345,6 +345,52 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('stops when a file writes while it declares its tests', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/none_test.dart', _test('none'))
+      ..write('lib/generated.dart', 'int generated() => 1;\n')
+      ..write('test/generates_test.dart', '''
+import 'dart:io';
+import 'package:fixture/generated.dart';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('generates', () {
+  recordRun('generates');
+  expect(generated(), 1);
+  File('lib/generated.dart').writeAsStringSync('int generated() => 1;\\n');
+});
+''')
+      ..write('test/setup_test.dart', r'''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+Future<void> main() async {
+  await File('setup.json').writeAsString('$pid ${DateTime.now()}');
+  await Future<void>.delayed(const Duration(milliseconds: 1200));
+  test('setup', () => recordRun('setup'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 3);
+    await watch.next('did not rerun, though ');
+    fixture.runCounts();
+    await Future<void>.delayed(const Duration(seconds: 6));
+    expect(fixture.runCounts(), isEmpty, reason: watch.log);
+    // Not after a change of its code or with Enter either.
+    fixture.write('lib/generated.dart', 'int generated() => 1; // edited\n');
+    await Future<void>.delayed(const Duration(seconds: 8));
+    final runs = fixture.runCounts();
+    expect(runs['generates'], inInclusiveRange(1, 2), reason: watch.log);
+    expect(runs['setup'] ?? 0, lessThan(2), reason: watch.log);
+    watch.send('');
+    await Future<void>.delayed(const Duration(seconds: 8));
+    expect(fixture.runCounts()['setup'], inInclusiveRange(1, 2), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('Flutter: a file that a config reads once reruns all its tests', () async {
     final fixture = await Fixture.flutter('hottest_watch_reads_');
     addTearDown(fixture.dispose);

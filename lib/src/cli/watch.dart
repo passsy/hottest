@@ -273,21 +273,35 @@ Future<({String? filter, bool restart})> _watchSession(
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
 
-  // Tests can write the files they read. When their last run goes on, and
-  // when it started and ended.
+  // Tests can write the files they read. Whether they run now, and when their
+  // last run started and ended.
   var isRunning = false;
   var runStart = DateTime.now();
   var runEnd = runStart;
   // Assigned below, after onChange, which it registers.
   late final void Function() watchReads;
 
+  /// Whatever changes during [body] can be the work of the tests, which also
+  /// write files while they declare. Calls can nest.
+  Future<T> whileTestsRun<T>(Future<T> Function() body) async {
+    if (isRunning) {
+      return body();
+    }
+    isRunning = true;
+    runStart = DateTime.now();
+    try {
+      return await body();
+    } finally {
+      isRunning = false;
+      runEnd = DateTime.now();
+    }
+  }
+
   /// Runs the tests of [files], or all, that match the filter.
   Future<void> runSelected({Set<String>? files}) async {
     if (filter == null) {
       reads.forgetUnknown(files ?? testFiles);
     }
-    isRunning = true;
-    runStart = DateTime.now();
     pool.timeline.clear();
     stopwatch
       ..reset()
@@ -297,11 +311,9 @@ Future<({String? filter, bool restart})> _watchSession(
       sampleMemory: options.timelinePath != null,
       liveWorkers: () => pool.liveWorkerPids,
     )..start();
-    final results = await pool.runAll(names, filter, files: files, resourceMonitor: monitor).whenComplete(() {
-      isRunning = false;
-      runEnd = DateTime.now();
-      return monitor.stop();
-    });
+    final results = await whileTestsRun(
+      () => pool.runAll(names, filter, files: files, resourceMonitor: monitor).whenComplete(monitor.stop),
+    );
     stopwatch.stop();
     watchReads();
     if (options.timelinePath case final path?) {
@@ -551,13 +563,20 @@ Future<({String? filter, bool restart})> _watchSession(
     // A directory is also modified when something in it is, which has an event
     // of its own.
     final canBeRead = (isStructural || !isDirectory) && reads.isInScope(path) && !isFromBefore(path);
-    if (isDart) {
+    // A test that writes the same source in every run would rerun forever.
+    final isRewritten =
+        isDart &&
+        compiled.containsKey(path) &&
+        !pending.contains(path) &&
+        isOfRun(path) &&
+        _contentOf(path) == compiled[path];
+    if (isDart && !isRewritten) {
       changed.add(File(path).absolute.path);
     }
     if (canBeRead) {
       onReadChange(path, isStructural: isStructural);
     }
-    if (!isDart && !canBeRead) {
+    if ((!isDart || isRewritten) && !canBeRead) {
       return;
     }
     debounce?.cancel();
@@ -592,12 +611,14 @@ Future<({String? filter, bool restart})> _watchSession(
           if (files.isEmpty) {
             return;
           }
-          if (needsNewWorkers) {
-            await redeclare();
-          }
-          stdout.writeln('${paths.map(_relative).join(', ')} changed');
-          // As in affectedBy, a new test can move others into this shard.
-          await runAffected(options.totalShards > 1 ? null : files);
+          await whileTestsRun(() async {
+            if (needsNewWorkers) {
+              await redeclare();
+            }
+            stdout.writeln('${paths.map(_relative).join(', ')} changed');
+            // As in affectedBy, a new test can move others into this shard.
+            await runAffected(options.totalShards > 1 ? null : files);
+          });
           return;
         }
         final paths = {...pending};
@@ -677,16 +698,18 @@ Future<({String? filter, bool restart})> _watchSession(
                   if (affected.contains(path)) file,
               };
         final readers = takeReaders(files);
-        if (!await redeclare()) {
-          return;
-        }
-        files?.addAll(readers);
-        watchNewRoots();
-        stdout.writeln(
-          '${paths.map(baseName).join(', ')}: '
-          'compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms',
-        );
-        await runAffected(files);
+        await whileTestsRun(() async {
+          if (!await redeclare()) {
+            return;
+          }
+          files?.addAll(readers);
+          watchNewRoots();
+          stdout.writeln(
+            '${paths.map(baseName).join(', ')}: '
+            'compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms',
+          );
+          await runAffected(files);
+        });
         if (!done.isCompleted) {
           await updateGraph(before, paths);
         }
@@ -842,10 +865,12 @@ Future<({String? filter, bool restart})> _watchSession(
           filter = line;
         }
         takeReaders(null);
-        if (needsNewWorkers) {
-          await redeclare();
-        }
-        await runAndUpdateGraph();
+        await whileTestsRun(() async {
+          if (needsNewWorkers) {
+            await redeclare();
+          }
+          await runAndUpdateGraph();
+        });
       });
     }),
   );
