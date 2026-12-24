@@ -154,16 +154,22 @@ Future<({String? filter, bool restart})> _watchSession(
   final sourcesOfFile = <String, Set<String>>{};
   // The symlinks on the way to a source, and where they lead.
   final links = <String, String>{};
+  void findLinks(String path) {
+    for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
+      if (!links.containsKey(it) && FileSystemEntity.isLinkSync(it)) {
+        links[it] = _realPath(it);
+        // It can lead to another symlink.
+        findLinks(File(it).uri.resolveUri(Uri.file(Link(it).targetSync())).toFilePath());
+      }
+    }
+  }
+
   void remember(String path, String source) {
     compiled[path] = source;
     final file = _realPath(path);
     (sourcesOfFile[file] ??= {}).add(path);
     if (file != path) {
-      for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
-        if (!links.containsKey(it) && FileSystemEntity.isLinkSync(it)) {
-          links[it] = _realPath(it);
-        }
-      }
+      findLinks(path);
     }
     if (startsDartProgram(source)) {
       starters.add(path);
@@ -372,14 +378,15 @@ Future<({String? filter, bool restart})> _watchSession(
   late final void Function() watchNewRoots;
 
   void onPathChange(String path) {
+    if (done.isCompleted) {
+      return;
+    }
     // Workers and the asset bundle cache assets, a restart rebundles them.
     // A new file in an asset directory may be a new asset.
     final isAsset = assetFiles.contains(path) || assetDirectories.contains(File(path).parent.path);
     if (isAsset) {
       stdout.writeln('${baseName(path)} changed, restarting.');
-      if (!done.isCompleted) {
-        done.complete(true);
-      }
+      restartWorkers();
       return;
     }
     final target = links[path];
@@ -528,6 +535,8 @@ Future<({String? filter, bool restart})> _watchSession(
 
   // Directories watched one by one, where a recursive watch can't be had.
   final watchedDirectories = <String>{};
+  // Those of symlinks outside them, without their subdirectories.
+  final watchedParents = <String>{};
 
   // Package roots of all compiled sources, and the directories of compiled
   // files outside any package (such as test files in test/, e2e/ or elsewhere).
@@ -571,8 +580,7 @@ Future<({String? filter, bool restart})> _watchSession(
     for (final link in links.keys) {
       final parent = File(link).parent.path;
       final isWatched = watchedDirectories.any((it) => parent == it || parent.startsWith(withSeparator(it)));
-      if (!isWatched) {
-        watchedDirectories.add(parent);
+      if (!isWatched && watchedParents.add(parent)) {
         subscriptions.add(Directory(parent).watch().listen(onChange));
       }
     }

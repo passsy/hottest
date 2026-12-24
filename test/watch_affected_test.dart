@@ -191,7 +191,8 @@ void main() {
         ..write('test/link_test.dart', _test('link', imports: ['package:fixture/link.dart'], body: 'expect(a(), 1);'))
         ..write('test/b_test.dart', _test('b', imports: ['package:fixture/shared/b.dart'], body: 'expect(b(), 1);'));
       Link('${fixture.root}/lib/link.dart').createSync('a.dart');
-      Link('${fixture.root}/lib/shared').createSync('../../shared');
+      Link('${fixture.temp.path}/current').createSync('shared');
+      Link('${fixture.root}/lib/shared').createSync('../../current');
       final watch = await fixture.watch(['--workers=1']);
       await watch.nextSummary(passed: 3);
       await watch.next('Watching ');
@@ -203,7 +204,15 @@ void main() {
       fixture.write('../shared/b.dart', 'int b() => 2;\n');
       await watch.nextSummary(passed: 0, failed: 1);
 
-      // Another directory behind the link, in one step like package managers.
+      // Another directory behind the second link.
+      fixture.write('../third/b.dart', 'int b() => 1;\n');
+      Link('${fixture.temp.path}/next').createSync('third');
+      Link('${fixture.temp.path}/next').renameSync('${fixture.temp.path}/current');
+      await watch.next('current links to another place, restarting.');
+      await watch.nextSummary(passed: 3);
+      await watch.next('Watching ');
+
+      // Another directory behind the first link, in one step like package managers.
       fixture.write('../other/b.dart', 'int b() => 1;\n');
       Link('${fixture.root}/lib/next').createSync('../../other');
       Link('${fixture.root}/lib/next').renameSync('${fixture.root}/lib/shared');
@@ -212,6 +221,7 @@ void main() {
       await watch.next('Watching ');
       fixture.write('../other/b.dart', 'int b() => 3;\n');
       await watch.nextSummary(passed: 0, failed: 1);
+      expect('links to another place'.allMatches(watch.log), hasLength(2));
       expect(await watch.quit(), 0, reason: watch.log);
     },
   );
