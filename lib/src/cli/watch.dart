@@ -157,23 +157,14 @@ Future<({String? filter, bool restart})> _watchSession(
   // The symlinks on the way to a source, by where they are on disk, and where
   // they lead.
   final links = <String, String>{};
-  void findLinks(String path) {
-    for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
-      final link = inRealDirectory(it);
-      if (!links.containsKey(link) && FileSystemEntity.isLinkSync(link)) {
-        links[link] = realPath(link);
-        // It can lead to another symlink.
-        findLinks(withoutSlash(File(link).uri.resolveUri(Uri.file(Link(link).targetSync())).toFilePath()));
-      }
-    }
-  }
-
   void remember(String path, String source) {
     compiled[path] = source;
     final file = realPath(path);
     (sourcesOfFile[file] ??= {}).add(path);
     if (file != path) {
-      findLinks(path);
+      for (final link in linksTo(path)) {
+        links[link] ??= realPath(link);
+      }
     }
     if (startsDartProgram(source)) {
       starters.add(path);
@@ -406,6 +397,9 @@ Future<({String? filter, bool restart})> _watchSession(
   // those that then changed what they read again. These would rerun forever.
   final reruns = <String>{};
   final writers = <String>{};
+  // Whether a file changed that a test file read while it declared its tests.
+  // Also without a rerun, as the next run would look for the tests of before.
+  var needsNewWorkers = false;
 
   /// Whether the run that goes on or ended just now can have changed [path].
   bool isOfRun(String path) {
@@ -431,24 +425,27 @@ Future<({String? filter, bool restart})> _watchSession(
   bool hasReaders() =>
       readChanges.entries.any((it) => reads.readersOf(it.key, isStructural: it.value.isStructural).isNotEmpty);
 
-  /// The test files to run for [readChanges], which it clears, and whether
-  /// they can declare other tests now. [willRun] are those that run anyway,
-  /// null for all.
-  ({Set<String> files, bool isDeclaring}) takeReaders(Set<String>? willRun) {
+  /// The test files to run for [readChanges], which it clears. [willRun] are
+  /// those that run anyway, null for all.
+  Set<String> takeReaders(Set<String>? willRun) {
     final files = <String>{};
     final ofRun = <String>{};
     final configs = <String>{};
     final skipped = <String, String>{};
-    var isDeclaring = false;
     readChanges.forEach((path, change) {
       reads.readersOf(path, isStructural: change.isStructural).forEach((source, declaring) {
         if (!testPaths.containsKey(source)) {
           configs.add(source);
           return;
         }
+        needsNewWorkers |= declaring;
         if (change.isOfRun && willRun != null && !willRun.contains(source)) {
-          if (writers.contains(source) || reruns.contains(source)) {
-            writers.add(source);
+          // An image is a golden that the run updated, not a save.
+          final isGolden = path.toLowerCase().endsWith('.png');
+          if (isGolden || writers.contains(source) || reruns.contains(source)) {
+            if (!isGolden) {
+              writers.add(source);
+            }
             skipped[source] = path;
             return;
           }
@@ -456,7 +453,6 @@ Future<({String? filter, bool restart})> _watchSession(
         } else {
           files.add(source);
         }
-        isDeclaring |= declaring;
       });
     });
     readChanges.clear();
@@ -471,16 +467,18 @@ Future<({String? filter, bool restart})> _watchSession(
       final more = skipped.length == 1 ? '' : ' and ${skipped.length - 1} more';
       stdout.writeln('$file$more did not rerun, though ${_relative(path)} changed while tests ran. ${enterRunsAll()}');
     }
-    if (files.isNotEmpty) {
-      pool.replaceFontsOf({...files, ...configs});
+    if (files.isNotEmpty || skipped.isNotEmpty) {
+      pool.replaceFontsOf({...files, ...skipped.keys, ...configs});
     }
-    return (files: files, isDeclaring: isDeclaring);
+    return files;
   }
 
   /// Declares the tests again, in new workers when they depend on a file that
   /// changed. False when the session needs to restart for it.
-  Future<bool> redeclare({required bool isNew}) async {
-    if (isNew) {
+  Future<bool> redeclare() async {
+    if (needsNewWorkers) {
+      needsNewWorkers = false;
+      reads.forgetUnknownDeclaring();
       names = await pool.renew();
       reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
       return true;
@@ -580,15 +578,16 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         if (pending.isEmpty) {
           final paths = {...readChanges.keys};
-          final (:files, :isDeclaring) = takeReaders(const {});
+          final files = takeReaders(const {});
           if (files.isEmpty) {
             return;
           }
-          if (isDeclaring) {
-            await redeclare(isNew: true);
+          if (needsNewWorkers) {
+            await redeclare();
           }
           stdout.writeln('${paths.map(_relative).join(', ')} changed');
-          await runAffected(files);
+          // As in affectedBy, a new test can move others into this shard.
+          await runAffected(options.totalShards > 1 ? null : files);
           return;
         }
         final paths = {...pending};
@@ -668,10 +667,10 @@ Future<({String? filter, bool restart})> _watchSession(
                   if (affected.contains(path)) file,
               };
         final readers = takeReaders(files);
-        if (!await redeclare(isNew: readers.isDeclaring)) {
+        if (!await redeclare()) {
           return;
         }
-        files?.addAll(readers.files);
+        files?.addAll(readers);
         watchNewRoots();
         stdout.writeln(
           '${paths.map(baseName).join(', ')}: '
@@ -826,6 +825,10 @@ Future<({String? filter, bool restart})> _watchSession(
         if (line.isNotEmpty) {
           filter = line;
         }
+        takeReaders(null);
+        if (needsNewWorkers) {
+          await redeclare();
+        }
         await runAndUpdateGraph();
       });
     }),
@@ -864,8 +867,12 @@ Future<({String? filter, bool restart})> _watchSession(
 /// maybe by the tests themselves.
 typedef _ReadChange = ({bool isStructural, bool isOfRun});
 
-/// When the file at [path] got its content or its place, null when it is gone.
+/// When the file at [path] got its content or its place. Null when it is gone,
+/// or a symlink, as the time is that of the file it leads to.
 DateTime? _changedAt(String path) {
+  if (FileSystemEntity.isLinkSync(path)) {
+    return null;
+  }
   final stat = FileStat.statSync(path);
   if (stat.type == FileSystemEntityType.notFound) {
     return null;

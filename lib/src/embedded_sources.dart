@@ -1935,6 +1935,9 @@ import 'dart:io';
 /// everything below it.
 enum ReadKind { path, list, tree }
 
+/// The images that flutter_test writes for a failed golden.
+final _failedGolden = RegExp(r'(^|/)failures/[^/]*_(masterImage|testImage|isolatedDiff|maskedDiff)\.png$');
+
 /// Whether a change of [path] can matter to a test that read it: a file below
 /// one of [roots], and no output of a build or of a golden that failed.
 bool isReadInScope(String path, Iterable<String> roots) {
@@ -1945,8 +1948,7 @@ bool isReadInScope(String path, Iterable<String> roots) {
     if (path.startsWith('$root$separator')) {
       final segments = path.substring(root.length + 1).split(separator);
       const outputs = {'build', '.dart_tool', '.git'};
-      // flutter_test writes the images of a failed golden into failures/.
-      if (outputs.contains(segments.first) || segments.contains('failures')) {
+      if (outputs.contains(segments.first) || _failedGolden.hasMatch(segments.join('/'))) {
         return false;
       }
       isInRoot = true;

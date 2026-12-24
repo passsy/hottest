@@ -95,6 +95,23 @@ String inRealDirectory(String path) {
   }
 }
 
+/// The symlinks on the way to [path], by where they are on disk, also those
+/// that another one leads to.
+Set<String> linksTo(String path) {
+  final links = <String>{};
+  void find(String path) {
+    for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
+      final link = inRealDirectory(it);
+      if (FileSystemEntity.isLinkSync(link) && links.add(link)) {
+        find(withoutSlash(File(link).uri.resolveUri(Uri.file(Link(link).targetSync())).toFilePath()));
+      }
+    }
+  }
+
+  find(path);
+  return links;
+}
+
 /// The last segment of a file path, after either separator on Windows.
 String baseName(String path) => path.split(Platform.isWindows ? RegExp(r'[/\\]') : RegExp('/')).last;
 

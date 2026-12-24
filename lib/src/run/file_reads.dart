@@ -20,10 +20,16 @@ class FileReads {
   /// The test files and configs that read something, and whether they did
   /// while they declared their tests. A read is never forgotten: a needless
   /// rerun costs less than a missed one.
+  ///
+  /// shortcut: new names in every run add up for the whole session. Forget the
+  /// oldest once tens of thousands of them make it slow.
   final Map<(ReadKind, String), Map<String, bool>> _readers = {};
 
   /// Those that read too much to tell, or ended before they told.
-  final Map<String, bool> _unknown = {};
+  final Set<String> _unknown = {};
+
+  /// Those that did so while they declared their tests.
+  final Set<String> _unknownDeclaring = {};
 
   /// Adds one entry of the `reads` of a worker.
   void add(Map<Object?, Object?> message) {
@@ -32,30 +38,32 @@ class FileReads {
     void addTo(Map<String, bool> readers) =>
         readers.update(source, (before) => before || isDeclaring, ifAbsent: () => isDeclaring);
     if (!message.containsKey(ReadKind.path.name)) {
-      addUnknown(source, isDeclaring: isDeclaring);
+      (isDeclaring ? _unknownDeclaring : _unknown).add(source);
       return;
     }
     for (final kind in ReadKind.values) {
       for (final path in (message[kind.name]! as List).cast<String>()) {
-        final readers = _readers[(kind, path)];
-        if (readers != null) {
-          addTo(readers);
-          continue;
+        addTo(_readers[(kind, path)] ??= {});
+        // Resolved each time, as a symlink can lead to another place now.
+        final real = realPath(path);
+        if (real != path) {
+          addTo(_readers[(kind, real)] ??= {});
+          for (final link in linksTo(path).where(isInScope)) {
+            addTo(_readers[(ReadKind.path, link)] ??= {});
+          }
         }
-        // Both keys share the readers, an event can name either path.
-        final added = _readers[(kind, realPath(path))] ??= {};
-        _readers[(kind, path)] = added;
-        addTo(added);
       }
     }
   }
 
   /// Any change can matter to [source] until it runs again.
-  void addUnknown(String source, {bool isDeclaring = false}) =>
-      _unknown[source] = isDeclaring || (_unknown[source] ?? false);
+  void addUnknown(String source) => _unknown.add(source);
 
-  /// [sources] tell anew what they read.
-  void forgetUnknown(Iterable<String> sources) => sources.forEach(_unknown.remove);
+  /// All tests of [sources] run now and tell anew what they read.
+  void forgetUnknown(Iterable<String> sources) => _unknown.removeAll(sources);
+
+  /// All files declare their tests in new workers now.
+  void forgetUnknownDeclaring() => _unknownDeclaring.clear();
 
   /// Everything read so far.
   Iterable<(ReadKind, String)> get paths => _readers.keys;
@@ -69,7 +77,7 @@ class FileReads {
     final readers = <String, bool>{};
     void addAll(Map<String, bool>? some) =>
         some?.forEach((source, isDeclaring) => readers[source] = isDeclaring || (readers[source] ?? false));
-    addAll(_unknown);
+    addAll({for (final source in _unknown) source: false, for (final source in _unknownDeclaring) source: true});
     for (final changed in {path, realPath(path)}) {
       for (final kind in ReadKind.values) {
         addAll(_readers[(kind, changed)]);
