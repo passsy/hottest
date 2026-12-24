@@ -130,7 +130,10 @@ void main() {
 
     final packages = PackageConfig.load();
     // The entry imports it like a test file.
-    final graph = ImportGraph(entry: entry.path, configs: {File('lib/src/cli/hottest.dart').absolute.path: null});
+    final graph = ImportGraph(
+      entry: entry.path,
+      configs: {File('lib/src/cli/hottest.dart').absolute.uri.toFilePath(): null},
+    );
     await graph.update(service, changed: {}, packages: packages);
 
     final directive = RegExp(r'''^(?:import|export|part) '([^']+)'(?: if \([^)]*\) '([^']+)')?''', multiLine: true);
