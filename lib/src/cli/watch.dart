@@ -761,7 +761,11 @@ Future<({String? filter, bool restart})> _watchSession(
   /// Watches what the tests read, where no watch above does.
   watchReads = () {
     final directories = <String>{};
-    for (final (kind, path) in reads.paths) {
+    final trees = [
+      if (reads.hasUnknown)
+        for (final root in reads.roots) (ReadKind.tree, root),
+    ];
+    for (final (kind, path) in reads.paths.followedBy(trees)) {
       if (Platform.isLinux) {
         final closest = _closestDirectory(kind == ReadKind.path ? File(path).parent.path : path);
         directories.add(closest);
@@ -780,6 +784,8 @@ Future<({String? filter, bool restart})> _watchSession(
             .watch(recursive: !Platform.isLinux)
             .listen(
               onChange,
+              // Linux limits how many directories a user can watch.
+              onError: (Object error) => stdout.writeln('Can not watch ${_relative(directory)}: $error'),
               // Deleted, it can come back.
               onDone: () => watchedDirectories.remove(directory),
             ),

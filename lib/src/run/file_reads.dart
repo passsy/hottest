@@ -65,6 +65,9 @@ class FileReads {
   /// All files declare their tests in new workers now.
   void forgetUnknownDeclaring() => _unknownDeclaring.clear();
 
+  /// Whether any change can matter, not only one of [paths].
+  bool get hasUnknown => _unknown.isNotEmpty || _unknownDeclaring.isNotEmpty;
+
   /// Everything read so far.
   Iterable<(ReadKind, String)> get paths => _readers.keys;
 
