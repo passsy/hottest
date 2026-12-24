@@ -10,11 +10,13 @@ import 'package:hottest/src/file_scheduler.dart';
 import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/history.dart';
+import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
 import 'package:hottest/src/run/timeouts.dart';
@@ -285,7 +287,14 @@ class WorkerPool {
   /// `--isolate-fonts`, as declaring them can load the fonts it is replaced for.
   Set<String> _replacementShard(int slot) => _isolateFonts ? const {} : _shards[slot];
 
-  Future<Map<int, TestResult>> runAll(List<String> names, String? filter, {ResourceMonitor? resourceMonitor}) async {
+  /// Runs the tests of [names] that contain [filter], only those in [files]
+  /// when given.
+  Future<Map<int, TestResult>> runAll(
+    List<String> names,
+    String? filter, {
+    Set<String>? files,
+    ResourceMonitor? resourceMonitor,
+  }) async {
     final seed = _options.seed;
     if (seed != null) {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
@@ -320,7 +329,7 @@ class WorkerPool {
             ..resources = latest
             ..workers = () => workerCounts;
       }
-      results = await _runAll(names, filter, progress, resourceMonitor: resourceMonitor);
+      results = await _runAll(names, filter, progress, onlyFiles: files, resourceMonitor: resourceMonitor);
     } finally {
       progress.done();
       await displayMonitor?.stop();
@@ -333,11 +342,13 @@ class WorkerPool {
     List<String> names,
     String? filter,
     Progress progress, {
+    Set<String>? onlyFiles,
     ResourceMonitor? resourceMonitor,
   }) async {
     final selected = [
       for (var i = 0; i < names.length; i++)
-        if (filter == null || names[i].contains(filter)) i,
+        if (filter == null || names[i].contains(filter))
+          if (onlyFiles == null || onlyFiles.contains(splitTestName(names[i]).$1)) i,
     ];
     final queue = [for (var i = _options.shardIndex; i < selected.length; i += _options.totalShards) selected[i]];
     final seed = _options.seed;
@@ -1337,13 +1348,19 @@ class WorkerPool {
   }
 
   /// Reloads [delta] into every worker. False when a worker rejected it.
-  Future<bool> hotReload(String delta) async {
+  ///
+  /// Workers with fonts of a file that [isAffected] get replaced.
+  Future<bool> hotReload(String delta, {required bool Function(String file) isAffected}) async {
     final reports = await Future.wait(_workers.map((w) => w.reload(delta)));
     for (final worker in _workers) {
-      worker.hasFontsOfOldCode |= worker.fontSources.isNotEmpty;
+      worker.hasFontsOfOldCode |= worker.fontSources.any(isAffected);
     }
     return reports.every((ok) => ok);
   }
+
+  /// Updates [graph] from a worker, as they all run the same program.
+  Future<void> updateGraph(ImportGraph graph, {required Set<String> changed, required PackageConfig packages}) =>
+      _workers.firstWhere((it) => !it.hasExited).updateGraph(graph, changed: changed, packages: packages);
 
   /// Declares the tests again and returns their names, or null when a file
   /// no longer declares and the workers need to start again to report it.

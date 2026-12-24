@@ -42,6 +42,20 @@ class PackageConfig {
     return File(absolute).uri;
   }
 
+  /// The file that the library [uri] is, the inverse of [importUri]. Null for
+  /// one without a file, like `dart:core`.
+  String? pathOf(Uri uri) {
+    if (uri.isScheme('file')) {
+      return uri.toFilePath();
+    }
+    if (!uri.isScheme('package') || uri.pathSegments.length < 2) {
+      return null;
+    }
+    final [name, ...segments] = uri.pathSegments;
+    final lib = packages.where((it) => it.name == name).firstOrNull?.lib;
+    return lib == null ? null : '$lib${segments.join(Platform.pathSeparator)}';
+  }
+
   /// The root directory of the package that contains [path].
   String? rootOf(String path) {
     for (final package in packages) {

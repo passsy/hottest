@@ -7,10 +7,12 @@ import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/cpu_profile.dart';
 import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
+import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
@@ -549,6 +551,10 @@ class Worker {
     }
     return true;
   }
+
+  /// Updates [graph] to the program as it runs now, after [changed] did.
+  Future<void> updateGraph(ImportGraph graph, {required Set<String> changed, required PackageConfig packages}) async =>
+      await graph.update(await _connect(), changed: changed, packages: packages);
 
   /// Line coverage of the libraries of [package] so far.
   ///
