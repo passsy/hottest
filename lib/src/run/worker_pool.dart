@@ -913,6 +913,11 @@ class WorkerPool {
       }
     } finally {
       _peakWorkers = concurrency.peakLive;
+      if (keepsWorkers && _options.autoScaleWorkers) {
+        // The next run starts with those the CPU had room for. Fewer can be due
+        // to another app, and it can pause them again.
+        slots = max(slots, scheduler.workers);
+      }
       _runningConcurrency = null;
       await scaling?.cancel();
       scheduler.notifyChanged();
@@ -1556,8 +1561,8 @@ bool shouldRetireParkedWorker(WorkerConcurrency concurrency, {required bool keep
     concurrency.retireParked && !keepsWorkers;
 
 /// Creates the [AdaptiveWorkerScaler] for a run, or null when neither
-/// auto-scaling nor memory-driven retirement applies (watch mode without
-/// Flutter memory guard, or no [resourceMonitor]).
+/// auto-scaling nor memory-driven retirement applies (`--watch --workers`
+/// without Flutter memory guard, or no [resourceMonitor]).
 AdaptiveWorkerScaler? createWorkerScaler({
   required ResourceMonitor? resourceMonitor,
   required bool keepsWorkers,
@@ -1566,8 +1571,17 @@ AdaptiveWorkerScaler? createWorkerScaler({
   required int? totalMemoryBytes,
 }) {
   final needsMemoryWatch = isFlutter && options.memoryGuard;
-  if (resourceMonitor == null || (keepsWorkers && !needsMemoryWatch)) {
+  if (resourceMonitor == null || (keepsWorkers && !options.autoScaleWorkers && !needsMemoryWatch)) {
     return null;
+  }
+  if (keepsWorkers && options.autoScaleWorkers) {
+    return AdaptiveWorkerScaler.forWatch(
+      processors: resourceMonitor.cpuCapacity,
+      baseWorkers: options.workers,
+      totalMemoryBytes: totalMemoryBytes,
+      isFlutter: isFlutter,
+      memoryGuard: options.memoryGuard,
+    );
   }
   return AdaptiveWorkerScaler(
     processors: resourceMonitor.cpuCapacity,

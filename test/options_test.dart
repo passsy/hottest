@@ -5,7 +5,8 @@ void main() {
   test('two CPUs start two workers in auto mode', () {
     expect([1, 2, 3, 4, 8, 18].map(initialWorkerCount), [1, 2, 2, 3, 6, 13]);
     expect(Options.parse(['--workers=1']).workers, 1);
-    expect(Options.parse(['--watch']).workers, 4);
+    expect([1, 2, 4, 8, 18].map(initialWatchWorkerCount), [1, 2, 2, 4, 10]);
+    expect(Options.parse(['--watch', '--workers=1']).workers, 1);
   });
 
   test('live rails and the HTML timeline can be used independently or together', () {

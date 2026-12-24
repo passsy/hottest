@@ -39,9 +39,33 @@ class AdaptiveWorkerScaler {
     this.cooldownMs = 4000,
     this.windowMs = 2500,
     this.minRemainingWallMs = 6000,
+    this.targetCpuShare = 0.78,
+    this.saturatedCpuShare = 0.90,
+    int? minWorkers,
     int? maxWorkers,
-  }) : maxWorkers = maxWorkers ?? max(baseWorkers, min(baseWorkers * 3, processors.ceil() * 2)),
+  }) : minWorkers = minWorkers ?? baseWorkers,
+       maxWorkers = maxWorkers ?? max(baseWorkers, min(baseWorkers * 3, processors.ceil() * 2)),
        maxStep = max(2, (baseWorkers + 1) ~/ 2);
+
+  /// For `--watch`, which shares the machine with an editor and other apps: 80%
+  /// of the CPU, also with fewer workers than it started with.
+  AdaptiveWorkerScaler.forWatch({
+    required double processors,
+    required int baseWorkers,
+    required int? totalMemoryBytes,
+    required bool isFlutter,
+    bool memoryGuard = true,
+  }) : this(
+         processors: processors,
+         baseWorkers: baseWorkers,
+         totalMemoryBytes: totalMemoryBytes,
+         isFlutter: isFlutter,
+         memoryGuard: memoryGuard,
+         warmupMs: 3000,
+         targetCpuShare: 0.80,
+         saturatedCpuShare: 0.86,
+         minWorkers: max(1, baseWorkers ~/ 2),
+       );
 
   final double processors;
   final int baseWorkers;
@@ -65,6 +89,16 @@ class AdaptiveWorkerScaler {
   /// wall time remains for the active workers.
   final int minRemainingWallMs;
 
+  /// The share of the CPU to use, which leaves room for GC, JIT and the OS.
+  final double targetCpuShare;
+
+  /// The share from which on workers pause.
+  final double saturatedCpuShare;
+
+  /// Lower bound on active workers when the CPU is saturated. Low memory goes
+  /// below it.
+  final int minWorkers;
+
   /// Upper bound on active workers regardless of CPU headroom, [baseWorkers]
   /// with `--workers`, which then only memory lowers.
   final int maxWorkers;
@@ -79,15 +113,15 @@ class AdaptiveWorkerScaler {
   /// and not delayed by a step for the CPU.
   static const _memoryCooldownMs = 2000;
 
-  /// Target active CPU cores (leaves ~22% headroom for GC, JIT, and OS).
-  double get targetCpuCores => processors * 0.78;
+  /// Target active CPU cores.
+  double get targetCpuCores => processors * targetCpuShare;
 
   /// Only scale up when observed CPU sits clearly below [targetCpuCores].
   double get scaleUpThresholdCpu => targetCpuCores * 0.85;
 
-  /// Scale back down toward [baseWorkers] when observed CPU reaches this level
+  /// Scale back down toward [minWorkers] when observed CPU reaches this level
   /// (wide deadband above [scaleUpThresholdCpu] to avoid oscillation).
-  double get scaleDownThresholdCpu => processors * 0.90;
+  double get scaleDownThresholdCpu => processors * saturatedCpuShare;
 
   /// Minimum assumed per-worker RSS when projecting memory for new workers.
   int get _minPerWorkerBytes => isFlutter ? 512 * 1024 * 1024 : 64 * 1024 * 1024;
@@ -173,10 +207,10 @@ class AdaptiveWorkerScaler {
         : systemSamples.fold<double>(0, (sum, c) => sum + c) / systemSamples.length;
     final effectiveCpu = avgSystemCpu == null ? avgWorkerCpu : max(avgWorkerCpu, avgSystemCpu);
 
-    // 2. CPU saturation scale-down: step back down toward baseWorkers when
+    // 2. CPU saturation scale-down: step back down toward minWorkers when
     // total CPU reaches the saturation threshold, soft-parking warm workers.
-    if (activeWorkers > baseWorkers && effectiveCpu >= scaleDownThresholdCpu) {
-      final excess = activeWorkers - baseWorkers;
+    if (activeWorkers > minWorkers && effectiveCpu >= scaleDownThresholdCpu) {
+      final excess = activeWorkers - minWorkers;
       final remove = max(1, min(maxStep, (excess + 1) ~/ 2));
       _lastDecisionMs = elapsedMs;
       return (delta: -remove, retireParked: false);
