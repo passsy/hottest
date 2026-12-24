@@ -327,6 +327,65 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('stops when two tests write what the other one reads', () async {
+    final fixture = await _fixture();
+    String writes(String name, String from, String to) =>
+        _test(name, body: "File('$from').existsSync(); File('$to').writeAsStringSync(DateTime.now().toString());");
+    fixture
+      ..write('test/none_test.dart', _test('none'))
+      ..write('test/a_test.dart', writes('a', 'b.txt', 'a.txt'))
+      ..write('test/b_test.dart', writes('b', 'a.txt', 'b.txt'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.next('did not rerun');
+    await Future<void>.delayed(const Duration(seconds: 3));
+    expect(fixture.runCounts(), {'none': 1, 'a': 2, 'b': 2}, reason: watch.log);
+    fixture.write('test/a_test.dart', writes('a', 'b.txt', 'a.txt').replaceFirst('void main', '\nvoid main'));
+    await Future<void>.delayed(const Duration(seconds: 5));
+    expect(fixture.runCounts(), {'a': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('Flutter: a file that a config reads once reruns all its tests', () async {
+    final fixture = await Fixture.flutter('hottest_watch_reads_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('lib/runs.dart', Fixture.runsLibrary)
+      ..write('config.json', '1')
+      ..write('test/config/flutter_test_config.dart', '''
+import 'dart:async';
+import 'dart:io';
+
+final config = File('config.json').readAsStringSync();
+
+Future<void> testExecutable(FutureOr<void> Function() testMain) async {
+  config.length;
+  await testMain();
+}
+''');
+    for (final file in ['config/a', 'config/b', 'none']) {
+      fixture.write('test/${file}_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() => test('runs', () {
+  // No file has this path on Windows.
+  File('package:a/b.dart').existsSync();
+  recordRun('$file');
+});
+''');
+    }
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 3);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    await _pause();
+    fixture.write('config.json', '2');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'config/a': 1, 'config/b': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  }, skip: skipWithoutFlutter);
+
   test('declares a file again that read too much to tell', () async {
     final fixture = await _fixture();
     fixture

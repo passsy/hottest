@@ -74,15 +74,26 @@ final class ReadRecorder extends IOOverrides {
     return {
       for (final (kind, path) in reads)
         for (final directory in _workingDirectories)
-          if (_normalized(directory, path) case final normalized when isReadInScope(normalized, _roots))
+          if (_normalized(directory, path) case final normalized? when isReadInScope(normalized, _roots))
             (kind, normalized),
     }.toList();
   }
 
-  static String _normalized(String directory, String path) {
-    final path_ = Uri.directory(directory).resolveUri(Uri.file(path)).toFilePath();
-    final hasSlash = path_.length > 1 && path_.endsWith(Platform.pathSeparator);
-    return hasSlash ? path_.substring(0, path_.length - 1) : path_;
+  /// Null for a path that no file can have, like `package:a/b.dart` on Windows.
+  static String? _normalized(String directory, String path) {
+    final String normalized;
+    try {
+      normalized = Uri.directory(directory).resolveUri(Uri.file(path)).toFilePath();
+      // Uri throws errors for input that it does not take.
+      // ignore: avoid_catching_errors
+    } on ArgumentError {
+      return null;
+      // ignore: avoid_catching_errors
+    } on UnsupportedError {
+      return null;
+    }
+    final hasSlash = normalized.length > 1 && normalized.endsWith(Platform.pathSeparator);
+    return hasSlash ? normalized.substring(0, normalized.length - 1) : normalized;
   }
 
   Directory _recording(Directory directory) => _RecordedDirectory(directory, this);

@@ -433,9 +433,17 @@ Future<({String? filter, bool restart})> _watchSession(
     final configs = <String>{};
     final skipped = <String, String>{};
     readChanges.forEach((path, change) {
-      reads.readersOf(path, isStructural: change.isStructural).forEach((source, declaring) {
-        if (!testPaths.containsKey(source)) {
-          configs.add(source);
+      final readers = reads.readersOf(path, isStructural: change.isStructural);
+      final changedConfigs = readers.keys.where((it) => !testPaths.containsKey(it)).toSet();
+      configs.addAll(changedConfigs);
+      // A config runs before each test file it wraps.
+      for (final file in changedConfigs.isEmpty ? const <String>[] : testPaths.keys) {
+        if (changedConfigs.contains(configOf(file))) {
+          readers[file] = true;
+        }
+      }
+      readers.forEach((source, declaring) {
+        if (changedConfigs.contains(source)) {
           return;
         }
         needsNewWorkers |= declaring;
@@ -504,6 +512,8 @@ Future<({String? filter, bool restart})> _watchSession(
     } else {
       final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
       stdout.writeln('The change affects no test$matching. ${enterRunsAll()}');
+      // The change can be a new directory of a file that a test reads.
+      watchReads();
     }
   }
 
@@ -756,7 +766,7 @@ Future<({String? filter, bool restart})> _watchSession(
         final closest = _closestDirectory(kind == ReadKind.path ? File(path).parent.path : path);
         directories.add(closest);
         if (kind == ReadKind.tree && closest == path) {
-          directories.addAll(_directoriesBelow(path).where(reads.isInScope));
+          directories.addAll(_directoriesBelow(path, reads.isInScope));
         }
       } else if (!watchedDirectories.any((it) => path == it || path.startsWith(withSeparator(it)))) {
         directories.addAll(reads.roots.where((it) => path == it || path.startsWith(withSeparator(it))));
@@ -891,9 +901,23 @@ String _closestDirectory(String path) {
   return it;
 }
 
-/// The directories below [path], without those behind symlinks.
-Iterable<String> _directoriesBelow(String path) =>
-    Directory(path).listSync(recursive: true, followLinks: false).whereType<Directory>().map((it) => it.path);
+/// The directories below [path] that are [isInScope], without those behind
+/// symlinks.
+Iterable<String> _directoriesBelow(String path, bool Function(String path) isInScope) sync* {
+  final List<FileSystemEntity> entities;
+  try {
+    entities = Directory(path).listSync(followLinks: false);
+  } on FileSystemException {
+    // Gone by now, or not readable.
+    return;
+  }
+  for (final directory in entities.whereType<Directory>()) {
+    if (isInScope(directory.path)) {
+      yield directory.path;
+      yield* _directoriesBelow(directory.path, isInScope);
+    }
+  }
+}
 
 /// [path] from the project, when it is in there.
 String _relative(String path) {
