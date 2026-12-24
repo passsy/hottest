@@ -52,7 +52,7 @@ void main() {
     // Before Dart 3.14, the VM does not know a part without declarations, and
     // all tests run.
     fixture.write('lib/b_part.dart', "part of 'b.dart';\nint c() => 1;\n");
-    await watch.next(RegExp(r'^✓ [13] passed  in '));
+    await watch.next(RegExp('^✓ [13] passed  in '));
     expect(fixture.runCounts(), containsPair('b', 1), reason: watch.log);
     fixture.write('lib/b_part.dart', "part of 'b.dart';\nint c() => 2;\n");
     await expectRuns({'b'});
@@ -94,6 +94,55 @@ void main() {
     watch.send('runs');
     await watch.nextSummary(passed: 2, filter: 'runs');
     expect(fixture.runCounts(), {'a': 1, 'b': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('forgets the failure of a tearDownAll that is gone', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/leaf_test.dart', _test('leaf'))
+      ..write('test/old_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() => fail('broken'));
+  test('old', () {});
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2, failed: 1);
+    await watch.next('Watching ');
+
+    fixture.write('test/old_test.dart', 'void main() {}\n');
+    await watch.next('The change affects no test. Enter runs all tests.');
+    fixture.runCounts();
+    fixture.write('test/leaf_test.dart', _test('leaf', body: '// edited'));
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'leaf': 1}, reason: watch.log);
+    expect(watch.log, isNot(contains('failed before')));
+
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('restarts for a changed initializer once it compiles', () async {
+    final fixture = await _fixture();
+    const drive = 'int drive() => 1;\n';
+    fixture
+      ..write('lib/drive.dart', drive)
+      ..write('test/drive_test.dart', _test('drive', imports: ['package:fixture/drive.dart']));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    fixture.write('lib/drive.dart', '${drive}final a = 1;\nvoid broken() => missing();\n');
+    await watch.next('compile failed');
+    fixture.write('lib/drive.dart', '${drive}final a = 1;\n');
+    await watch.nextSummary(passed: 1);
+    fixture.write('lib/drive.dart', '${drive}final a = 2;\nvoid broken() => missing();\n');
+    await watch.next('compile failed');
+    fixture.write('lib/drive.dart', '${drive}final a = 2;\n');
+    await watch.next('changed its initializer, restarting workers.');
+    await watch.nextSummary(passed: 1);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

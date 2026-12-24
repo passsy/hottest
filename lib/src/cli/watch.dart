@@ -163,10 +163,17 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   void readNewSources() {
-    for (final path in compiler.sourcePaths) {
+    // shortcut: the compiler does not name every source that is gone. One
+    // that stays here can only cause a needless rerun.
+    final sources = compiler.sourcePaths.toSet();
+    compiled.removeWhere((path, _) => !sources.contains(path));
+    starters.removeWhere((path) => !sources.contains(path));
+    for (final path in sources.difference(compiled.keys.toSet())) {
       final isOwn = path.startsWith(project) || !isPinned(path);
-      if (isOwn && !path.startsWith(generatedDirectory) && !compiled.containsKey(path)) {
-        remember(path, File(path).readAsStringSync());
+      if (isOwn && !path.startsWith(generatedDirectory)) {
+        if (_contentOf(path) case final source?) {
+          remember(path, source);
+        }
       }
     }
   }
@@ -298,9 +305,14 @@ Future<({String? filter, bool restart})> _watchSession(
       ..removeAll(ranFiles)
       ..addAll(tearDownFailures.keys);
     if (files != null) {
+      final matching = {
+        for (final name in names)
+          if (filter == null || name.contains(filter!)) name,
+      };
+      final matchingFiles = {for (final name in matching) splitTestName(name).$1};
       final notRun = [
-        ...failedTests.where((it) => !ran.contains(it) && (filter == null || it.contains(filter!))),
-        ...failedTearDowns.where((it) => !ranFiles.contains(it)),
+        ...failedTests.where((it) => matching.contains(it) && !ran.contains(it)),
+        ...failedTearDowns.where((it) => matchingFiles.contains(it) && !ranFiles.contains(it)),
       ];
       if (notRun.isNotEmpty) {
         stdout.writeln(
@@ -399,11 +411,6 @@ Future<({String? filter, bool restart})> _watchSession(
             unread.add(baseName(path));
           }
         }
-        if (retained.isNotEmpty) {
-          stdout.writeln('${retained.join(', ')} changed its initializer, restarting workers.');
-          restartWorkers();
-          return;
-        }
         final stopwatch = Stopwatch()..start();
         final delta = await compiler.recompile(entry, [for (final path in paths) ...urisOf(path)]);
         if (delta == null) {
@@ -416,6 +423,13 @@ Future<({String? filter, bool restart})> _watchSession(
           } on UsageException catch (error) {
             stdout.writeln(error.message);
           }
+          return;
+        }
+        // Not before it compiles, a new session ends on an error.
+        if (retained.isNotEmpty) {
+          stdout.writeln('${retained.join(', ')} changed its initializer, restarting workers.');
+          compiler.reject();
+          restartWorkers();
           return;
         }
         if (unread.isNotEmpty) {
@@ -476,7 +490,7 @@ Future<({String? filter, bool restart})> _watchSession(
         } else if (names.any(isSelected)) {
           await runSelected(files: files);
         } else {
-          final matching = files.isEmpty ? '' : ' that matches the filter "$filter"';
+          final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
           stdout.writeln('The change affects no test$matching. ${enterRunsAll()}');
         }
         if (!done.isCompleted) {
@@ -529,14 +543,7 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   };
 
-  // Before the first run, to notice a save during it.
   watchNewRoots();
-  serialize(() async {
-    await runAndUpdateGraph();
-    // macOS also reports changes from shortly before the watch.
-    changed.removeWhere((it) => compiled.containsKey(it) && _contentOf(it) == compiled[it]);
-  });
-  await busy;
 
   // A save is several file events, on macOS and on Windows. The hint is
   // printed once until it changes.
@@ -564,30 +571,38 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
+  subscriptions.add(
+    input.listen((line) {
+      if (line == 'q') {
+        if (!done.isCompleted) {
+          done.complete(false);
+        }
+        return;
+      }
+      serialize(() async {
+        // Not before, a run that is still going has the filter before.
+        if (line.isNotEmpty) {
+          filter = line;
+        }
+        await runAndUpdateGraph();
+      });
+    }),
+  );
+  // After the watches and the keys, to notice both during it.
+  serialize(() async {
+    await runAndUpdateGraph();
+    // macOS also reports changes from shortly before the watch.
+    changed.removeWhere((it) => compiled.containsKey(it) && _contentOf(it) == compiled[it]);
+  });
+  await busy;
+
   // In a pub workspace the package's own pubspec sits apart from the lockfile.
   if (File(lockfilePath).absolute.parent.path != Directory.current.path) {
     subscriptions.add(Directory.current.watch().listen(onDependencies));
   }
   subscriptions
     ..add(File(lockfilePath).parent.watch().listen(onDependencies))
-    ..add(File(packageConfigPath).parent.watch().listen(onDependencies))
-    ..add(
-      input.listen((line) {
-        if (line == 'q') {
-          if (!done.isCompleted) {
-            done.complete(false);
-          }
-          return;
-        }
-        serialize(() async {
-          // Not before, a run that is still going has the filter before.
-          if (line.isNotEmpty) {
-            filter = line;
-          }
-          await runAndUpdateGraph();
-        });
-      }),
-    );
+    ..add(File(packageConfigPath).parent.watch().listen(onDependencies));
   stdout.writeln(
     'Watching ${watchedRoots.length} package roots. Enter reruns, typing text sets the name filter, q quits.',
   );

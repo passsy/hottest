@@ -29,6 +29,8 @@ class PackageConfig {
   /// Longest library path first, so a nested package wins.
   final List<({String name, String root, String lib})> packages;
 
+  late final Map<String, String> _libs = {for (final package in packages) package.name: package.lib};
+
   /// The URI the compiler knows [path] by: `package:` for a library of a
   /// package, a file URI for anything else, like a test file.
   Uri importUri(String path) {
@@ -52,7 +54,7 @@ class PackageConfig {
       return null;
     }
     final [name, ...segments] = uri.pathSegments;
-    final lib = packages.where((it) => it.name == name).firstOrNull?.lib;
+    final lib = _libs[name];
     return lib == null ? null : '$lib${segments.join(Platform.pathSeparator)}';
   }
 
