@@ -381,6 +381,8 @@ Future<({String? filter, bool restart})> _watchSession(
   final watchedRoots = <String>{};
   // The paths that changed since the last reload started.
   final changed = <String>{};
+  // Those that only changed while tests ran.
+  final changedInRun = <String>{};
   // The paths a reload took from there, until the compiler accepts them. It
   // forgets them when the compile fails, also when another file fixes it.
   final pending = <String>{};
@@ -563,26 +565,35 @@ Future<({String? filter, bool restart})> _watchSession(
     // A directory is also modified when something in it is, which has an event
     // of its own.
     final canBeRead = (isStructural || !isDirectory) && reads.isInScope(path) && !isFromBefore(path);
-    // A test that writes the same source in every run would rerun forever.
-    final isRewritten =
-        isDart &&
-        compiled.containsKey(path) &&
-        !pending.contains(path) &&
-        isOfRun(path) &&
-        _contentOf(path) == compiled[path];
-    if (isDart && !isRewritten) {
-      changed.add(File(path).absolute.path);
+    if (isDart) {
+      final file = File(path).absolute.path;
+      if (isOfRun(path) && !(changed.contains(file) && !changedInRun.contains(file))) {
+        changedInRun.add(file);
+      } else {
+        changedInRun.remove(file);
+      }
+      changed.add(file);
     }
     if (canBeRead) {
       onReadChange(path, isStructural: isStructural);
     }
-    if ((!isDart || isRewritten) && !canBeRead) {
+    if (!isDart && !canBeRead) {
       return;
     }
     debounce?.cancel();
     debounce = Timer(const Duration(milliseconds: 50), () {
       serialize(() async {
         final failedBefore = pending.isNotEmpty;
+        // A test that writes the same source in every run would rerun forever.
+        // Not checked before, as it can write it in parts.
+        changed.removeWhere(
+          (it) =>
+              changedInRun.contains(it) &&
+              !pending.contains(it) &&
+              compiled.containsKey(it) &&
+              _contentOf(it) == compiled[it],
+        );
+        changedInRun.clear();
         final isRead = hasReaders();
         if (changed.isEmpty && !isRead) {
           if (!failedBefore) {

@@ -356,10 +356,14 @@ import 'package:fixture/generated.dart';
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
 
-void main() => test('generates', () {
+void main() => test('generates', () async {
   recordRun('generates');
   expect(generated(), 1);
-  File('lib/generated.dart').writeAsStringSync('int generated() => 1;\\n');
+  final sink = File('lib/generated.dart').openWrite()..write('int gen');
+  await sink.flush();
+  await Future<void>.delayed(const Duration(milliseconds: 300));
+  sink.write('erated() => 1;\\n');
+  await sink.close();
 });
 ''')
       ..write('test/setup_test.dart', r'''
