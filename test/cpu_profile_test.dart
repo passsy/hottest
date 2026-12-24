@@ -134,6 +134,9 @@ void main() {
         'XDG_CACHE_HOME': cacheRoot,
         'LOCALAPPDATA': cacheRoot,
         'HOTTEST_NO_UPDATE_CHECK': '1',
+        // Otherwise a detached process caches the packages after the run, and
+        // Windows can't delete the project while it runs there.
+        'CI': 'true',
         'HOTTEST_PROFILE': profileDir.path,
         'HOTTEST_PROFILE_PERIOD': period,
       },
