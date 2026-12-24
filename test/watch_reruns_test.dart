@@ -1,0 +1,201 @@
+@Timeout.factor(4)
+library;
+
+import 'dart:io';
+
+import 'package:test/test.dart';
+
+import 'src/e2e.dart';
+
+/// End-to-end tests of watch rerun ergonomics: soft-cancelling queued tests,
+/// labeling outdated runs, and tighter per-file loop protection.
+void main() {
+  test('soft-cancels queued tests when a Dart file changes mid-run', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/fast.dart', 'int value() => 1;\n')
+      ..write('test/fast_test.dart', '''
+import 'package:fixture/fast.dart';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('fast', () {
+  recordRun('fast \${value()}');
+  expect(value(), isPositive);
+});
+''');
+    for (var i = 1; i <= 4; i++) {
+      fixture.write('test/slow${i}_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('slow$i', () async {
+  recordRun('slow$i');
+  await Future<void>.delayed(const Duration(seconds: 2));
+});
+''');
+    }
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 5);
+    await watch.next('Watching ');
+    fixture.runCounts();
+
+    // Start a full run, wait for the first test to start, then edit lib/fast.dart.
+    watch.send('');
+    final waited = Stopwatch()..start();
+    while (fixture.runCounts().isEmpty) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 30)), reason: watch.log);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    fixture.write('lib/fast.dart', 'int value() => 2;\n');
+
+    final interrupted = await watch.next('(interrupted: fast.dart changed)');
+    expect(interrupted, contains('passed'), reason: watch.log);
+    await watch.nextSummary(passed: 1);
+    final runs = fixture.runCounts();
+    expect(runs['fast 2'], 1, reason: watch.log);
+    // At least two queued slow tests should have been skipped by soft-cancel.
+    final slowRan = [for (var i = 1; i <= 4; i++) runs['slow$i'] ?? 0].fold(0, (a, b) => a + b);
+    expect(slowRan, lessThan(3), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('marks a run outdated when a read file changes while it is running', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('fixtures/data.txt', '1')
+      ..write('test/slow_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('slow', () async {
+  final value = File('fixtures/data.txt').readAsStringSync();
+  recordRun('slow \$value');
+  await Future<void>.delayed(const Duration(seconds: 2));
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.runCounts();
+
+    await _pause();
+    fixture.write('fixtures/data.txt', '2');
+    final waited = Stopwatch()..start();
+    while (!fixture.runCounts().containsKey('slow 2')) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 30)), reason: watch.log);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    // Edit while the sole test is running (nothing queued to soft-cancel).
+    fixture.write('fixtures/data.txt', '3');
+
+    final firstSummary = await watch.nextSummary(passed: 1);
+    expect(firstSummary, contains('(outdated: fixtures/data.txt changed during run)'), reason: watch.log);
+    final rerunSummary = await watch.nextSummary(passed: 1);
+    expect(rerunSummary, isNot(contains('outdated')), reason: watch.log);
+    expect(fixture.runCounts(), {'slow 3': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('ignores no-op rewrites and scopes loop suppression per file and path', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('same.txt', 'constant')
+      ..write('input.txt', '1')
+      ..write('other.txt', '1')
+      ..write('test/noop_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('noop', () {
+  recordRun('noop');
+  File('same.txt').writeAsStringSync(File('same.txt').readAsStringSync());
+});
+''')
+      ..write('test/writes_test.dart', r'''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('writes', () async {
+  final input = File('input.txt').readAsStringSync();
+  recordRun('writes $input');
+  File('out.txt').writeAsStringSync('${DateTime.now().microsecondsSinceEpoch}');
+  await Future<void>.delayed(const Duration(milliseconds: 800));
+});
+''')
+      ..write('test/other_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('other', () {
+  recordRun('other \${File('other.txt').readAsStringSync()}');
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 3);
+    // Run 1 discovers same.txt and out.txt; run 2 settles both:
+    // noop_test rewrites same.txt with identical bytes (ignored!), while
+    // writes_test writes new bytes to out.txt and hits loop protection.
+    final settleSummary = await watch.nextSummary(passed: 2);
+    expect(settleSummary, isNot(contains('same.txt')), reason: watch.log);
+    await watch.next('test/writes_test.dart did not rerun, though out.txt changed while tests ran.');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(fixture.runCounts(), {'noop': 2, 'writes 1': 2, 'other 1': 1}, reason: watch.log);
+    expect(watch.log, isNot(contains('noop_test.dart did not rerun')), reason: watch.log);
+
+    // A real edit to same.txt runs noop_test exactly once: its own identical
+    // rewrite triggers no extra rerun and no outdated/did-not-rerun message.
+    await _pause();
+    fixture.write('same.txt', 'constant2');
+    final noopSummary = await watch.nextSummary(passed: 1);
+    expect(noopSummary, isNot(contains('outdated')), reason: watch.log);
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(fixture.runCounts(), {'noop': 1}, reason: watch.log);
+    expect(watch.log, isNot(contains('noop_test.dart did not rerun')), reason: watch.log);
+
+    // Even though (writes_test, out.txt) is suppressed, editing input.txt while
+    // writes_test is running STILL reruns writes_test (scoped per path).
+    await _pause();
+    fixture.write('input.txt', '2');
+    final waited = Stopwatch()..start();
+    while (!fixture.runCounts().containsKey('writes 2')) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 30)), reason: watch.log);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    fixture.write('input.txt', '3');
+    await watch.nextSummary(passed: 1);
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'writes 3': 1}, reason: watch.log);
+
+    // Editing other.txt while writes_test is running is outside other_test's
+    // run window, so it never trips loop protection even across consecutive runs.
+    for (final value in ['2', '3']) {
+      await _pause();
+      fixture.write('input.txt', 'run_$value');
+      final wait = Stopwatch()..start();
+      while (!fixture.runCounts().containsKey('writes run_$value')) {
+        expect(wait.elapsed, lessThan(const Duration(seconds: 30)), reason: watch.log);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      fixture.write('other.txt', value);
+      await watch.nextSummary(passed: 1);
+      await watch.nextSummary(passed: 1);
+      expect(fixture.runCounts(), {'other $value': 1}, reason: watch.log);
+    }
+    expect(watch.log, isNot(contains('other_test.dart did not rerun')), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+}
+
+Future<Fixture> _fixture() async {
+  final fixture = await Fixture.dart('hottest_watch_reruns_');
+  addTearDown(fixture.dispose);
+  fixture.write('lib/runs.dart', Fixture.runsLibrary);
+  return fixture;
+}
+
+Future<void> _pause() => Future<void>.delayed(Duration(milliseconds: Platform.isWindows ? 1100 : 150));

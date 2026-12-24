@@ -138,7 +138,11 @@ void main() {
       )
       ..write(
         'test/writes_test.dart',
-        _test('writes', body: "File('input.json').readAsStringSync(); File('out.json').writeAsStringSync('\$pid');"),
+        _test(
+          'writes',
+          body:
+              r"File('input.json').readAsStringSync(); File('out.json').writeAsStringSync('${DateTime.now().microsecondsSinceEpoch}');",
+        ),
       );
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 3);

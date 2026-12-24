@@ -58,6 +58,12 @@ class FileReads {
   /// Any change can matter to [source] until it runs again.
   void addUnknown(String source) => _unknown.add(source);
 
+  /// Those of [sources] that currently have unknown reads.
+  Set<String> unknownOf(Iterable<String> sources) => {
+    for (final source in sources)
+      if (_unknown.contains(source)) source,
+  };
+
   /// All tests of [sources] run now and tell anew what they read.
   void forgetUnknown(Iterable<String> sources) => _unknown.removeAll(sources);
 
