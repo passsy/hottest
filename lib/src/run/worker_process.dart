@@ -25,6 +25,18 @@ typedef TearDownCrash = ({String file, int exitCode, String log});
 /// `reportTearDownCrashes`.
 final List<TearDownCrash> tearDownCrashes = [];
 
+/// The errors the tearDownAlls of each file threw since the last
+/// `takeTearDownFailures`, once each: a rerun or --isolation=test runs a
+/// tearDownAll again.
+final Map<String, Set<String>> _tearDownFailures = {};
+
+/// The files whose tearDownAll threw, with the errors, and forgets them.
+Map<String, List<String>> takeTearDownFailures() {
+  final failures = {for (final MapEntry(:key, :value) in _tearDownFailures.entries) key: value.toList()};
+  _tearDownFailures.clear();
+  return failures;
+}
+
 class Worker {
   Worker._(this.id, this._process, Set<String>? files, {bool customProfilePeriod = false})
     : _hasCustomProfilePeriod = customProfilePeriod {
@@ -262,6 +274,10 @@ class Worker {
   /// any library that loads fonts, also one a `flutter_test_config.dart` calls.
   bool hasFontsOfOldCode = false;
 
+  /// Whether it runs a failed test again, alone. A tearDownAll can throw then
+  /// just because the other tests of the file did not run.
+  bool isRechecking = false;
+
   /// Flutter engines this process spawned for tests. Their native memory is
   /// only freed when it exits, also across the reruns of `--watch`.
   int enginesSpawned = 0;
@@ -413,6 +429,11 @@ class Worker {
         _closeOpenFileSlice(closeStartNs: closeStartNs, closeEndNs: closeEndNs);
       case 'TEARING_DOWN':
         _tearingDown = (payload as Map)['file'] as String;
+      case 'TEARDOWN_FAILED':
+        if (!isRechecking) {
+          final map = payload as Map;
+          (_tearDownFailures[map['file'] as String] ??= {}).addAll((map['errors'] as List).cast<String>());
+        }
       case 'TORN_DOWN':
         _tearingDown = null;
       case 'DRAIN_ISOLATE':

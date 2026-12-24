@@ -1020,6 +1020,7 @@ class WorkerPool {
 
         Future<TestResult> runOneOn(Worker worker, int index) async {
           worker.enginesSpawned++;
+          worker.isRechecking = true;
           final running = worker.runBatch([_address(index)]).single;
           return await untilHung(
             running,
@@ -1063,6 +1064,7 @@ class WorkerPool {
                       return false;
                     }
                     await worker.closeEngine();
+                    worker.isRechecking = false;
                     if (!retry.passed || retry.skipped) {
                       return false;
                     }
@@ -1112,6 +1114,7 @@ class WorkerPool {
                       return false;
                     }
                     await worker.closeEngine();
+                    worker.isRechecking = false;
                     if (!retry.passed || retry.skipped) {
                       return false;
                     }

@@ -11,6 +11,7 @@ void writeFileReports(
   Map<int, TestResult> results,
   Map<String, String> broken, {
   required bool flutter,
+  Map<String, List<String>> tearDownFailures = const {},
 }) {
   if (options.fileReporters.isEmpty) {
     return;
@@ -41,6 +42,14 @@ void writeFileReports(
         outcome: TestOutcome.failed,
         duration: Duration.zero,
         errors: [output],
+      ),
+    for (final MapEntry(key: file, value: errors) in tearDownFailures.entries)
+      TestRecord(
+        file: file,
+        name: '(tearDownAll)',
+        outcome: TestOutcome.failed,
+        duration: Duration.zero,
+        errors: errors,
       ),
   ]);
   for (final (:format, :path) in options.fileReporters) {

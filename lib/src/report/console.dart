@@ -69,6 +69,15 @@ void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const 
   }
 }
 
+/// Prints the errors of the tearDownAlls that threw, by file.
+void reportTearDownFailures(Map<String, List<String>> failures) {
+  for (final MapEntry(key: file, value: errors) in failures.entries) {
+    stdout
+      ..writeln('\n✗ $file "(tearDownAll)"')
+      ..writeln(errors.join('\n').trim());
+  }
+}
+
 /// Prints which files' tearDownAll crashed their worker since the last
 /// call, with what the worker printed. Their tests' results stand: the
 /// tests passed or failed before.

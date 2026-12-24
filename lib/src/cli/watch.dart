@@ -17,6 +17,7 @@ import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/worker_pool.dart';
+import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 /// Keeps compiler and workers alive and hot reloads source changes.
@@ -176,12 +177,14 @@ Future<({String? filter, bool restart})> _watchSession(
       writeTimeline(path, pool.timeline, monitor, pool.workersUsed);
     }
     reportFailures(names, results, flutter: sdk.isFlutter);
+    final tearDownFailures = takeTearDownFailures();
+    reportTearDownFailures(tearDownFailures);
     reportTearDownCrashes();
-    final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length;
+    final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;
     final summary = summaryLine(
-      passed: results.length - failed - flaky - skipped,
+      passed: results.length + tearDownFailures.length - failed - flaky - skipped,
       failed: failed,
       skipped: skipped,
       flaky: flaky,

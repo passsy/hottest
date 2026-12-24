@@ -24,6 +24,7 @@ import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
+import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
@@ -276,9 +277,19 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   }
   reportFailures(names, results, flutter: sdk.isFlutter);
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
+  final tearDownFailures = takeTearDownFailures();
+  reportTearDownFailures(tearDownFailures);
   reportTearDownCrashes();
-  writeFileReports(options, await pool.locatedDeclarations, results, broken, flutter: sdk.isFlutter);
-  final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length;
+  writeFileReports(
+    options,
+    await pool.locatedDeclarations,
+    results,
+    broken,
+    flutter: sdk.isFlutter,
+    tearDownFailures: tearDownFailures,
+  );
+  final failed =
+      results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length + tearDownFailures.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
@@ -286,7 +297,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   stdout.writeln(
     summaryLine(
       // A broken file counts as one failed test, not as one of the results.
-      passed: results.length + broken.length - failed - flaky - skipped,
+      passed: results.length + broken.length + tearDownFailures.length - failed - flaky - skipped,
       failed: failed,
       skipped: skipped,
       flaky: flaky,

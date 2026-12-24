@@ -288,6 +288,44 @@ void main() {
   test('runs after the other file crashed in tearDownAll', () => expect(true, isTrue));
 }
 ''');
+    // A file whose tearDownAlls throw: that of a group left for the next
+    // one, synchronously, and that of the file, asynchronously.
+    writeTest('teardown_throws_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() async {
+    await Future<void>.delayed(Duration.zero);
+    fail('file cleanup failed');
+  });
+  group('a', () {
+    tearDownAll(() => fail('group cleanup failed'));
+    test('passes in a', () {});
+  });
+  group('b', () {
+    test('passes in b', () {});
+  });
+}
+''');
+    // Its tearDownAll needs the second test, which a recheck of the first
+    // one alone does not run.
+    writeTest('teardown_recheck_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+late String resource;
+
+void main() {
+  tearDownAll(() => resource.length);
+  test('passes on a recheck', () {
+    final marker = File('.teardown_recheck_marker');
+    final isRecheck = marker.existsSync();
+    marker.writeAsStringSync('');
+    expect(isRecheck, isTrue);
+  });
+  test('sets the resource', () => resource = 'set');
+}
+''');
     // 13. A file that passes, then one that crashes the worker process.
     File('$projectRoot/lib/before_crash.dart').writeAsStringSync('''
 int ranBeforeCrash() {
@@ -717,6 +755,24 @@ void main() {
     expect(stateSection, contains('DA:5,1'));
     expect(stateSection, contains('DA:9,0'));
     expect(stateSection, contains('DA:13,1'));
+  });
+
+  for (final isolation in ['file', 'test']) {
+    test('a tearDownAll that throws fails the run with --isolation=$isolation', () async {
+      final run = await runHottest(['--workers=1', '--isolation=$isolation', 'test/teardown_throws_test.dart']);
+      expect(run.exitCode, 1, reason: run.combined);
+      expect(run.tests['a passes in a'], (result: 'success', skipped: false));
+      expect(run.tests['b passes in b'], (result: 'success', skipped: false));
+      expect(run.tests['(tearDownAll)'], (result: 'failure', skipped: false));
+      expect(run.stdout, contains('group cleanup failed'));
+      expect(run.stdout, contains('file cleanup failed'));
+    });
+  }
+
+  test('a tearDownAll that throws only in a recheck does not fail the run', () async {
+    final run = await runHottest(['--workers=1', 'test/teardown_recheck_test.dart']);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.stdout, contains('1 flaky'));
   });
 
   test('a tearDownAll that crashes the worker as its last file keeps the results and is reported', () async {
