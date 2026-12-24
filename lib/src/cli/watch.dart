@@ -206,8 +206,6 @@ Future<({String? filter, bool restart})> _watchSession(
   final watchedRoots = <String>{};
   // Import URI to the path that changed.
   final changed = <Uri, String>{};
-  // Since the last reload, also when it did not compile yet.
-  var configChanged = false;
   void restartWorkers() {
     if (!done.isCompleted) {
       done.complete(true);
@@ -264,7 +262,6 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         final stopwatch = Stopwatch()..start();
-        configChanged |= paths.any((it) => baseName(it) == 'flutter_test_config.dart');
         final delta = await compiler.recompile(entry, files);
         if (delta == null) {
           // A package missing from the package config fails the compile
@@ -285,14 +282,6 @@ Future<({String? filter, bool restart})> _watchSession(
           restartWorkers();
           return;
         }
-        // Its fonts stay in the workers, which files of the config share.
-        // shortcut: not for a file the config imports, restart by hand then.
-        if (sdk.isFlutter && options.isolateFonts && configChanged) {
-          stdout.writeln('flutter_test_config.dart changed, restarting workers.');
-          compiler.reject();
-          restartWorkers();
-          return;
-        }
         final compileMs = stopwatch.elapsedMilliseconds;
         final reloaded = await pool.hotReload(delta);
         if (!reloaded) {
@@ -302,7 +291,6 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         compiler.accept();
-        configChanged = false;
         final copy = File('${dill.path}.reload-${hotReloads.length}.dill');
         cloneOrCopy(File(delta), copy.path);
         hotReloads.add(copy.path);

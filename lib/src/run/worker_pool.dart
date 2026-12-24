@@ -276,9 +276,10 @@ class WorkerPool {
 
   /// Whether [worker] has fonts that a fresh process does not have when an
   /// engine of [file] starts, also those of an earlier engine of [file]. Fonts
-  /// of the `flutter_test_config.dart` of [file] are the same in every process.
+  /// of the `flutter_test_config.dart` of [file] are the same in every process
+  /// that runs the same code.
   bool _hasOtherFonts(Worker worker, String file) =>
-      _isolateFonts && worker.fontSources.any((source) => source != _configOf(file));
+      _isolateFonts && (worker.hasFontsOfOldCode || worker.fontSources.any((source) => source != _configOf(file)));
 
   /// The files the replacement of the worker in [slot] declares: none with
   /// `--isolate-fonts`, as declaring them can load the fonts it is replaced for.
@@ -1335,6 +1336,9 @@ class WorkerPool {
   /// Reloads [delta] into every worker. False when a worker rejected it.
   Future<bool> hotReload(String delta) async {
     final reports = await Future.wait(_workers.map((w) => w.reload(delta)));
+    for (final worker in _workers) {
+      worker.hasFontsOfOldCode |= worker.fontSources.isNotEmpty;
+    }
     return reports.every((ok) => ok);
   }
 

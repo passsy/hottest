@@ -258,6 +258,10 @@ class Worker {
   /// load the same fonts, see `WorkerPool._hasOtherFonts`.
   final Set<String> fontSources = {};
 
+  /// Whether it loaded [fontSources] before a hot reload. The change can be in
+  /// any library that loads fonts, also one a `flutter_test_config.dart` calls.
+  bool hasFontsOfOldCode = false;
+
   /// Flutter engines this process spawned for tests. Their native memory is
   /// only freed when it exits, also across the reruns of `--watch`.
   int enginesSpawned = 0;

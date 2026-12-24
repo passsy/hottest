@@ -61,23 +61,30 @@ void main() {
     () async {
       final fixture = await Fixture.flutter('hottest_watch_fonts_');
       addTearDown(fixture.dispose);
-      String config({required bool loadsFont}) =>
+      String fonts({required bool load}) =>
           '''
-import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
-import 'package:fixture/config.dart';
 
-Future<void> testExecutable(FutureOr<void> Function() testMain) async {
+Future<void> loadAllAppFonts() async {
   final artifacts = File(Platform.resolvedExecutable).parent.parent.parent;
   final roboto = File('\${artifacts.path}/material_fonts/Roboto-Regular.ttf');
-  if ($loadsFont) await loadFontFromList(roboto.readAsBytesSync(), fontFamily: 'Config');
+  if ($load) await loadFontFromList(roboto.readAsBytesSync(), fontFamily: 'Config');
+}
+''';
+      String config({required bool load}) =>
+          '''
+import 'dart:async';
+import 'package:fixture/fonts.dart';
+
+Future<void> testExecutable(FutureOr<void> Function() testMain) async {
+  if ($load) await loadAllAppFonts();
   await testMain();
 }
 ''';
       fixture
-        ..write('lib/config.dart', '')
-        ..write('test/flutter_test_config.dart', config(loadsFont: true))
+        ..write('lib/fonts.dart', fonts(load: true))
+        ..write('test/flutter_test_config.dart', config(load: true))
         ..write('test/font_test.dart', '''
 import 'dart:io';
 import 'dart:ui';
@@ -103,13 +110,14 @@ void main() {
       await watch.nextSummary(failed: 1, passed: 1);
       await watch.next('Watching ');
 
-      // It compiles once another file is saved too.
-      fixture.write('test/flutter_test_config.dart', "${config(loadsFont: false)}\nfinal unused = missing;\n");
-      await watch.next('compile failed, fix the error and save again');
-      fixture.write('lib/config.dart', 'const missing = 1;\n');
-      await watch.next('flutter_test_config.dart changed, restarting workers.');
+      // The config calls it from another library.
+      fixture.write('lib/fonts.dart', fonts(load: false));
       await watch.nextSummary(passed: 2);
-      await watch.next('Watching ');
+      fixture.write('lib/fonts.dart', fonts(load: true));
+      await watch.nextSummary(failed: 1, passed: 1);
+      fixture.write('test/flutter_test_config.dart', config(load: false));
+      await watch.nextSummary(passed: 2);
+      expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
 
       // The last test of the run before loaded a font. Both names match.
       watch.send('a');
