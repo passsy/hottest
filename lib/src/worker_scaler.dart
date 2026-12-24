@@ -41,6 +41,7 @@ class AdaptiveWorkerScaler {
     this.minRemainingWallMs = 6000,
     this.targetCpuShare = 0.78,
     this.saturatedCpuShare = 0.90,
+    this.chargesSystemCpu = false,
     int? minWorkers,
     int? maxWorkers,
   }) : minWorkers = minWorkers ?? baseWorkers,
@@ -64,6 +65,7 @@ class AdaptiveWorkerScaler {
          warmupMs: 3000,
          targetCpuShare: 0.80,
          saturatedCpuShare: 0.86,
+         chargesSystemCpu: true,
          minWorkers: max(1, baseWorkers ~/ 2),
        );
 
@@ -94,6 +96,11 @@ class AdaptiveWorkerScaler {
 
   /// The share from which on workers pause.
   final double saturatedCpuShare;
+
+  /// Whether a step expects each worker to take its share of the CPU of the whole
+  /// machine, not only that of its own process. Tests can start others, which
+  /// would make a step overshoot.
+  final bool chargesSystemCpu;
 
   /// Lower bound on active workers when the CPU is saturated. Low memory goes
   /// below it.
@@ -211,7 +218,10 @@ class AdaptiveWorkerScaler {
     // total CPU reaches the saturation threshold, soft-parking warm workers.
     if (activeWorkers > minWorkers && effectiveCpu >= scaleDownThresholdCpu) {
       final excess = activeWorkers - minWorkers;
-      final remove = max(1, min(maxStep, (excess + 1) ~/ 2));
+      var remove = max(1, min(maxStep, (excess + 1) ~/ 2));
+      if (chargesSystemCpu) {
+        remove = min(remove, ((effectiveCpu - targetCpuCores) * activeWorkers / effectiveCpu).ceil());
+      }
       _lastDecisionMs = elapsedMs;
       return (delta: -remove, retireParked: false);
     }
@@ -236,7 +246,7 @@ class AdaptiveWorkerScaler {
 
     // Estimate CPU per active worker (floored at 0.20 cores so brief dips never
     // cause an oversized burst), sized against remaining CPU headroom.
-    final cpuPerWorker = max(0.20, avgWorkerCpu / activeWorkers);
+    final cpuPerWorker = max(0.20, (chargesSystemCpu ? effectiveCpu : avgWorkerCpu) / activeWorkers);
     final headroomCores = targetCpuCores - effectiveCpu;
     var add = (headroomCores / cpuPerWorker).floor();
     if (add <= 0) {

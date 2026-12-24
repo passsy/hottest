@@ -87,6 +87,9 @@ MemFree:        16000000 kB
     expect(decide(workers: 10, cpuCores: 16).delta, lessThan(0));
     expect(decide(workers: 10, cpuCores: 6, systemCpuCores: 17).delta, lessThan(0));
     expect(decide(workers: 5, cpuCores: 5, systemCpuCores: 18).delta, 0);
+    // The processes that the tests start count, a step must not overshoot.
+    expect(decide(workers: 7, cpuCores: 0.1, systemCpuCores: 11.9).delta, 1);
+    expect(decide(workers: 13, cpuCores: 0.1, systemCpuCores: 17.5).delta, -3);
   });
 
   test('does not scale up during warmup or when CPU is already saturated', () {
