@@ -215,8 +215,18 @@ void recordRun(String name) {
         counts.update(line, (n) => n + 1, ifAbsent: () => 1);
       }
     }
-    log.deleteSync();
-    return counts;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        log.deleteSync();
+        return counts;
+      } on FileSystemException {
+        // On Windows, while a test still writes to it.
+        if (attempt == 50) {
+          rethrow;
+        }
+        sleep(const Duration(milliseconds: 20));
+      }
+    }
   }
 
   /// Runs hottest once with a JSON file reporter and parses every test

@@ -407,6 +407,8 @@ Future<({String? filter, bool restart})> _watchSession(
 
   // The changes of files that tests can read, until the tests ran with them.
   final readChanges = <String, _ReadChange>{};
+  // When the files changed that the tests ran with last.
+  final handledChanges = <String, DateTime>{};
   // The test files whose last run was for a change during the run before, and
   // those that then changed what they read again. These would rerun forever.
   final reruns = <String>{};
@@ -477,6 +479,12 @@ Future<({String? filter, bool restart})> _watchSession(
         }
       });
     });
+    // Before the tests read them, so a save from now on has a later time.
+    for (final path in readChanges.keys) {
+      if (_changedAt(path) case final at?) {
+        handledChanges[path] = at;
+      }
+    }
     readChanges.clear();
     reruns
       ..removeAll(files)
@@ -536,6 +544,14 @@ Future<({String? filter, bool restart})> _watchSession(
   /// macOS also reports changes from shortly before the watch.
   bool isFromBefore(String path) => Platform.isMacOS && (_changedAt(path)?.isBefore(watchStart) ?? false);
 
+  /// macOS can report one save several times, also after the tests ran for it.
+  bool isHandled(String path) =>
+      Platform.isMacOS &&
+      switch (_changedAt(path)) {
+        final at? => handledChanges[path] == at,
+        null => false,
+      };
+
   Timer? debounce;
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
@@ -564,7 +580,8 @@ Future<({String? filter, bool restart})> _watchSession(
     final isDart = path.endsWith('.dart');
     // A directory is also modified when something in it is, which has an event
     // of its own.
-    final canBeRead = (isStructural || !isDirectory) && reads.isInScope(path) && !isFromBefore(path);
+    final canBeRead =
+        (isStructural || !isDirectory) && reads.isInScope(path) && !isFromBefore(path) && !isHandled(path);
     if (isDart) {
       final file = File(path).absolute.path;
       if (isOfRun(path) && !(changed.contains(file) && !changedInRun.contains(file))) {
