@@ -271,7 +271,7 @@ void main() => test('breaks', () {
       );
       addTearDown(watch.kill);
 
-      await watch.waitFor('Watching ');
+      await watch.waitFor('Watching fixture (');
       expect(failuresDir.listSync().whereType<File>(), hasLength(1), reason: watch.plain);
       expect(watch.plain, isNot(contains('FAIL_ERROR_MARKER')));
 

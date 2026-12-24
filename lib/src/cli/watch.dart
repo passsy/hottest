@@ -1381,7 +1381,7 @@ Future<({String? filter, bool restart})> _watchSession(
     ..add(File(packageConfigPath).parent.watch().listen(onDependencies));
   if (!done.isCompleted) {
     stdout.writeln(
-      'Watching ${watchedRoots.length} package roots. '
+      'Watching ${packageName()} (${watchedRoots.length} package roots). '
       'Enter reruns, a + Enter runs all tests, q + Enter quits, any other text filters by name.',
     );
   }
