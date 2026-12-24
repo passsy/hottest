@@ -202,9 +202,33 @@ void main() {
       await watch.nextSummary(passed: 2);
       fixture.write('../shared/b.dart', 'int b() => 2;\n');
       await watch.nextSummary(passed: 0, failed: 1);
+
+      // Another directory behind the link, in one step like package managers.
+      fixture.write('../other/b.dart', 'int b() => 1;\n');
+      Link('${fixture.root}/lib/next').createSync('../../other');
+      Link('${fixture.root}/lib/next').renameSync('${fixture.root}/lib/shared');
+      await watch.next('shared links to another place, restarting.');
+      await watch.nextSummary(passed: 3);
+      await watch.next('Watching ');
+      fixture.write('../other/b.dart', 'int b() => 3;\n');
+      await watch.nextSummary(passed: 0, failed: 1);
       expect(await watch.quit(), 0, reason: watch.log);
     },
   );
+
+  test('notices a save that renames a temporary file to the source', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart'], body: 'expect(a(), 1);'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.write('lib/a.dart.tmp', 'int a() => 2;\n');
+    File('${fixture.root}/lib/a.dart.tmp').renameSync('${fixture.root}/lib/a.dart');
+    await watch.nextSummary(passed: 0, failed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
 
   test('runs tests that start another Dart program with every change of its code', () async {
     final fixture = await _fixture();

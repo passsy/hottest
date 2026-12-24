@@ -152,9 +152,19 @@ Future<({String? filter, bool restart})> _watchSession(
   // The sources by the file they are on disk, which can be several through
   // symlinks.
   final sourcesOfFile = <String, Set<String>>{};
+  // The symlinks on the way to a source, and where they lead.
+  final links = <String, String>{};
   void remember(String path, String source) {
     compiled[path] = source;
-    (sourcesOfFile[_realPath(path)] ??= {}).add(path);
+    final file = _realPath(path);
+    (sourcesOfFile[file] ??= {}).add(path);
+    if (file != path) {
+      for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
+        if (!links.containsKey(it) && FileSystemEntity.isLinkSync(it)) {
+          links[it] = _realPath(it);
+        }
+      }
+    }
     if (startsDartProgram(source)) {
       starters.add(path);
     } else {
@@ -323,14 +333,14 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
+  final done = Completer<bool>();
   var busy = Future<void>.value();
   void serialize(Future<void> Function() action) {
-    busy = busy.then((_) => action()).catchError((Object e, StackTrace s) {
+    busy = busy.then((_) => done.isCompleted ? null : action()).catchError((Object e, StackTrace s) {
       stderr.writeln('$e\n$s');
     });
   }
 
-  final done = Completer<bool>();
   final subscriptions = <StreamSubscription<Object?>>[];
   final watchedRoots = <String>{};
   // The paths that changed since the last reload started.
@@ -361,21 +371,27 @@ Future<({String? filter, bool restart})> _watchSession(
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
 
-  void onChange(FileSystemEvent event) {
+  void onPathChange(String path) {
     // Workers and the asset bundle cache assets, a restart rebundles them.
     // A new file in an asset directory may be a new asset.
-    final isAsset = assetFiles.contains(event.path) || assetDirectories.contains(File(event.path).parent.path);
+    final isAsset = assetFiles.contains(path) || assetDirectories.contains(File(path).parent.path);
     if (isAsset) {
-      stdout.writeln('${baseName(event.path)} changed, restarting.');
+      stdout.writeln('${baseName(path)} changed, restarting.');
       if (!done.isCompleted) {
         done.complete(true);
       }
       return;
     }
-    if (!event.path.endsWith('.dart') || event.path.startsWith(generatedDirectory)) {
+    final target = links[path];
+    if (target != null && target != _realPath(path)) {
+      stdout.writeln('${baseName(path)} links to another place, restarting.');
+      restartWorkers();
       return;
     }
-    changed.add(File(event.path).absolute.path);
+    if (!path.endsWith('.dart') || path.startsWith(generatedDirectory)) {
+      return;
+    }
+    changed.add(File(path).absolute.path);
     debounce?.cancel();
     debounce = Timer(const Duration(milliseconds: 50), () {
       serialize(() async {
@@ -500,6 +516,16 @@ Future<({String? filter, bool restart})> _watchSession(
     });
   }
 
+  void onChange(FileSystemEvent event) {
+    onPathChange(event.path);
+    // On Linux, a save that renames a temporary file to the source.
+    if (event is FileSystemMoveEvent) {
+      if (event.destination case final destination?) {
+        onPathChange(destination);
+      }
+    }
+  }
+
   // Directories watched one by one, where a recursive watch can't be had.
   final watchedDirectories = <String>{};
 
@@ -526,6 +552,7 @@ Future<({String? filter, bool restart})> _watchSession(
         for (final path in paths)
           if (!path.startsWith(generatedDirectory)) File(path).parent.path,
         ...assetDirectories,
+        for (final link in links.keys) File(link).parent.path,
       };
       for (final directory in directories.difference(watchedDirectories)) {
         if (Directory(directory).existsSync()) {
@@ -539,6 +566,14 @@ Future<({String? filter, bool restart})> _watchSession(
       if (Directory(root).existsSync()) {
         watchedDirectories.add(root);
         subscriptions.add(Directory(root).watch(recursive: true).listen(onChange));
+      }
+    }
+    for (final link in links.keys) {
+      final parent = File(link).parent.path;
+      final isWatched = watchedDirectories.any((it) => parent == it || parent.startsWith(withSeparator(it)));
+      if (!isWatched) {
+        watchedDirectories.add(parent);
+        subscriptions.add(Directory(parent).watch().listen(onChange));
       }
     }
   };
