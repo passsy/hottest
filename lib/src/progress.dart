@@ -24,7 +24,8 @@ abstract interface class Progress {
   void busy(WorkerId worker, String file, String what);
 
   /// [expected] is what earlier runs took, zero when unknown. [errors] say
-  /// why a failed test failed.
+  /// why a failed test failed. [failureLog] is the path to the written log
+  /// file in interactive mode, null in log/CI mode.
   void finished(
     WorkerId worker,
     String file,
@@ -34,6 +35,18 @@ abstract interface class Progress {
     required PoolId pool,
     required Duration expected,
     List<String> errors = const [],
+    String? failureLog,
+  });
+
+  /// Records the outcome of a file-isolation recheck above the live view,
+  /// linking to its separate [failureLog].
+  void rechecked(
+    String file,
+    String name, {
+    required String status,
+    required Duration took,
+    required bool flaky,
+    String? failureLog,
   });
 
   /// The tests run on [to] workers instead of [from], because of [why].
@@ -218,6 +231,7 @@ class LogProgress implements Progress {
     required PoolId pool,
     required Duration expected,
     List<String> errors = const [],
+    String? failureLog,
   }) {
     _running.remove(worker);
     _state.finish(outcome);
@@ -229,6 +243,16 @@ class LogProgress implements Progress {
       }
     }
   }
+
+  @override
+  void rechecked(
+    String file,
+    String name, {
+    required String status,
+    required Duration took,
+    required bool flaky,
+    String? failureLog,
+  }) {}
 
   @override
   void scaled(int from, int to, String why) => message('workers $from → $to, $why');
@@ -412,14 +436,31 @@ class LiveProgress implements Progress {
     required PoolId pool,
     required Duration expected,
     List<String> errors = const [],
+    String? failureLog,
   }) {
     stopped(worker);
     state.fileDone[file] = (state.fileDone[file] ?? 0) + 1;
     state.finish(outcome);
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
-      message('$_red✗$_reset $_dim$file$_reset ${quoteTestName(name)} $_dim(${formatDuration(took)})$_reset');
+      final header = '$_red✗$_reset $_dim$file$_reset ${quoteTestName(name)} $_dim(${formatDuration(took)})$_reset';
+      message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
     }
+  }
+
+  @override
+  void rechecked(
+    String file,
+    String name, {
+    required String status,
+    required Duration took,
+    required bool flaky,
+    String? failureLog,
+  }) {
+    final badge = flaky ? '$_yellow⚠ $status$_reset' : '$_red✗$_reset';
+    final detail = flaky ? formatDuration(took) : '$status, ${formatDuration(took)}';
+    final header = '$badge $_dim$file$_reset ${quoteTestName(name)} $_dim($detail)$_reset';
+    message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
   }
 
   @override

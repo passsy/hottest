@@ -16,6 +16,7 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/file_reads.dart';
@@ -327,6 +328,9 @@ Future<({String? filter, bool restart})> _watchSession(
   DateTime? runEnd;
   // Set once the initial run completes and the watch prompt is shown.
   var isWatching = false;
+  // Interactive terminal runs write per-test failure logs here instead of
+  // dumping stack traces after each run. Empty folder == no current failures.
+  final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
   // Files left unrun when a run was soft-cancelled.
@@ -526,7 +530,15 @@ Future<({String? filter, bool restart})> _watchSession(
     try {
       results = await whileTestsRun(
         () => pool
-            .runAll(names, filter, files: files, resourceMonitor: monitor, cancel: cancellation, windows: runWindows)
+            .runAll(
+              names,
+              filter,
+              files: files,
+              resourceMonitor: monitor,
+              cancel: cancellation,
+              windows: runWindows,
+              failureLogs: failureLogs,
+            )
             .whenComplete(monitor.stop),
       );
     } finally {
@@ -555,10 +567,21 @@ Future<({String? filter, bool restart})> _watchSession(
     if (options.timelinePath case final path?) {
       writeTimeline(path, pool.timeline, monitor, pool.workersUsed);
     }
-    reportFailures(names, results, flutter: sdk.isFlutter);
+    final ran = {for (final index in results.keys) names[index]};
+    final ranFiles = {for (final name in ran) splitTestName(name).$1};
+    if (failureLogs == null) {
+      reportFailures(names, results, flutter: sdk.isFlutter);
+    }
     final tearDownFailures = takeTearDownFailures();
-    reportTearDownFailures(tearDownFailures);
-    reportTearDownCrashes();
+    reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
+    final crashedTearDowns = reportTearDownCrashes(failureLogs: failureLogs);
+    if (failureLogs != null) {
+      for (final file in ranFiles) {
+        if (!tearDownFailures.containsKey(file) && !crashedTearDowns.contains(file)) {
+          failureLogs.clearTearDown(file);
+        }
+      }
+    }
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;
@@ -571,8 +594,6 @@ Future<({String? filter, bool restart})> _watchSession(
       workers: pool.workersUsed,
       color: isInteractiveTerminal(),
     );
-    final ran = {for (final index in results.keys) names[index]};
-    final ranFiles = {for (final name in ran) splitTestName(name).$1};
     final scope = files == null ? '' : '  (${ranFiles.length} of ${testFiles.length} test files)';
     final outdated = <String>[];
     if (!cancellation.isCancelled && ranFiles.isNotEmpty) {
@@ -741,6 +762,7 @@ Future<({String? filter, bool restart})> _watchSession(
         needsNewWorkers = false;
         reads.forgetUnknownDeclaring();
         names = await pool.renew();
+        failureLogs?.retainTests(names);
         reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
         return true;
       }
@@ -751,6 +773,7 @@ Future<({String? filter, bool restart})> _watchSession(
         return false;
       }
       names = redeclared;
+      failureLogs?.retainTests(names);
       return true;
     } finally {
       runWindows.endDeclaring();
