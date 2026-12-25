@@ -32,8 +32,20 @@ Future<void> runWatch(Options options) async {
   final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen(null)..pause();
   var filter = options.name;
   final dill = watchDill();
+  var isRestart = false;
   while (true) {
-    final session = await watchSession(options, input, filter, dill);
+    ({String? filter, bool restart}) session;
+    try {
+      session = await watchSession(options, input, filter, dill);
+    } on CompileError catch (error) {
+      if (!isRestart) {
+        rethrow;
+      }
+      stdout.writeln('$error\ncompile failed, fix the error and press Enter. q quits.');
+      final line = await _nextLine(input);
+      session = (filter: _filterFrom(line, filter), restart: line != 'q');
+    }
+    isRestart = true;
     filter = session.filter;
     if (!session.restart) {
       if (dill.path != '$outDir/watch.dill') {
@@ -51,6 +63,25 @@ Future<void> runWatch(Options options) async {
     }
   }
 }
+
+/// The next line of [input], which is paused before and after.
+Future<String> _nextLine(StreamSubscription<String> input) {
+  final next = Completer<String>();
+  input
+    ..onData((line) {
+      input.pause();
+      next.complete(line);
+    })
+    ..resume();
+  return next.future;
+}
+
+/// The name filter after typing [line], with [current] before.
+String? _filterFrom(String line, String? current) => switch (line) {
+  'a' => null,
+  '' || 'q' => current,
+  _ => line,
+};
 
 /// The changes hot reloaded into the workers of this watch session, in
 /// order: copies of the deltas, as the compiler writes the next one to the
@@ -142,8 +173,10 @@ Future<({String? filter, bool restart})> _watchSession(
   final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
   status.clear();
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
-  // shortcut: a broken file stays out until the watcher restarts.
   reportBroken(broken);
+  // They stay out until they change, which restarts the session.
+  // shortcut: not for a change of a file that only they import.
+  final brokenContents = {for (final file in broken.keys) File(file).absolute.uri.toFilePath(): _contentOf(file)};
   final generatedDirectory = Directory.current.uri.resolve('$outDir/').toFilePath();
   // The compiled content of the project's files, path dependencies
   // included, to see what a change does to variables hot reload keeps.
@@ -406,7 +439,10 @@ Future<({String? filter, bool restart})> _watchSession(
   void onAssetChange(String path) {
     final directory = File(path).parent.path;
     if (!isOfRun(path)) {
-      assetsChangedByRuns.removeAll([path, directory]);
+      assetsChangedByRuns.remove(path);
+      if (!assetFiles.contains(path)) {
+        assetsChangedByRuns.remove(directory);
+      }
     } else if (assetsChangedByRuns.contains(path) ||
         (!assetFiles.contains(path) && assetsChangedByRuns.contains(directory))) {
       if (!hasOldAssets) {
@@ -425,20 +461,27 @@ Future<({String? filter, bool restart})> _watchSession(
   // Whether test files came or went since the session started.
   var hasOtherTestFiles = false;
 
-  /// Notes the test files of [paths] that are gone or new.
-  void findOtherTestFiles(Set<String> paths) {
-    final isOther = paths.any(
-      (it) => knownTests.contains(it)
-          ? !File(it).existsSync()
-          // Not the empty file an editor creates first, it would not compile.
-          : it.endsWith('_test.dart') && (_contentOf(it)?.contains('main(') ?? false),
+  Set<String> goneTests() => {
+    for (final path in knownTests)
+      if (!File(path).existsSync()) path,
+  };
+
+  /// Notes the test files that are [gone], and of [paths] those that are new
+  /// or did not compile when the session started.
+  void findOtherTestFiles(Set<String> paths, Set<String> gone) {
+    if (paths.any((it) => brokenContents.containsKey(it) && brokenContents[it] != _contentOf(it))) {
+      hasOtherTestFiles = true;
+    }
+    // Not the empty file an editor creates first, it would not compile.
+    final hasNew = paths.any(
+      (it) => !knownTests.contains(it) && it.endsWith('_test.dart') && (_contentOf(it)?.contains('main(') ?? false),
     );
-    if (!isOther) {
+    if (gone.isEmpty && !hasNew) {
       return;
     }
     try {
       final selected = selectTestFiles(options).map(pathOf).toSet();
-      hasOtherTestFiles =
+      hasOtherTestFiles |=
           selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
     } on Exception {
       // The only test file given on the command line is gone, or one of them
@@ -447,7 +490,7 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   void restartForTestFiles() {
-    stdout.writeln('Test files were added or removed, restarting.');
+    stdout.writeln('Test files were added, removed or fixed, restarting.');
     restartWorkers();
   }
 
@@ -472,7 +515,10 @@ Future<({String? filter, bool restart})> _watchSession(
       restartWorkers();
       return;
     }
-    if (!path.endsWith('.dart') || path.startsWith(generatedDirectory)) {
+    // A renamed directory is one event, without its files.
+    final directory = withSeparator(File(path).absolute.path);
+    final isTestDirectory = knownTests.any((it) => it.startsWith(directory));
+    if ((!path.endsWith('.dart') && !isTestDirectory) || path.startsWith(generatedDirectory)) {
       return;
     }
     changed.add(File(path).absolute.path);
@@ -486,10 +532,10 @@ Future<({String? filter, bool restart})> _watchSession(
             ..addAll(sourcesOfFile[_realPath(path)] ?? const {});
         }
         changed.clear();
-        findOtherTestFiles(pending);
-        // The compiler still has them, but can't read them again.
-        final isTestGone = pending.any((it) => knownTests.contains(it) && !File(it).existsSync());
-        pending.removeWhere((it) => knownTests.contains(it) && !File(it).existsSync());
+        final gone = goneTests();
+        findOtherTestFiles(pending, gone);
+        // The compiler still has the gone ones, but can't read them again.
+        pending.removeWhere((it) => gone.contains(it) || !it.endsWith('.dart'));
         // Only files the tests compile from matter, a new file is in an
         // import. Not checked before, as the compile that ended just now can
         // have added it. A failed one can wait for a file it does not know.
@@ -525,7 +571,7 @@ Future<({String? filter, bool restart})> _watchSession(
         final delta = await compiler.recompile(entry, [for (final path in paths) ...urisOf(path)]);
         if (delta == null) {
           // The program still imports it when it imports a change.
-          if (isTestGone && hasOtherTestFiles) {
+          if (gone.isNotEmpty && hasOtherTestFiles) {
             restartForTestFiles();
             return;
           }
@@ -715,21 +761,24 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
+  var quits = false;
   input
     ..onData((line) {
       if (line == 'q') {
+        // Also while the last run before a restart goes on.
+        quits = true;
         if (!done.isCompleted) {
           done.complete(false);
         }
         return;
       }
+      if (done.isCompleted) {
+        filter = _filterFrom(line, filter);
+        return;
+      }
       serialize(() async {
         // Not before, a run that is still going has the filter before.
-        if (line == 'a') {
-          filter = null;
-        } else if (line.isNotEmpty) {
-          filter = line;
-        }
+        filter = _filterFrom(line, filter);
         if (hasOldAssets) {
           restartWorkers();
           return;
@@ -753,10 +802,12 @@ Future<({String? filter, bool restart})> _watchSession(
   subscriptions
     ..add(File(lockfilePath).parent.watch().listen(onDependencies))
     ..add(File(packageConfigPath).parent.watch().listen(onDependencies));
-  stdout.writeln(
-    'Watching ${watchedRoots.length} package roots. '
-    'Enter reruns, typing text sets the name filter, a runs all tests, q quits.',
-  );
+  if (!done.isCompleted) {
+    stdout.writeln(
+      'Watching ${watchedRoots.length} package roots. '
+      'Enter reruns, typing text sets the name filter, a runs all tests, q quits.',
+    );
+  }
 
   final restart = await done.future;
   input.pause();
@@ -767,7 +818,7 @@ Future<({String? filter, bool restart})> _watchSession(
   await busy;
   await pool.exit();
   await compiler.quit();
-  return (filter: filter, restart: restart);
+  return (filter: filter, restart: restart && !quits);
 }
 
 /// [path] without symlinks, also when the file is gone.
