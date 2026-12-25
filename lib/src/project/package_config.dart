@@ -29,6 +29,8 @@ class PackageConfig {
   /// Longest library path first, so a nested package wins.
   final List<({String name, String root, String lib})> packages;
 
+  late final Map<String, String> _libs = {for (final package in packages) package.name: package.lib};
+
   /// The URI the compiler knows [path] by: `package:` for a library of a
   /// package, a file URI for anything else, like a test file.
   Uri importUri(String path) {
@@ -40,6 +42,20 @@ class PackageConfig {
       }
     }
     return File(absolute).uri;
+  }
+
+  /// The file that the library [uri] is, the inverse of [importUri]. Null for
+  /// one without a file, like `dart:core`.
+  String? pathOf(Uri uri) {
+    if (uri.isScheme('file')) {
+      return uri.toFilePath();
+    }
+    if (!uri.isScheme('package') || uri.pathSegments.length < 2) {
+      return null;
+    }
+    final [name, ...segments] = uri.pathSegments;
+    final lib = _libs[name];
+    return lib == null ? null : '$lib${segments.join(Platform.pathSeparator)}';
   }
 
   /// The root directory of the package that contains [path].

@@ -191,7 +191,7 @@ class ResourceMonitor {
   final bool keepHistory;
   final List<ResourceSample> samples = [];
   final Map<int, ({int tMs, int cpuTimeMs})> _prev = {};
-  final List<double> _recentSystemCpu = [];
+  final List<({int tMs, double cores})> _recentSystemCpu = [];
 
   Timer? _timer;
   Future<void>? _inFlight;
@@ -272,11 +272,9 @@ class ResourceMonitor {
     // AdaptiveWorkerScaler compares window averages instead).
     final systemCpu = clampSystemCpu(rawSystemCpu);
     if (systemCpu != null) {
-      _recentSystemCpu.add(systemCpu);
-      if (_recentSystemCpu.length > 4) {
-        _recentSystemCpu.removeAt(0);
-      }
+      _recentSystemCpu.add((tMs: tMs, cores: systemCpu));
     }
+    _recentSystemCpu.removeWhere((it) => tMs - it.tMs >= 1000);
     final pressure = _sampler.memoryPressure();
     if (!keepHistory) samples.clear();
     samples.add(
@@ -290,7 +288,7 @@ class ResourceMonitor {
         systemCpuCores: systemCpu,
         recentSystemCpuCores: _recentSystemCpu.isEmpty
             ? null
-            : _recentSystemCpu.reduce((a, b) => a + b) / _recentSystemCpu.length,
+            : _recentSystemCpu.fold<double>(0, (sum, it) => sum + it.cores) / _recentSystemCpu.length,
         systemMemoryBytes: systemMemory,
         availableMemoryBytes: _sampler.memoryHeadroomBytes(pressure: pressure),
         memoryPressure: pressure,

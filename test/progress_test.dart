@@ -296,7 +296,7 @@ void main() {
 
     test('shows how busy the machine is and why the workers changed', () {
       live
-        ..lastScaling = '10 → 7, the CPU is saturated (machine 92%, target 80%)'
+        ..lastScaling = (text: 'workers 10 → 7, the CPU is saturated (machine 92%, target 80%)', at: now)
         ..resources = () => const ResourceSample(
           tMs: 200,
           cpuCores: 1.5,
@@ -309,7 +309,13 @@ void main() {
       final total = render(width: 160)[1];
       expect(total, contains('Total CPU 1.6/32 (machine 92%)  RSS 0.37 GB'));
       expect(total, endsWith('workers 10 → 7, the CPU is saturated (machine 92%, target 80%)'));
-      expect(render(width: 60)[1].length, lessThanOrEqualTo(60));
+      final narrow = render(width: 80);
+      expect(narrow[1], allOf(contains('(machine 92%)'), isNot(contains('workers'))));
+      expect(narrow[2].trim(), 'workers 10 → 7, the CPU is saturated (machine 92%, target 80%)');
+      // The states of the workers matter more than the machine.
+      expect(render(width: 50)[1], allOf(isNot(contains('machine')), contains('busy')));
+      live.lastScaling = (text: live.lastScaling!.text, at: now.subtract(const Duration(seconds: 10)));
+      expect(render(width: 160).join(), isNot(contains('10 → 7')));
     });
 
     test('slot order, file assignments, process samples and coordinator-inclusive totals', () {

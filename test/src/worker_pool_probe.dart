@@ -258,4 +258,99 @@ Future<void> main() async {
       expect(lcov, contains('DA:${work.index + 1},1\n'));
     }
   }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test(
+    '--watch reloads and runs again after workers paused, crashed and exited for memory',
+    () async {
+      final files = [for (var index = 0; index < 6; index++) 'test/watch/file_${index}_test.dart'];
+      final gates = Directory('watch_gates')..createSync();
+      for (final (index, file) in files.indexed) {
+        (File(file)..createSync(recursive: true)).writeAsStringSync('''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() {
+    if (File('watch_gates/crash').existsSync()) exit(3);
+  });
+  test('work $index', () async {
+    File('watch_gates/running_$index').createSync();
+    while (!File('watch_gates/release_$index').existsSync() && !File('watch_gates/finish').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  });
+}
+''');
+      }
+      final sdk = Sdk.dart(dartSdkOfHottest());
+      final options = Options.parse(['--watch', '--workers=3']);
+      final dill = File('build/hottest/watch_pool.dill');
+      final (:compiler, :entry, broken: _) = await compileTestFiles(sdk, dill, options, files);
+      final decisions = StreamController<ScaleDecision>.broadcast(sync: true);
+      final pool = WorkerPool(sdk, dill, options, files, scaleDecisions: decisions.stream);
+      addTearDown(() async {
+        File('${gates.path}/finish').createSync();
+        await pool.exit();
+        await decisions.close();
+        await compiler.quit();
+      });
+      Future<void> waitUntil(bool Function() condition) async {
+        final clock = Stopwatch()..start();
+        while (!condition()) {
+          if (clock.elapsed > const Duration(seconds: 15)) {
+            fail('Timed out waiting for workers: ${pool.liveWorkerPids}');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+
+      Set<int> running() => {
+        for (final file in gates.listSync())
+          if (RegExp(r'running_(\d+)$').firstMatch(file.path) case final match?) int.parse(match[1]!),
+      };
+      void open(String gate) => File('${gates.path}/$gate').createSync();
+      void reset() {
+        for (final file in gates.listSync()) {
+          file.deleteSync();
+        }
+      }
+
+      Future<void> reloadAndRun({required int workers}) async {
+        expect(pool.liveWorkerPids, hasLength(workers));
+        final delta = await compiler.recompile(entry, [File(files.first).absolute.uri]);
+        expect(await pool.hotReload(delta!, isAffected: (_) => true), isTrue);
+        compiler.accept();
+        expect(await pool.redeclare(), hasLength(files.length));
+      }
+
+      var names = await pool.start();
+      // Its tearDownAll crashes the worker that pauses.
+      var results = pool.runAll(names, null);
+      await waitUntil(() => running().length == 3);
+      decisions.add((delta: -1, retireParked: false));
+      open('crash');
+      open('release_${running().first}');
+      await waitUntil(() => pool.liveWorkerPids.length == 2);
+      File('${gates.path}/crash').deleteSync();
+      open('finish');
+      expect(await results, hasLength(files.length));
+      expect(pool.slots, 3);
+      await reloadAndRun(workers: 2);
+
+      // Low memory ends the paused worker, and the next run starts with fewer.
+      reset();
+      names = [for (final declaration in pool.declarations) declaration.name];
+      results = pool.runAll(names, null);
+      await waitUntil(() => running().length == 3);
+      decisions.add((delta: -1, retireParked: true));
+      open('release_${running().first}');
+      await waitUntil(() => pool.liveWorkerPids.length == 2);
+      open('finish');
+      final completed = await results;
+      expect(completed.values.every((result) => result.passed), isTrue);
+      expect(pool.slots, 2);
+      await reloadAndRun(workers: 2);
+    },
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
 }

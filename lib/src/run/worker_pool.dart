@@ -10,11 +10,13 @@ import 'package:hottest/src/file_scheduler.dart';
 import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/history.dart';
+import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
 import 'package:hottest/src/run/timeouts.dart';
@@ -244,12 +246,15 @@ class WorkerPool {
   /// How many tests or files run at the same time.
   int slots = 1;
 
+  /// [slots] before a run of `--watch` changed them.
+  int _startSlots = 1;
+
   /// Lets [count] tests or files run at the same time, see [slots].
   ///
   /// Starts no worker, `runAll` starts them as tests come. Exits the workers
   /// beyond [count] that declared a share of the files.
   Future<void> grow(int count) async {
-    slots = count;
+    slots = _startSlots = count;
     // More workers declared a share of the files than this pool gets.
     if (_workers.length > max(1, count)) {
       final extra = _workers.sublist(max(1, count));
@@ -265,6 +270,31 @@ class WorkerPool {
     final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
     _allWorkers.add(worker);
     return worker;
+  }
+
+  /// Forgets the workers that exited for memory, crashed or did not start. The
+  /// others declare their files with the next reload, and the next run starts
+  /// new ones when it needs them.
+  Future<void> _removeGoneWorkers() async {
+    for (var slot = _workers.length - 1; slot >= 0; slot--) {
+      final worker = _workers[slot];
+      var isGone = worker.hasExited || _retired.contains(worker);
+      try {
+        await worker.ready;
+      } on Object {
+        isGone = true;
+      }
+      if (isGone) {
+        _workers.removeAt(slot);
+        _shards.removeAt(slot);
+      }
+    }
+    if (_workers.isEmpty) {
+      final worker = await _spawn();
+      _workers.add(worker);
+      _shards.add(const {});
+      await worker.ready;
+    }
   }
 
   final Map<String, String?> _configs = {};
@@ -285,7 +315,14 @@ class WorkerPool {
   /// `--isolate-fonts`, as declaring them can load the fonts it is replaced for.
   Set<String> _replacementShard(int slot) => _isolateFonts ? const {} : _shards[slot];
 
-  Future<Map<int, TestResult>> runAll(List<String> names, String? filter, {ResourceMonitor? resourceMonitor}) async {
+  /// Runs the tests of [names] that contain [filter], only those in [files]
+  /// when given.
+  Future<Map<int, TestResult>> runAll(
+    List<String> names,
+    String? filter, {
+    Set<String>? files,
+    ResourceMonitor? resourceMonitor,
+  }) async {
     final seed = _options.seed;
     if (seed != null) {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
@@ -320,7 +357,7 @@ class WorkerPool {
             ..resources = latest
             ..workers = () => workerCounts;
       }
-      results = await _runAll(names, filter, progress, resourceMonitor: resourceMonitor);
+      results = await _runAll(names, filter, progress, onlyFiles: files, resourceMonitor: resourceMonitor);
     } finally {
       progress.done();
       await displayMonitor?.stop();
@@ -333,11 +370,13 @@ class WorkerPool {
     List<String> names,
     String? filter,
     Progress progress, {
+    Set<String>? onlyFiles,
     ResourceMonitor? resourceMonitor,
   }) async {
     final selected = [
       for (var i = 0; i < names.length; i++)
-        if (filter == null || names[i].contains(filter)) i,
+        if (filter == null || names[i].contains(filter))
+          if (onlyFiles == null || onlyFiles.contains(splitTestName(names[i]).$1)) i,
     ];
     final queue = [for (var i = _options.shardIndex; i < selected.length; i += _options.totalShards) selected[i]];
     final seed = _options.seed;
@@ -652,7 +691,7 @@ class WorkerPool {
                 readySlots.add(slot);
                 break;
               }
-              if (shouldRetireParkedWorker(concurrency, keepsWorkers: keepsWorkers)) {
+              if (concurrency.retireParked) {
                 await _retire(parkedWorker);
                 return;
               }
@@ -872,9 +911,7 @@ class WorkerPool {
         (_) => scaler.decide(
           elapsedMs: runClock.elapsedMilliseconds,
           activeWorkers: concurrency.active,
-          // Watch keeps parked slots for reload. Reduce active concurrency
-          // directly since asking to retire parked slots would do nothing.
-          liveWorkerCount: keepsWorkers ? concurrency.active : concurrency.live,
+          liveWorkerCount: concurrency.live,
           remainingWorkMs: scheduler.remainingMs,
           claimableWork: scheduler.claimableWork,
           samples: monitor.samples,
@@ -882,12 +919,21 @@ class WorkerPool {
         ),
       );
     }
+    var ranLowOnMemory = false;
     final scaling = decisions?.listen((decision) {
       if (scheduler.isDrained) {
         return;
       }
+      ranLowOnMemory |= decision.retireParked;
       final (active, live) = (concurrency.active, concurrency.live);
-      final share = scaler?.observedCpuShare;
+      if (decision.delta < 0 && active > scheduler.workers && active + decision.delta >= scheduler.workers) {
+        // Already on the way there, workers only pause between files.
+        if (decision.retireParked) {
+          concurrency.apply((delta: 0, retireParked: true));
+        }
+        return;
+      }
+      final share = scaler?.machineCpuShare;
       final cpu = scaler == null || share == null
           ? ''
           : ' (machine ${formatShare(share)}, target ${formatShare(scaler.targetCpuShare)})';
@@ -917,18 +963,21 @@ class WorkerPool {
       }
     } finally {
       _peakWorkers = concurrency.peakLive;
-      if (keepsWorkers && _options.autoScaleWorkers) {
-        // The next run starts with those the CPU had room for. Fewer can be due
-        // to another app, and it can pause them again.
-        slots = max(slots, scheduler.workers);
-      }
       _runningConcurrency = null;
       await scaling?.cancel();
       scheduler.notifyChanged();
     }
-    if (_options.watch) {
+    if (keepsWorkers) {
       // Reloads and reruns go to every worker.
-      await Future.wait(_workers.map((w) => w.ready));
+      await _removeGoneWorkers();
+      if (_options.autoScaleWorkers) {
+        // The next run starts with those the CPU had room for. Fewer than at
+        // the start can be due to another app, and it can pause them again.
+        slots = max(_startSlots, min(scheduler.workers, _workers.length));
+      }
+      if (ranLowOnMemory) {
+        slots = min(slots, _workers.length);
+      }
     }
 
     // By default (Isolation.file): every file already ran strictly in order in
@@ -1346,13 +1395,19 @@ class WorkerPool {
   }
 
   /// Reloads [delta] into every worker. False when a worker rejected it.
-  Future<bool> hotReload(String delta) async {
+  ///
+  /// Workers with fonts of a file that [isAffected] get replaced.
+  Future<bool> hotReload(String delta, {required bool Function(String file) isAffected}) async {
     final reports = await Future.wait(_workers.map((w) => w.reload(delta)));
     for (final worker in _workers) {
-      worker.hasFontsOfOldCode |= worker.fontSources.isNotEmpty;
+      worker.hasFontsOfOldCode |= worker.fontSources.any(isAffected);
     }
     return reports.every((ok) => ok);
   }
+
+  /// Updates [graph] from a worker, as they all run the same program.
+  Future<void> updateGraph(ImportGraph graph, {required Set<String> changed, required PackageConfig packages}) =>
+      _workers.firstWhere((it) => !it.hasExited).updateGraph(graph, changed: changed, packages: packages);
 
   /// Declares the tests again and returns their names, or null when a file
   /// no longer declares and the workers need to start again to report it.
@@ -1408,6 +1463,8 @@ class WorkerConcurrency {
   int get live => _live;
   int get active => live - _parked.length;
   bool isParked(int slot) => _parked.contains(slot);
+
+  /// Whether parked workers should exit to free memory instead of staying warm.
   bool retireParked = false;
 
   void started() {
@@ -1559,10 +1616,6 @@ bool shouldRecycleWorker({
     workerCount: sample?.workers.length,
   );
 }
-
-/// Whether a parked worker should exit to free memory instead of staying warm.
-bool shouldRetireParkedWorker(WorkerConcurrency concurrency, {required bool keepsWorkers}) =>
-    concurrency.retireParked && !keepsWorkers;
 
 /// Creates the [AdaptiveWorkerScaler] for a run, or null when neither
 /// auto-scaling nor memory-driven retirement applies (`--watch --workers`

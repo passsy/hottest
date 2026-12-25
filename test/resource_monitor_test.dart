@@ -394,6 +394,31 @@ system_usec 23456789
     expect(sparseMeta.containsKey('memoryPressureCounts'), isFalse);
   });
 
+  test('the recent CPU of the machine averages one second and forgets older samples', () async {
+    final sampler = _FakeSampler();
+    var now = 0;
+    final monitor = ResourceMonitor(
+      clock: Stopwatch(),
+      liveWorkers: () => const [],
+      processors: 8,
+      sampler: sampler,
+      nowMs: () => now,
+    );
+    Future<double?> recent(int tMs, double? cores) async {
+      now = tMs;
+      sampler.cores = cores;
+      await monitor.sampleOnce();
+      return monitor.samples.last.recentSystemCpuCores;
+    }
+
+    expect(await recent(0, 2), 2);
+    expect(await recent(500, 4), 3);
+    expect(await recent(1000, 6), 5);
+    // The OS tells nothing for a moment.
+    expect(await recent(1500, null), 6);
+    expect(await recent(2000, null), isNull);
+  });
+
   test('ResourceMonitor samples live processes, system CPU, and serializes summary JSON', () async {
     final clock = Stopwatch()..start();
     final monitor = ResourceMonitor(
@@ -458,4 +483,28 @@ system_usec 23456789
       expect(meta['memoryPressureCounts'], isA<Map>());
     }
   });
+}
+
+class _FakeSampler implements ResourceSampler {
+  double? cores;
+
+  @override
+  double? systemCpuCores(int tMs) => cores;
+
+  @override
+  int? systemMemoryBytes() => null;
+
+  @override
+  int? memoryHeadroomBytes({MemoryPressure? pressure}) => null;
+
+  @override
+  MemoryPressure? memoryPressure() => null;
+
+  @override
+  Future<List<ProcessStat>> processStats(List<int> pids) async => [
+    (pid: pids.first, cpuTimeMs: 0, pcpu: 0, rssBytes: 0),
+  ];
+
+  @override
+  int processMemoryBytes(ProcessStat stat) => stat.rssBytes;
 }

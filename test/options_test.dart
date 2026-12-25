@@ -11,10 +11,13 @@ void main() {
   });
 
   test('--watch says why it starts that many workers', () {
-    String reason(List<String> arguments, int started) =>
-        workerCountReason(Options.parse(arguments), started: started, processors: 18);
+    String reason(List<String> arguments, int started, {double processors = 18}) =>
+        workerCountReason(Options.parse(arguments), started: started, processors: processors);
     final planned = Options.parse(['--watch']).workers;
-    expect(reason(['--watch'], planned), '18 cores, adapts to 80% CPU, -j sets a fixed number');
+    expect(reason(['--watch'], planned), '18 cores, adapts to 80% CPU, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 2.5), '2.5 cores, adapts to 80% CPU, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 1), '1 core, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 0.5), '0.5 cores, -j sets a maximum');
     expect(reason(['--watch', '-j', '6'], 6), 'set by --workers');
     expect(reason(['--watch', '-j', '6'], 2), 'free memory allows no more, 6 otherwise');
   });
