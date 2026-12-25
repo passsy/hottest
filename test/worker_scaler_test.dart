@@ -93,14 +93,12 @@ MemFree:        16000000 kB
   });
 
   test('--watch resumes the workers it paused, though memory allows no new one', () {
-    final scaler = createWorkerScaler(
-      resourceMonitor: ResourceMonitor(clock: Stopwatch(), liveWorkers: () => const [], processors: 16),
-      keepsWorkers: true,
-      isFlutter: true,
-      options: Options.parse(const ['--watch'], environment: const {}),
+    final scaler = AdaptiveWorkerScaler.forWatch(
+      processors: 16,
+      baseWorkers: 9,
       totalMemoryBytes: 16 * gb,
-    )!;
-    expect(scaler.targetCpuShare, 0.80);
+      isFlutter: true,
+    );
     ScaleDecision decide(int elapsedMs, {required int active, required int live, MemoryPressure? pressure}) =>
         scaler.decide(
           elapsedMs: elapsedMs,
@@ -1352,6 +1350,14 @@ MemFree:        16000000 kB
       ),
       isNull,
     );
+    final watchScaler = createWorkerScaler(
+      resourceMonitor: monitor,
+      keepsWorkers: true,
+      isFlutter: false,
+      options: Options.parse(const ['--watch'], environment: const {}),
+      totalMemoryBytes: 32 * gb,
+    );
+    expect(watchScaler?.targetCpuShare, 0.80);
     final watchFlutterScaler = createWorkerScaler(
       resourceMonitor: monitor,
       keepsWorkers: true,
