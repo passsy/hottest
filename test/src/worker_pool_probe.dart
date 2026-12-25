@@ -290,7 +290,26 @@ void main() {
 
     writeEmpty('');
     final sdk = Sdk.dart(dartSdkOfHottest());
-    final options = Options.parse(['--watch', '--workers=3']);
+    // Like --watch on a machine where it starts with three.
+    final options = Options(
+      workers: 3,
+      autoScaleWorkers: true,
+      watch: true,
+      dartFlags: null,
+      name: null,
+      forceCompile: false,
+      excludes: const {},
+      paths: const [],
+      isolation: Isolation.file,
+      verbose: false,
+      totalShards: 1,
+      shardIndex: 0,
+      seed: null,
+      fileReporters: const [],
+      coveragePath: null,
+      allowNetwork: false,
+      sdk: null,
+    );
     final dill = File('build/hottest/watch_pool.dill');
     final (:compiler, :entry, broken: _) = await compileTestFiles(sdk, dill, options, [...files, ...empty]);
     final decisions = StreamController<ScaleDecision>.broadcast(sync: true);
@@ -357,6 +376,10 @@ void main() {
     open('finish');
     final completed = await results;
     expect(completed.values.every((result) => result.passed), isTrue);
+    expect(pool.slots, 2);
+    // Also after a run that memory did not limit.
+    names = [for (final declaration in pool.declarations) declaration.name];
+    expect(await pool.runAll(names, null, files: {files.first}), hasLength(1));
     expect(pool.slots, 2);
     writeEmpty("test('new', () {});");
     await reload(workers: 2, tests: files.length + empty.length);
