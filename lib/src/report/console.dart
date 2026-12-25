@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -70,8 +71,17 @@ void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const 
 }
 
 /// Prints the errors of the tearDownAlls that threw, by file.
-void reportTearDownFailures(Map<String, List<String>> failures) {
+///
+/// When [failureLogs] is provided (interactive terminal), writes each failure
+/// to its own log file and prints only the compact link instead of dumping
+/// errors after the run.
+void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? failureLogs}) {
   for (final MapEntry(key: file, value: errors) in failures.entries) {
+    if (failureLogs != null) {
+      final path = failureLogs.writeTearDownFailure(testFile: file, errors: errors);
+      stdout.writeln('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"\n  \x1B[2m$path\x1B[0m');
+      continue;
+    }
     stdout
       ..writeln('\n✗ $file "(tearDownAll)"')
       ..writeln(errors.join('\n').trim());
@@ -81,7 +91,10 @@ void reportTearDownFailures(Map<String, List<String>> failures) {
 /// Prints which files' tearDownAll crashed their worker since the last
 /// call, with what the worker printed. Their tests' results stand: the
 /// tests passed or failed before.
-void reportTearDownCrashes() {
+///
+/// Returns the files whose `tearDownAll` crashed so callers can avoid clearing
+/// their crash logs.
+Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
   // Once per file, with --isolation=test it crashes after every test.
   final byFile = <String, List<TearDownCrash>>{};
   for (final crash in tearDownCrashes) {
@@ -91,6 +104,13 @@ void reportTearDownCrashes() {
   for (final MapEntry(key: file, value: crashes) in byFile.entries) {
     final crash = crashes.first;
     final times = crashes.length > 1 ? ', ${crashes.length} times' : '';
+    if (failureLogs != null) {
+      final path = failureLogs.writeTearDownCrash(testFile: file, crashes: crashes);
+      stdout.writeln(
+        '\x1B[33m⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)\x1B[0m\n  \x1B[2m$path\x1B[0m',
+      );
+      continue;
+    }
     stdout
       ..writeln('\n⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)')
       ..writeln('  The results of its tests stand.');
@@ -102,6 +122,7 @@ void reportTearDownCrashes() {
       stdout.writeln(shown.map((line) => '  $line').join('\n'));
     }
   }
+  return byFile.keys.toSet();
 }
 
 /// The file and the rest of a test's name, which starts with the file.

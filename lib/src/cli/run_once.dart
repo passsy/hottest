@@ -20,6 +20,7 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
@@ -189,7 +190,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor);
+  final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
+  final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor, failureLogs: failureLogs);
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');
   final coveragePath = options.coveragePath;
@@ -275,11 +277,13 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     status.clear();
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
-  reportFailures(names, results, flutter: sdk.isFlutter);
+  if (failureLogs == null) {
+    reportFailures(names, results, flutter: sdk.isFlutter);
+  }
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
   final tearDownFailures = takeTearDownFailures();
-  reportTearDownFailures(tearDownFailures);
-  reportTearDownCrashes();
+  reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
+  reportTearDownCrashes(failureLogs: failureLogs);
   writeFileReports(
     options,
     await pool.locatedDeclarations,
