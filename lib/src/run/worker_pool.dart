@@ -246,7 +246,8 @@ class WorkerPool {
   /// How many tests or files run at the same time.
   int slots = 1;
 
-  /// [slots] before a run of `--watch` changed them.
+  /// The [slots] that a run of `--watch` keeps at least for the next one, fewer
+  /// once memory ran low.
   int _startSlots = 1;
 
   /// Lets [count] tests or files run at the same time, see [slots].
@@ -278,13 +279,8 @@ class WorkerPool {
   Future<void> _removeGoneWorkers() async {
     for (var slot = _workers.length - 1; slot >= 0; slot--) {
       final worker = _workers[slot];
-      var isGone = worker.hasExited || _retired.contains(worker);
-      try {
-        await worker.ready;
-      } on Object {
-        isGone = true;
-      }
-      if (isGone) {
+      final didStart = await worker.ready.then((_) => true, onError: (Object _) => false);
+      if (!didStart || worker.hasExited || _retired.contains(worker)) {
         _workers.removeAt(slot);
         _shards.removeAt(slot);
       }
@@ -976,7 +972,7 @@ class WorkerPool {
         slots = max(_startSlots, min(scheduler.workers, _workers.length));
       }
       if (ranLowOnMemory) {
-        slots = min(slots, _workers.length);
+        slots = _startSlots = min(slots, _workers.length);
       }
     }
 
