@@ -922,16 +922,27 @@ class WorkerPool {
       }
       ranLowOnMemory |= decision.retireParked;
       final (active, live) = (concurrency.active, concurrency.live);
+      if (decision.delta < 0 && active > scheduler.workers && active + decision.delta >= scheduler.workers) {
+        // Already on the way there, workers only pause between files.
+        if (decision.retireParked) {
+          concurrency.apply((delta: 0, retireParked: true));
+        }
+        return;
+      }
+      final share = scaler?.machineCpuShare;
+      final cpu = scaler == null || share == null
+          ? ''
+          : ' (machine ${formatShare(share)}, target ${formatShare(scaler.targetCpuShare)})';
       final extra = concurrency.apply(decision);
       switch (decision) {
         case (delta: 0, retireParked: true):
           progress.scaled(live, active, 'memory runs low, the paused workers stop');
         case (delta: > 0, retireParked: _):
-          progress.scaled(active, scheduler.workers, 'the CPU has room');
+          progress.scaled(active, scheduler.workers, 'the CPU has room$cpu');
         case (delta: < 0, retireParked: true):
           progress.scaled(active, scheduler.workers, 'memory runs low');
         case (delta: < 0, retireParked: false):
-          progress.scaled(active, scheduler.workers, 'the CPU is saturated');
+          progress.scaled(active, scheduler.workers, 'the CPU is saturated$cpu');
         default:
       }
       for (var index = 0; index < extra; index++) {

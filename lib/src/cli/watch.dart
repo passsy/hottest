@@ -6,6 +6,7 @@ import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
+import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/package_config.dart';
@@ -250,7 +251,8 @@ Future<({String? filter, bool restart})> _watchSession(
   var names = await pool.start();
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
-  stdout.writeln('${pool.slots} workers ready in ${phase.elapsedMilliseconds}ms');
+  final why = workerCountReason(options, started: pool.slots, processors: availableCpuCapacity());
+  stdout.writeln('up to ${pool.slots} workers, ready in ${phase.elapsedMilliseconds}ms ($why)');
 
   // The path the compiler and the VM know a file of the project by.
   String pathOf(String file) => File(file).absolute.uri.toFilePath();
@@ -875,6 +877,20 @@ Set<String> watchRoots(
     roots.add(root);
   }
   return roots;
+}
+
+/// Why a watch session [started] that many workers, on [processors] cores,
+/// which a container can limit to a part of one.
+String workerCountReason(Options options, {required int started, required double processors}) {
+  if (started < options.workers) {
+    return 'free memory allows no more, ${options.workers} otherwise';
+  }
+  if (!options.autoScaleWorkers) {
+    return 'set by --workers';
+  }
+  final cores = '${formatCores(processors)} ${processors == 1 ? 'core' : 'cores'}';
+  // One core is too few to adapt.
+  return '$cores${processors <= 1 ? '' : ', adapts to 80% CPU'}, -j sets a maximum';
 }
 
 /// When the file at [path] got its content or its place, null when it is gone.

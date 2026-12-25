@@ -122,6 +122,28 @@ MemFree:        16000000 kB
     expect(decide(20000, active: 6, live: 9, pressure: MemoryPressure.warn), (delta: 0, retireParked: true));
   });
 
+  test('knows the CPU of the machine only where the OS tells it', () {
+    double? share({required double cpuCores, double? systemCpuCores}) {
+      final scaler =
+          AdaptiveWorkerScaler.forWatch(processors: 8, baseWorkers: 4, totalMemoryBytes: 64 * gb, isFlutter: false)
+            ..decide(
+              elapsedMs: 6000,
+              activeWorkers: 4,
+              liveWorkerCount: 4,
+              remainingWorkMs: 1200000,
+              samples: [
+                for (final tMs in [5000, 6000])
+                  _sample(tMs: tMs, cpuCores: cpuCores, systemCpuCores: systemCpuCores, rssBytes: gb, workerCount: 4),
+              ],
+            );
+      return scaler.machineCpuShare;
+    }
+
+    expect(share(cpuCores: 2, systemCpuCores: 6), 0.75);
+    expect(share(cpuCores: 2), isNull);
+    expect(share(cpuCores: 9, systemCpuCores: 6), isNull);
+  });
+
   test('does not scale up during warmup or when CPU is already saturated', () {
     final scaler = AdaptiveWorkerScaler(processors: 18, baseWorkers: 13, totalMemoryBytes: 64 * gb, isFlutter: true);
     final lowCpuSamples = [
