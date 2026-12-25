@@ -39,7 +39,7 @@ Run
   --watch                       Keep running: hot reload saved files and rerun.
   -j, --workers=<n>             Maximum workers. Low memory can reduce this.
                                 Default starts at 3 per 4 cores and adapts.
-                                Watch mode defaults to 4.
+                                Watch mode aims for 80% of the CPU.
                                 Also --concurrency, like flutter test.
   --no-memory-guard             Disable RAM limits on worker count and
                                 size-based recycling (keeps the 200-engine cap;

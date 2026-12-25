@@ -47,11 +47,101 @@ MemFree:        16000000 kB
     expect(usableMemoryBytes(meminfo: meminfo, memoryMax: 'max'), 32768000 * 1024);
   });
 
-  test('Options enables autoScaleWorkers only when --workers and --watch are omitted', () {
+  test('Options enables autoScaleWorkers only when --workers is omitted', () {
     expect(Options.parse(const []).autoScaleWorkers, isTrue);
     expect(Options.parse(const ['-j', '8']).autoScaleWorkers, isFalse);
     expect(Options.parse(const ['--workers=12']).autoScaleWorkers, isFalse);
-    expect(Options.parse(const ['--watch']).autoScaleWorkers, isFalse);
+    expect(Options.parse(const ['--watch']).autoScaleWorkers, isTrue);
+    expect(Options.parse(const ['--watch', '-j', '8']).autoScaleWorkers, isFalse);
+  });
+
+  test('--watch aims for 80% of the CPU, also with fewer workers than it started with', () {
+    ScaleDecision decide({required int workers, required double cpuCores, double? systemCpuCores}) =>
+        AdaptiveWorkerScaler.forWatch(
+          processors: 18,
+          baseWorkers: 10,
+          totalMemoryBytes: 64 * gb,
+          isFlutter: false,
+        ).decide(
+          elapsedMs: 6000,
+          activeWorkers: workers,
+          liveWorkerCount: workers,
+          remainingWorkMs: 1200000,
+          samples: [
+            for (final tMs in [5000, 6000])
+              _sample(
+                tMs: tMs,
+                cpuCores: cpuCores,
+                systemCpuCores: systemCpuCores,
+                rssBytes: 2 * gb,
+                workerCount: workers,
+              ),
+          ],
+        );
+    // Tests that wait for other processes.
+    expect(decide(workers: 10, cpuCores: 0.5).delta, 5);
+    // Within reach of 80%.
+    expect(decide(workers: 10, cpuCores: 12.5).delta, 0);
+    expect(decide(workers: 12, cpuCores: 15).delta, 0);
+    // Also when another app needs the CPU.
+    expect(decide(workers: 10, cpuCores: 16).delta, lessThan(0));
+    expect(decide(workers: 10, cpuCores: 6, systemCpuCores: 17).delta, lessThan(0));
+    expect(decide(workers: 5, cpuCores: 5, systemCpuCores: 18).delta, 0);
+    // The processes that the tests start count, a step must not overshoot.
+    expect(decide(workers: 7, cpuCores: 0.1, systemCpuCores: 11.9).delta, 1);
+    expect(decide(workers: 13, cpuCores: 0.1, systemCpuCores: 17.5).delta, -3);
+  });
+
+  test('--watch resumes the workers it paused, though memory allows no new one', () {
+    final scaler = AdaptiveWorkerScaler.forWatch(
+      processors: 16,
+      baseWorkers: 9,
+      totalMemoryBytes: 16 * gb,
+      isFlutter: true,
+    );
+    ScaleDecision decide(int elapsedMs, {required int active, required int live, MemoryPressure? pressure}) =>
+        scaler.decide(
+          elapsedMs: elapsedMs,
+          activeWorkers: active,
+          liveWorkerCount: live,
+          remainingWorkMs: 1200000,
+          samples: [
+            for (final tMs in [elapsedMs - 1000, elapsedMs])
+              _sample(
+                tMs: tMs,
+                cpuCores: 2,
+                rssBytes: 6 * gb,
+                workerCount: live,
+                availableMemoryBytes: 3 * gb,
+                memoryPressure: pressure ?? MemoryPressure.normal,
+              ),
+          ],
+        );
+    expect(decide(6000, active: 6, live: 9).delta, greaterThanOrEqualTo(3));
+    // Paused ones hold memory, they go before any that runs tests.
+    expect(decide(20000, active: 6, live: 9, pressure: MemoryPressure.warn), (delta: 0, retireParked: true));
+  });
+
+  test('knows the CPU of the machine only where the OS tells it', () {
+    double? share({required double cpuCores, double? systemCpuCores}) {
+      final scaler =
+          AdaptiveWorkerScaler.forWatch(processors: 8, baseWorkers: 4, totalMemoryBytes: 64 * gb, isFlutter: false)
+            ..decide(
+              elapsedMs: 6000,
+              activeWorkers: 4,
+              liveWorkerCount: 4,
+              remainingWorkMs: 1200000,
+              samples: [
+                for (final tMs in [5000, 6000])
+                  _sample(tMs: tMs, cpuCores: cpuCores, systemCpuCores: systemCpuCores, rssBytes: gb, workerCount: 4),
+              ],
+            );
+      return scaler.machineCpuShare;
+    }
+
+    expect(share(cpuCores: 2, systemCpuCores: 6), 0.75);
+    expect(share(cpuCores: 2), isNull);
+    expect(share(cpuCores: 9, systemCpuCores: 6), isNull);
   });
 
   test('does not scale up during warmup or when CPU is already saturated', () {
@@ -1251,13 +1341,6 @@ MemFree:        16000000 kB
       isTrue,
     );
 
-    // shouldRetireParkedWorker honors keepsWorkers.
-    concurrency.retireParked = true;
-    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: false), isTrue);
-    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: true), isFalse);
-    concurrency.retireParked = false;
-    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: false), isFalse);
-
     // createWorkerScaler wiring for watch/non-watch, Flutter/Dart, and memoryGuard.
     expect(
       createWorkerScaler(
@@ -1274,7 +1357,7 @@ MemFree:        16000000 kB
         resourceMonitor: monitor,
         keepsWorkers: true,
         isFlutter: false,
-        options: Options.parse(const ['--watch'], environment: const {}),
+        options: Options.parse(const ['--watch', '--workers=4'], environment: const {}),
         totalMemoryBytes: 32 * gb,
       ),
       isNull,
@@ -1284,16 +1367,24 @@ MemFree:        16000000 kB
         resourceMonitor: monitor,
         keepsWorkers: true,
         isFlutter: true,
-        options: Options.parse(const ['--watch', '--no-memory-guard'], environment: const {}),
+        options: Options.parse(const ['--watch', '--workers=4', '--no-memory-guard'], environment: const {}),
         totalMemoryBytes: 32 * gb,
       ),
       isNull,
     );
+    final watchScaler = createWorkerScaler(
+      resourceMonitor: monitor,
+      keepsWorkers: true,
+      isFlutter: false,
+      options: Options.parse(const ['--watch'], environment: const {}),
+      totalMemoryBytes: 32 * gb,
+    );
+    expect(watchScaler?.targetCpuShare, 0.80);
     final watchFlutterScaler = createWorkerScaler(
       resourceMonitor: monitor,
       keepsWorkers: true,
       isFlutter: true,
-      options: Options.parse(const ['--watch'], environment: const {}),
+      options: Options.parse(const ['--watch', '--workers=4'], environment: const {}),
       totalMemoryBytes: 32 * gb,
     );
     expect(watchFlutterScaler, isNotNull);

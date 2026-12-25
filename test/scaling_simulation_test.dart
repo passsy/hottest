@@ -329,7 +329,7 @@ Future<_SimulationResult> _runSimulation({
       if (w.parked) {
         if (concurrency.tryResume(w.slot)) {
           w.parked = false;
-        } else if (shouldRetireParkedWorker(concurrency, keepsWorkers: false)) {
+        } else if (concurrency.retireParked) {
           w.retired = true;
           w.parked = false;
           concurrency.finished(w.slot);
@@ -348,7 +348,7 @@ Future<_SimulationResult> _runSimulation({
           .length;
       if (concurrency.active > scheduler.workers && readyCount > 1 && concurrency.tryPark(w.slot)) {
         w.parked = true;
-        if (shouldRetireParkedWorker(concurrency, keepsWorkers: false)) {
+        if (concurrency.retireParked) {
           w.retired = true;
           w.parked = false;
           concurrency.finished(w.slot);

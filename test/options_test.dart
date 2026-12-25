@@ -1,11 +1,25 @@
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/cli/watch.dart';
 import 'package:test/test.dart';
 
 void main() {
   test('two CPUs start two workers in auto mode', () {
     expect([1, 2, 3, 4, 8, 18].map(initialWorkerCount), [1, 2, 2, 3, 6, 13]);
     expect(Options.parse(['--workers=1']).workers, 1);
-    expect(Options.parse(['--watch']).workers, 4);
+    expect([1, 2, 4, 8, 18].map(initialWatchWorkerCount), [1, 2, 2, 4, 10]);
+    expect(Options.parse(['--watch', '--workers=1']).workers, 1);
+  });
+
+  test('--watch says why it starts that many workers', () {
+    String reason(List<String> arguments, int started, {double processors = 18}) =>
+        workerCountReason(Options.parse(arguments), started: started, processors: processors);
+    final planned = Options.parse(['--watch']).workers;
+    expect(reason(['--watch'], planned), '18 cores, adapts to 80% CPU, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 2.5), '2.5 cores, adapts to 80% CPU, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 1), '1 core, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 0.5), '0.5 cores, -j sets a maximum');
+    expect(reason(['--watch', '-j', '6'], 6), 'set by --workers');
+    expect(reason(['--watch', '-j', '6'], 2), 'free memory allows no more, 6 otherwise');
   });
 
   test('live rails and the HTML timeline can be used independently or together', () {

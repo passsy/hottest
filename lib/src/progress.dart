@@ -185,7 +185,7 @@ class LogProgress implements Progress {
         counts,
         if (left != null) '~${formatDuration(left)} left',
         if (sample != null && capacity != null)
-          '${formatCpu(sample.cpuCores + sample.coordinatorCpuCores, capacity)} cores',
+          '${formatCpu(sample.cpuCores + sample.coordinatorCpuCores, capacity)} cores${_machine(sample, capacity)}',
         if (sample != null) '${formatRamGb(sample.rssBytes + sample.coordinatorRssBytes)} GB',
         if (sample?.availableMemoryBytes case final free?) '${formatRamGb(free)} GB free',
         '(${formatDuration(now().difference(_start))})',
@@ -422,9 +422,9 @@ class LiveProgress implements Progress {
     }
   }
 
-  /// The worker rows show it.
   @override
-  void scaled(int from, int to, String why) {}
+  void scaled(int from, int to, String why) =>
+      state.lastScaling = (text: 'workers $from → $to, $why', at: DateTime.now());
 
   @override
   void stopped(WorkerId worker) {
@@ -516,6 +516,9 @@ class LiveState {
 
   /// What the run waits for while no test runs.
   String? waiting;
+
+  /// The last time the number of workers changed, and why.
+  ({String text, DateTime at})? lastScaling;
 
   int get done => passed + failed + skipped;
 
@@ -661,11 +664,22 @@ class WorkerRow {
   final String status;
 }
 
-String formatCpu(double cores, double capacity) {
+String formatCpu(double cores, double capacity) => '${cores.toStringAsFixed(1)}/${formatCores(capacity)}';
+
+/// Like `18`, or `2.5` in a container with a limit.
+String formatCores(double capacity) {
   final rounded = (capacity * 1000).round() / 1000;
-  final limit = rounded == rounded.truncate() ? rounded.toInt() : rounded;
-  return '${cores.toStringAsFixed(1)}/$limit';
+  return '${rounded == rounded.truncate() ? rounded.toInt() : rounded}';
 }
+
+/// How busy the whole machine is, also with other apps and the processes that
+/// tests start. Empty where that is unknown.
+String _machine(ResourceSample sample, double? capacity) {
+  final cores = sample.recentSystemCpuCores;
+  return cores == null || capacity == null ? '' : ' (machine ${formatShare(cores / capacity)})';
+}
+
+String formatShare(double share) => '${(share * 100).round()}%';
 
 String formatRamGb(int bytes) => (bytes / 1e9).toStringAsFixed(2);
 
@@ -680,9 +694,9 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   final capacity = state.cpuCapacity;
   String cpu(double cores) => capacity == null ? '—' : formatCpu(cores, capacity);
   final cpuWidth = max(7, cpu(capacity ?? 0).length);
-  final total = sample == null
+  String total(String machine) => sample == null
       ? 'CPU —  RSS —'
-      : 'CPU ${cpu(sample.cpuCores + sample.coordinatorCpuCores)}  RSS ${formatRamGb(sample.rssBytes + sample.coordinatorRssBytes)} GB';
+      : 'CPU ${cpu(sample.cpuCores + sample.coordinatorCpuCores)}$machine  RSS ${formatRamGb(sample.rssBytes + sample.coordinatorRssBytes)} GB';
   final statuses = <String, int>{};
   for (final row in rows) {
     final status = state.running.containsKey(row.id) ? 'busy' : row.status;
@@ -692,7 +706,17 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
     for (final status in ['busy', 'idle', 'parked', 'starting', 'stopping', 'off'])
       if (statuses[status] case final count?) '$count $status',
   ].join('  ');
-  final lines = [title, ' Total $_cyan$total$_reset  $_dim$counts$_reset'];
+  String totalLine(String machine) => ' Total $_cyan${total(machine)}$_reset  $_dim$counts$_reset';
+  final wide = totalLine(sample == null ? '' : _machine(sample, capacity));
+  final lines = [title, if (visibleLength(wide) <= width) wide else totalLine('')];
+  if (state.lastScaling case (:final text, :final at) when now.difference(at) < const Duration(seconds: 10)) {
+    // On a line of its own where it does not fit, unless that hides a worker.
+    if (visibleLength(lines.last) + 2 + text.length <= width) {
+      lines.last += '  $_dim$text$_reset';
+    } else if (height >= 6) {
+      lines.add(' $_dim$text$_reset');
+    }
+  }
   // Index before filtering so a surviving worker keeps its label and history.
   final slots = rows.indexed.where((slot) => slot.$2.status != 'off').toList();
   if (slots.isEmpty) return lines.map((line) => truncate(line, width)).toList();
