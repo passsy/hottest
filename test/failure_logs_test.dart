@@ -345,7 +345,9 @@ Future<({int exitCode, String output})> _runInPty(
     'python3',
     ['-c', _ptyHelper, ...command],
     workingDirectory: workingDirectory,
+    // [environment] leaves out CI, which the parent can have.
     environment: environment,
+    includeParentEnvironment: false,
     stdoutEncoding: utf8,
     stderrEncoding: utf8,
   );
@@ -362,6 +364,7 @@ Future<_PtySession> _startWatchInPty(
     ['-c', _ptyHelper, ...command],
     workingDirectory: workingDirectory,
     environment: environment,
+    includeParentEnvironment: false,
   );
   return _PtySession(process);
 }
