@@ -454,9 +454,12 @@ Future<({String? filter, bool restart})> _watchSession(
   Set<WriterKey> writerKeys(String source, String path, _ReadChange change) {
     bool isNew(_ReadChange? change) => change != null && change.isStructural && !change.wasExisting;
     // A new name in every run, also of the directories above it.
+    // Linux reports only the topmost one.
     var directory = File(path).parent.path;
-    while (isNew(readChanges[directory])) {
-      directory = File(directory).parent.path;
+    for (var it = directory; it != File(it).parent.path; it = File(it).parent.path) {
+      if (isNew(readChanges[it])) {
+        directory = File(it).parent.path;
+      }
     }
     return {
       (source: source, target: path, isCreated: false),
@@ -1246,7 +1249,7 @@ Future<({String? filter, bool restart})> _watchSession(
     for (final (_, path) in added.isEmpty ? const <(ReadKind, String)>[] : reads.paths.toList()) {
       final isAdded = added.any((it) => path.startsWith(withSeparator(it)));
       if (isAdded && (_changedAt(path)?.isAfter(runStart) ?? false)) {
-        onPathChange(path);
+        onPathChange(path, isStructural: !olderReads.contains(path) && !handledChanges.containsKey(path));
       }
     }
     // Snapshot content digests of read files that existed untouched since
