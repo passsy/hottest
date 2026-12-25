@@ -246,12 +246,16 @@ class WorkerPool {
   /// How many tests or files run at the same time.
   int slots = 1;
 
+  /// The [slots] that a run of `--watch` keeps at least for the next one, fewer
+  /// once memory ran low.
+  int _startSlots = 1;
+
   /// Lets [count] tests or files run at the same time, see [slots].
   ///
   /// Starts no worker, `runAll` starts them as tests come. Exits the workers
   /// beyond [count] that declared a share of the files.
   Future<void> grow(int count) async {
-    slots = count;
+    slots = _startSlots = count;
     // More workers declared a share of the files than this pool gets.
     if (_workers.length > max(1, count)) {
       final extra = _workers.sublist(max(1, count));
@@ -267,6 +271,26 @@ class WorkerPool {
     final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
     _allWorkers.add(worker);
     return worker;
+  }
+
+  /// Forgets the workers that exited for memory, crashed or did not start. The
+  /// others declare their files with the next reload, and the next run starts
+  /// new ones when it needs them.
+  Future<void> _removeGoneWorkers() async {
+    for (var slot = _workers.length - 1; slot >= 0; slot--) {
+      final worker = _workers[slot];
+      final didStart = await worker.ready.then((_) => true, onError: (Object _) => false);
+      if (!didStart || worker.hasExited || _retired.contains(worker)) {
+        _workers.removeAt(slot);
+        _shards.removeAt(slot);
+      }
+    }
+    if (_workers.isEmpty) {
+      final worker = await _spawn();
+      _workers.add(worker);
+      _shards.add(const {});
+      await worker.ready;
+    }
   }
 
   final Map<String, String?> _configs = {};
@@ -663,7 +687,7 @@ class WorkerPool {
                 readySlots.add(slot);
                 break;
               }
-              if (shouldRetireParkedWorker(concurrency, keepsWorkers: keepsWorkers)) {
+              if (concurrency.retireParked) {
                 await _retire(parkedWorker);
                 return;
               }
@@ -883,9 +907,7 @@ class WorkerPool {
         (_) => scaler.decide(
           elapsedMs: runClock.elapsedMilliseconds,
           activeWorkers: concurrency.active,
-          // Watch keeps parked slots for reload. Reduce active concurrency
-          // directly since asking to retire parked slots would do nothing.
-          liveWorkerCount: keepsWorkers ? concurrency.active : concurrency.live,
+          liveWorkerCount: concurrency.live,
           remainingWorkMs: scheduler.remainingMs,
           claimableWork: scheduler.claimableWork,
           samples: monitor.samples,
@@ -893,10 +915,12 @@ class WorkerPool {
         ),
       );
     }
+    var ranLowOnMemory = false;
     final scaling = decisions?.listen((decision) {
       if (scheduler.isDrained) {
         return;
       }
+      ranLowOnMemory |= decision.retireParked;
       final (active, live) = (concurrency.active, concurrency.live);
       final extra = concurrency.apply(decision);
       switch (decision) {
@@ -928,9 +952,17 @@ class WorkerPool {
       await scaling?.cancel();
       scheduler.notifyChanged();
     }
-    if (_options.watch) {
+    if (keepsWorkers) {
       // Reloads and reruns go to every worker.
-      await Future.wait(_workers.map((w) => w.ready));
+      await _removeGoneWorkers();
+      if (_options.autoScaleWorkers) {
+        // The next run starts with those the CPU had room for. Fewer than at
+        // the start can be due to another app, and it can pause them again.
+        slots = max(_startSlots, min(scheduler.workers, _workers.length));
+      }
+      if (ranLowOnMemory) {
+        slots = _startSlots = min(slots, _workers.length);
+      }
     }
 
     // By default (Isolation.file): every file already ran strictly in order in
@@ -1366,13 +1398,12 @@ class WorkerPool {
   /// no longer declares and the workers need to start again to report it.
   Future<List<String>?> redeclare() async {
     final all = await Future.wait(_workers.map((w) => w.redeclare()));
-    final known = {for (final declaration in declarations) splitTestName(declaration.name).$1};
     final declared = {
       for (final it in all)
         for (final declaration in it.tests) splitTestName(declaration.name).$1,
     };
-    // Files only workers that are gone had declared.
-    final missing = known.difference(declared);
+    // Files only workers that are gone had declared, also without a test so far.
+    final missing = allFiles.toSet().difference(declared);
     if (missing.isNotEmpty) {
       all.add(await _workers.first.declare(missing));
     }
@@ -1416,6 +1447,8 @@ class WorkerConcurrency {
   int get live => _live;
   int get active => live - _parked.length;
   bool isParked(int slot) => _parked.contains(slot);
+
+  /// Whether parked workers should exit to free memory instead of staying warm.
   bool retireParked = false;
 
   void started() {
@@ -1568,13 +1601,9 @@ bool shouldRecycleWorker({
   );
 }
 
-/// Whether a parked worker should exit to free memory instead of staying warm.
-bool shouldRetireParkedWorker(WorkerConcurrency concurrency, {required bool keepsWorkers}) =>
-    concurrency.retireParked && !keepsWorkers;
-
 /// Creates the [AdaptiveWorkerScaler] for a run, or null when neither
-/// auto-scaling nor memory-driven retirement applies (watch mode without
-/// Flutter memory guard, or no [resourceMonitor]).
+/// auto-scaling nor memory-driven retirement applies (`--watch --workers`
+/// without Flutter memory guard, or no [resourceMonitor]).
 AdaptiveWorkerScaler? createWorkerScaler({
   required ResourceMonitor? resourceMonitor,
   required bool keepsWorkers,
@@ -1583,8 +1612,17 @@ AdaptiveWorkerScaler? createWorkerScaler({
   required int? totalMemoryBytes,
 }) {
   final needsMemoryWatch = isFlutter && options.memoryGuard;
-  if (resourceMonitor == null || (keepsWorkers && !needsMemoryWatch)) {
+  if (resourceMonitor == null || (keepsWorkers && !options.autoScaleWorkers && !needsMemoryWatch)) {
     return null;
+  }
+  if (keepsWorkers && options.autoScaleWorkers) {
+    return AdaptiveWorkerScaler.forWatch(
+      processors: resourceMonitor.cpuCapacity,
+      baseWorkers: options.workers,
+      totalMemoryBytes: totalMemoryBytes,
+      isFlutter: isFlutter,
+      memoryGuard: options.memoryGuard,
+    );
   }
   return AdaptiveWorkerScaler(
     processors: resourceMonitor.cpuCapacity,

@@ -9,6 +9,10 @@ import 'package:hottest/src/project/sdk.dart';
 /// CPUs, rounding down to one worker would serialize file declaration.
 int initialWorkerCount(int processors) => processors == 2 ? 2 : max(1, processors * 3 ~/ 4);
 
+/// Leaves room for the editor and other apps, as a watcher runs next to them. A
+/// busy Flutter worker takes more than one core. The pool then adapts.
+int initialWatchWorkerCount(int processors) => max(min(2, processors), (processors * 0.55).round());
+
 /// The options that take a value, `--name=value` or `--name value`,
 /// besides [sdkFlags].
 const valueOptions = {
@@ -124,7 +128,7 @@ class Options {
     final memoryGuard = args.flag('memory-guard', orElse: defaultMemoryGuard);
 
     final watch = args.flag('watch');
-    final defaultWorkers = watch ? 4 : initialWorkerCount(availableProcessors());
+    final defaultWorkers = (watch ? initialWatchWorkerCount : initialWorkerCount)(availableProcessors());
     final totalShards = int.parse(value('total-shards') ?? '1');
     final shardIndex = int.parse(value('shard-index') ?? '0');
     if (shardIndex < 0 || shardIndex >= totalShards) {
@@ -153,7 +157,7 @@ class Options {
     final explicitWorkers = int.tryParse(value('workers') ?? '');
     return Options(
       workers: explicitWorkers ?? defaultWorkers,
-      autoScaleWorkers: explicitWorkers == null && !watch,
+      autoScaleWorkers: explicitWorkers == null,
       memoryGuard: memoryGuard,
       dartDefines: args.all('dart-define'),
       dartFlags: value('dart-flags'),
@@ -204,8 +208,7 @@ class Options {
   final int workers;
 
   /// Whether the pool may add extra workers mid-run when observed worker CPU
-  /// stays far below available cores (disabled when `--workers` or `--watch`
-  /// is passed).
+  /// stays far below available cores (disabled when `--workers` is passed).
   final bool autoScaleWorkers;
 
   /// Whether memory limits cap worker startup/scale-up, trigger emergency
