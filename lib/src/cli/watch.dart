@@ -369,6 +369,8 @@ Future<({String? filter, bool restart})> _watchSession(
   // Content fingerprints of non-Dart files read by tests, so no-op rewrites
   // with identical bytes do not trigger needless reruns.
   final readDigests = <String, FileDigest>{};
+  // The files that tests read and that were there before they ran.
+  final olderReads = <String>{};
   // The changes of the run before that test files ran again for, those that
   // happened again then, and how often a file ran again for one in a row.
   final reruns = <WriterKey>{};
@@ -411,7 +413,7 @@ Future<({String? filter, bool restart})> _watchSession(
       isDirectory: !FileSystemEntity.isFileSync(path),
       eventAt: now,
       changedAt: changedAt ?? before?.changedAt,
-      wasExisting: before?.wasExisting ?? (readDigests.containsKey(path) || handledChanges.containsKey(path)),
+      wasExisting: before?.wasExisting ?? (olderReads.contains(path) || handledChanges.containsKey(path)),
     );
   }
 
@@ -807,12 +809,8 @@ Future<({String? filter, bool restart})> _watchSession(
       if (readers.isEmpty) {
         continue;
       }
-      if (isGoldenUpdate(path, change, readers)) {
-        continue;
-      }
-      final ofRun = isChangeOfRun(path, change, readers);
-      final triggers = readers.keys.any((source) => !ofRun || !isKnownWriter(source, path, change));
-      if (triggers) {
+      // Often the work of the test itself. It runs again after this run.
+      if (!isChangeOfRun(path, change, readers)) {
         return '${_relative(path)} changed';
       }
     }
@@ -996,7 +994,10 @@ Future<({String? filter, bool restart})> _watchSession(
           }
           final paths = [
             for (final MapEntry(key: path, value: change) in readChanges.entries)
-              if (!isUnchangedRead(path, change) && readersOf(path, change).isNotEmpty) _relative(path),
+              if (!isUnchangedRead(path, change))
+                if (expandedReadersOf(path, change) case final readers
+                    when readers.isNotEmpty && !isGoldenUpdate(path, change, readers))
+                  _relative(path),
           ];
           final files = takeReaders(const {});
           if (files.isEmpty) {
@@ -1104,8 +1105,6 @@ Future<({String? filter, bool restart})> _watchSession(
         final copy = File('${dill.path}.reload-${hotReloads.length}.dill');
         cloneOrCopy(File(delta), copy.path);
         hotReloads.add(copy.path);
-        contents.forEach(remember);
-        readNewSources();
         final files = affected == null
             ? null
             : {
@@ -1116,7 +1115,10 @@ Future<({String? filter, bool restart})> _watchSession(
           files.addAll(carriedFiles);
         }
         carriedFiles.clear();
+        // Before the new content counts as the one that tests ran with.
         final readers = takeReaders(files);
+        contents.forEach(remember);
+        readNewSources();
         await whileTestsRun(() async {
           if (!await redeclare()) {
             return;
@@ -1254,7 +1256,12 @@ Future<({String? filter, bool restart})> _watchSession(
         continue;
       }
       final changedAt = _changedAt(path);
-      if (changedAt != null && changedAt.isBefore(runStart)) {
+      if (changedAt == null || !changedAt.isBefore(runStart)) {
+        continue;
+      }
+      olderReads.add(path);
+      // Windows tells whole seconds only.
+      if (changedAt.isBefore(runStart.subtract(const Duration(seconds: 1)))) {
         if (digestOfFile(path) case final digest?) {
           readDigests[path] = digest;
         }
@@ -1317,7 +1324,6 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         carriedFiles.clear();
-        writers.clear();
         takeReaders(null);
         await whileTestsRun(() async {
           if (needsNewWorkers) {

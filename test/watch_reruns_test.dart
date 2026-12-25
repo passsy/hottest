@@ -64,7 +64,14 @@ void main() => test('slow$i', () async {
     final fixture = await _fixture();
     fixture
       ..write('shared.txt', '0')
-      ..write('solo.txt', '0');
+      ..write('solo.txt', '0')
+      ..write('test/solo_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('solo', () => recordRun('solo \${File('solo.txt').readAsStringSync()}'));
+''');
     for (var i = 0; i < 4; i++) {
       fixture.write('test/t${i}_test.dart', '''
 import 'dart:io';
@@ -72,16 +79,15 @@ import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
 
 void main() => test('t$i', () async {
-  if ($i == 0) File('solo.txt').readAsStringSync();
   final shared = File('shared.txt').readAsStringSync();
   recordRun('t$i');
   await Future<void>.delayed(const Duration(milliseconds: 1500));
-  if ($i != 0) expect(shared, '0');
+  expect(shared, '0');
 });
 ''');
     }
     final watch = await fixture.watch(['--workers=1']);
-    await watch.nextSummary(passed: 4);
+    await watch.nextSummary(passed: 5);
     await watch.next('Watching ');
     fixture.runCounts();
     await _pause();
@@ -91,7 +97,7 @@ void main() => test('t$i', () async {
     }
     fixture.write('solo.txt', '1');
     await watch.next('(interrupted: solo.txt changed)');
-    await watch.next(RegExp('^✗ .*[23] failed'));
+    await watch.next(RegExp('^✗ .*3 failed'));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -127,6 +133,70 @@ void main() => test('writes', () async {
     // And then it stops.
     await Future<void>.delayed(const Duration(seconds: 3));
     expect(fixture.runCounts(), isEmpty, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('Enter runs all tests though one of them writes what it reads', () async {
+    final fixture = await _fixture();
+    fixture.write('test/writes_test.dart', r'''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('writes', () async {
+  recordRun('writes');
+  File('out.txt').writeAsStringSync('${DateTime.now()}');
+  await Future<void>.delayed(const Duration(milliseconds: 900));
+});
+''');
+    for (var i = 0; i < 2; i++) {
+      fixture.write('test/t${i}_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('t$i', () async {
+  recordRun('t$i');
+  await Future<void>.delayed(const Duration(milliseconds: 300));
+});
+''');
+    }
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.next('did not rerun');
+    fixture.runCounts();
+    watch.send('');
+    expect(await watch.nextSummary(passed: 3), isNot(contains('interrupted')), reason: watch.log);
+    await Future<void>.delayed(const Duration(seconds: 2));
+    expect(fixture.runCounts(), {'writes': 1, 't0': 1, 't1': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('runs a test that reads a Dart file by its path, also when others import it', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/a.dart';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('imports', () => recordRun('imports \${a()}'));
+''')
+      ..write('test/none_test.dart', "import 'package:test/test.dart';\nvoid main() => test('none', () {});\n")
+      ..write('test/doc_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('reads', () => recordRun('reads \${File('lib/a.dart').readAsStringSync().contains('2')}'));
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 3);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    await _pause();
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'imports 2': 1, 'reads true': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
