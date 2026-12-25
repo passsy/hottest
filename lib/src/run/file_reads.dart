@@ -111,4 +111,26 @@ class FileReads {
     }
     return readers;
   }
+
+  /// The directory through which the tests know [path]: the closest one that
+  /// each test file with a read of [path] also lists. Null when one reads it
+  /// by its name alone, or lists only the package itself.
+  String? listedDirectoryOf(String path) {
+    final byName = {...?_readers[(ReadKind.path, path)]?.keys};
+    final parent = File(path).parent.path;
+    for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
+      final directory = File(it).parent.path;
+      if (roots.contains(directory)) {
+        return null;
+      }
+      final listers = {
+        ...?_readers[(ReadKind.tree, directory)]?.keys,
+        if (directory == parent) ...?_readers[(ReadKind.list, directory)]?.keys,
+      };
+      if (listers.isNotEmpty && listers.containsAll(byName)) {
+        return directory;
+      }
+    }
+    return null;
+  }
 }
