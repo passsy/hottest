@@ -120,8 +120,8 @@ void main() {
       expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
 
       // The last test of the run before loaded a font. Both names match.
-      watch.send('a');
-      await watch.nextSummary(passed: 2, filter: 'a');
+      watch.send('s');
+      await watch.nextSummary(passed: 2, filter: 's');
       expect(await watch.quit(), 0, reason: watch.log);
     },
     tags: 'flutter',
@@ -178,6 +178,9 @@ void main() {
   fixture.write('lib/answer.dart', 'int answer() {\n  return 3;\n}\n');
   await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
   await watch.nextSummary(failed: 1, passed: 0, filter: 'answers');
+  // Back to all tests.
+  watch.send('a');
+  await watch.nextSummary(failed: 1, passed: 1);
   expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
   expect(RegExp('Watching ').allMatches(watch.log), hasLength(1), reason: watch.log);
 

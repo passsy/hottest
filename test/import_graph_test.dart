@@ -88,10 +88,17 @@ void main() {
       "Process.run(Platform.resolvedExecutable, ['bin/tool.dart']);",
       "Process.start('dart', ['run']);",
       "await Process\n  .runSync('/sdk/bin/flutter.bat', []);",
+      "Process.run(executable, ['bin/tool.dart']);",
+      r"Process.start('$sdk/bin/tool', []);",
+      'final run = Process.run;',
     ]) {
       expect(startsDartProgram(source), isTrue, reason: source);
     }
-    for (final source in ["import 'dart:io';\nProcess.run('git', ['status']);", 'Isolate.spawn(work, 1);']) {
+    for (final source in [
+      "import 'dart:io';\nProcess.run('git', ['status']);",
+      'Isolate.spawn(work, 1);',
+      'Process.runSync(\n  "git", []);',
+    ]) {
       expect(startsDartProgram(source), isFalse, reason: source);
     }
   });
