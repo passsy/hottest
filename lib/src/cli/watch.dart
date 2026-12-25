@@ -252,7 +252,7 @@ Future<({String? filter, bool restart})> _watchSession(
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   final why = workerCountReason(options, started: pool.slots, processors: availableCpuCapacity());
-  stdout.writeln('${pool.slots} workers ready in ${phase.elapsedMilliseconds}ms ($why)');
+  stdout.writeln('up to ${pool.slots} workers, ready in ${phase.elapsedMilliseconds}ms ($why)');
 
   // The path the compiler and the VM know a file of the project by.
   String pathOf(String file) => File(file).absolute.uri.toFilePath();
