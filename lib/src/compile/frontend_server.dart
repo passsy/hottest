@@ -167,8 +167,15 @@ class FrontendServer {
     }
   }
 
-  /// Every source the program compiles from, as the compiler knows them.
+  /// Every source the accepted program compiles from, as the compiler knows
+  /// them.
   final Set<Uri> sources = {};
+
+  /// What the compiles since the last accepted one add to [sources] and
+  /// remove. The server lists a source once, also when that compile fails and
+  /// is rejected.
+  final Set<Uri> _added = {};
+  final Set<Uri> _removed = {};
 
   /// [sources] that are files, without the SDK the compiler ships.
   List<String> get sourcePaths {
@@ -202,11 +209,15 @@ class FrontendServer {
       // Between "result <boundary>" and the boundary line, "+<uri>" and
       // "-<uri>" list sources the compile added and removed.
       if (line.startsWith('+')) {
-        sources.add(Uri.parse(line.substring(1)));
+        final uri = Uri.parse(line.substring(1));
+        _added.add(uri);
+        _removed.remove(uri);
         return;
       }
       if (line.startsWith('-')) {
-        sources.remove(Uri.parse(line.substring(1)));
+        final uri = Uri.parse(line.substring(1));
+        _removed.add(uri);
+        _added.remove(uri);
         return;
       }
     }
@@ -253,7 +264,14 @@ class FrontendServer {
     return dill;
   }
 
-  void accept() => _process.stdin.writeln('accept');
+  void accept() {
+    sources
+      ..removeAll(_removed)
+      ..addAll(_added);
+    _added.clear();
+    _removed.clear();
+    _process.stdin.writeln('accept');
+  }
 
   void reject() {
     _rejecting = Completer();
