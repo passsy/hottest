@@ -789,6 +789,7 @@ class WorkerPool {
           // Its engine ended without telling which fonts it loaded, so the rest
           // of its file gets a new process, see isReplaced in worker.dart.
           var engineEnded = false;
+          worker.windows = windows;
           windows?.startFile(batchFile);
           try {
             for (var i = 0; i < batch.length; i++) {
@@ -1081,6 +1082,7 @@ class WorkerPool {
           final file = splitTestName(names[index]).$1;
           worker.enginesSpawned++;
           worker.isRechecking = true;
+          worker.windows = windows;
           windows?.startFile(file);
           try {
             final running = worker.runBatch([_address(index)]).single;

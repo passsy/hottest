@@ -15,6 +15,7 @@ import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
 
@@ -70,6 +71,9 @@ class Worker {
       final tearingDown = _killed ? null : _tearingDown;
       if (tearingDown != null) {
         tearDownCrashes.add((file: tearingDown, exitCode: code, log: _log.toString()));
+      }
+      if (_tearingDown case final file?) {
+        windows?.endFile(file);
       }
       if (_tearingDown ?? lastFile case final file? when _exiting == null) {
         // What it read went with it.
@@ -304,6 +308,10 @@ class Worker {
   /// The file of the last test sent to this worker.
   String? lastFile;
 
+  /// Where to note when a tearDownAll runs, which can be while the next file
+  /// waits for this worker.
+  FileRunWindows? windows;
+
   String get log => _log.toString();
 
   void _onLine(String line) {
@@ -446,13 +454,17 @@ class Worker {
         final closeEndNs = map['closeEndUs'] is int ? (map['closeEndUs']! as int) * 1000 : null;
         _closeOpenFileSlice(closeStartNs: closeStartNs, closeEndNs: closeEndNs);
       case 'TEARING_DOWN':
-        _tearingDown = (payload as Map)['file'] as String;
+        final file = _tearingDown = (payload as Map)['file'] as String;
+        windows?.startFile(file);
       case 'TEARDOWN_FAILED':
         if (!isRechecking) {
           final map = payload as Map;
           (_tearDownFailures[map['file'] as String] ??= {}).addAll((map['errors'] as List).cast<String>());
         }
       case 'TORN_DOWN':
+        if (_tearingDown case final file?) {
+          windows?.endFile(file);
+        }
         _tearingDown = null;
       case 'DRAIN_ISOLATE':
         final isolateId = (payload as Map)['id'] as String;

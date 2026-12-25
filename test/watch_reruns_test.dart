@@ -51,12 +51,106 @@ void main() => test('slow$i', () async {
 
     final interrupted = await watch.next('(interrupted: fast.dart changed)');
     expect(interrupted, contains('passed'), reason: watch.log);
-    await watch.nextSummary(passed: 1);
+    fixture.runCounts();
+    // What did not run follows with the change.
+    final rest = await watch.next(RegExp(r'\d passed'));
     final runs = fixture.runCounts();
     expect(runs['fast 2'], 1, reason: watch.log);
-    // At least two queued slow tests should have been skipped by soft-cancel.
-    final slowRan = [for (var i = 1; i <= 4; i++) runs['slow$i'] ?? 0].fold(0, (a, b) => a + b);
-    expect(slowRan, lessThan(3), reason: watch.log);
+    expect(runs.keys.where((it) => it.startsWith('slow')).length, inInclusiveRange(2, 4), reason: '$rest ${watch.log}');
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('runs the tests that a save kept from running, though it does not affect them', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('shared.txt', '0')
+      ..write('solo.txt', '0');
+    for (var i = 0; i < 4; i++) {
+      fixture.write('test/t${i}_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('t$i', () async {
+  if ($i == 0) File('solo.txt').readAsStringSync();
+  final shared = File('shared.txt').readAsStringSync();
+  recordRun('t$i');
+  await Future<void>.delayed(const Duration(milliseconds: 1500));
+  if ($i != 0) expect(shared, '0');
+});
+''');
+    }
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 4);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    await _pause();
+    fixture.write('shared.txt', '1');
+    while (fixture.runCounts().isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    fixture.write('solo.txt', '1');
+    await watch.next('(interrupted: solo.txt changed)');
+    await watch.next(RegExp('^✗ .*[23] failed'));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a save during the rerun for a file that the test writes itself counts', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('input.txt', '1')
+      ..write('test/none_test.dart', "import 'package:test/test.dart';\nvoid main() => test('none', () {});\n")
+      ..write('test/writes_test.dart', r'''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('writes', () async {
+  recordRun('writes ${File('input.txt').readAsStringSync()}');
+  final now = DateTime.now().microsecondsSinceEpoch;
+  File('out.txt').writeAsStringSync('$now');
+  File('out_$now/deep/new.txt').createSync(recursive: true);
+  await Future<void>.delayed(const Duration(milliseconds: 1500));
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    fixture.runCounts();
+    // The rerun for out.txt.
+    while (fixture.runCounts().isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    fixture.write('input.txt', '2');
+    await watch.nextSummary(passed: 1);
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'writes 2': 1}, reason: watch.log);
+    // And then it stops.
+    await Future<void>.delayed(const Duration(seconds: 3));
+    expect(fixture.runCounts(), isEmpty, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('an image that a tearDownAll writes while the next file waits reruns nothing', () async {
+    final fixture = await _fixture();
+    for (var i = 0; i < 2; i++) {
+      fixture.write('test/t${i}_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() async {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    File('p$i.png').writeAsStringSync('\${DateTime.now()}');
+  });
+  test('t$i', () => recordRun('t$i'));
+}
+''');
+    }
+    final watch = await fixture.watch(['--workers=1']);
+    expect(await watch.nextSummary(passed: 2), isNot(contains('outdated')), reason: watch.log);
+    await Future<void>.delayed(const Duration(seconds: 2));
+    expect(fixture.runCounts(), {'t0': 1, 't1': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

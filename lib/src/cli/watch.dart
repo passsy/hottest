@@ -329,7 +329,6 @@ Future<({String? filter, bool restart})> _watchSession(
   RunCancellation? activeRun;
   // Files left unrun when a run was soft-cancelled.
   final carriedFiles = <String>{};
-  var carriedFromFullRun = false;
   // Assigned below, after onChange, which it registers.
   late final void Function() watchReads;
 
@@ -370,10 +369,11 @@ Future<({String? filter, bool restart})> _watchSession(
   // Content fingerprints of non-Dart files read by tests, so no-op rewrites
   // with identical bytes do not trigger needless reruns.
   final readDigests = <String, FileDigest>{};
-  // The test files whose last run was for a change during the run before, and
-  // the specific (source, target) pairs that changed again while running.
-  final reruns = <String>{};
+  // The changes of the run before that test files ran again for, those that
+  // happened again then, and how often a file ran again for one in a row.
+  final reruns = <WriterKey>{};
   final writers = <WriterKey>{};
+  final rerunsInARow = <String, int>{};
   // Whether a file changed that a test file read while it declared its tests.
   // Also without a rerun, as the next run would look for the tests of before.
   var needsNewWorkers = false;
@@ -449,23 +449,23 @@ Future<({String? filter, bool restart})> _watchSession(
       FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound &&
       isChangeOfRun(path, change, readers);
 
-  bool isKnownWriter(String source, String path, _ReadChange change) {
-    if (writers.contains((source: source, target: path, isCreated: false))) {
-      return true;
+  Set<WriterKey> writerKeys(String source, String path, _ReadChange change) {
+    bool isNew(_ReadChange? change) => change != null && change.isStructural && !change.wasExisting;
+    // A new name in every run, also of the directories above it.
+    var directory = File(path).parent.path;
+    while (isNew(readChanges[directory])) {
+      directory = File(directory).parent.path;
     }
-    if (change.isStructural && !change.wasExisting) {
-      return writers.contains((source: source, target: File(path).parent.path, isCreated: true));
-    }
-    return false;
+    return {
+      (source: source, target: path, isCreated: false),
+      if (isNew(change)) (source: source, target: directory, isCreated: true),
+    };
   }
 
-  void markWriter(String source, String path, _ReadChange change) {
-    if (change.isStructural && !change.wasExisting) {
-      writers.add((source: source, target: File(path).parent.path, isCreated: true));
-    } else {
-      writers.add((source: source, target: path, isCreated: false));
-    }
-  }
+  /// Whether [source] itself writes [path] in every run, and would run forever.
+  bool isKnownWriter(String source, String path, _ReadChange change) =>
+      writerKeys(source, path, change).any((it) => writers.contains(it) || reruns.contains(it)) ||
+      (rerunsInARow[source] ?? 0) >= 5;
 
   bool hasReaders() =>
       readChanges.entries.any((it) => !isUnchangedRead(it.key, it.value) && readersOf(it.key, it.value).isNotEmpty);
@@ -633,7 +633,6 @@ Future<({String? filter, bool restart})> _watchSession(
       carriedFiles
         ..clear()
         ..addAll(incompleteFiles);
-      carriedFromFullRun = true;
     }
     if (graph == null && !done.isCompleted) {
       await updateGraph(null, const {});
@@ -645,6 +644,7 @@ Future<({String? filter, bool restart})> _watchSession(
   Set<String> takeReaders(Set<String>? willRun) {
     final files = <String>{};
     final ofRun = <String>{};
+    final newReruns = <WriterKey>{};
     final configs = <String>{};
     final skipped = <String, String>{};
     readChanges.forEach((path, change) {
@@ -678,12 +678,13 @@ Future<({String? filter, bool restart})> _watchSession(
           if (isGolden) {
             return;
           }
-          if (isKnownWriter(source, path, change) || reruns.contains(source)) {
-            markWriter(source, path, change);
+          if (isKnownWriter(source, path, change)) {
+            writers.addAll(writerKeys(source, path, change));
             skipped[source] = path;
             return;
           }
           ofRun.add(source);
+          newReruns.addAll(writerKeys(source, path, change));
         } else {
           files.add(source);
         }
@@ -702,10 +703,14 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     }
     readChanges.clear();
+    bool runsAnyway(String source) => files.contains(source) || (willRun ?? testFiles).contains(source);
     reruns
-      ..removeAll(files)
-      ..removeAll(willRun ?? testFiles)
-      ..addAll(ofRun.difference(files));
+      ..removeWhere((it) => runsAnyway(it.source))
+      ..addAll(newReruns.where((it) => !runsAnyway(it.source)));
+    rerunsInARow.removeWhere((source, _) => runsAnyway(source));
+    for (final source in ofRun.difference(files)) {
+      rerunsInARow.update(source, (count) => count + 1, ifAbsent: () => 1);
+    }
     files.addAll(ofRun);
     skipped.removeWhere((file, _) => files.contains(file));
     if (skipped.isNotEmpty) {
@@ -754,13 +759,11 @@ Future<({String? filter, bool restart})> _watchSession(
         carriedFiles
           ..clear()
           ..addAll(incompleteFiles);
-        carriedFromFullRun = true;
       }
     } else if (names.any(isSelected)) {
       final (:incompleteFiles, :cancelled) = await runSelected(files: files);
       if (cancelled && incompleteFiles.isNotEmpty) {
         carriedFiles.addAll(incompleteFiles);
-        carriedFromFullRun = false;
       }
     } else if (files.any(pool.undeclarable.containsKey)) {
       // Reported when it did not declare its tests.
@@ -808,9 +811,7 @@ Future<({String? filter, bool restart})> _watchSession(
         continue;
       }
       final ofRun = isChangeOfRun(path, change, readers);
-      final triggers = readers.keys.any(
-        (source) => !ofRun || (!isKnownWriter(source, path, change) && !reruns.contains(source)),
-      );
+      final triggers = readers.keys.any((source) => !ofRun || !isKnownWriter(source, path, change));
       if (triggers) {
         return '${_relative(path)} changed';
       }
@@ -965,7 +966,6 @@ Future<({String? filter, bool restart})> _watchSession(
           if (carriedFiles.isNotEmpty) {
             final resume = {...carriedFiles};
             carriedFiles.clear();
-            carriedFromFullRun = false;
             await whileTestsRun(() => runAffected(options.totalShards > 1 ? null : resume));
           }
           return;
@@ -1003,16 +1003,14 @@ Future<({String? filter, bool restart})> _watchSession(
             if (carriedFiles.isNotEmpty) {
               final resume = {...carriedFiles};
               carriedFiles.clear();
-              carriedFromFullRun = false;
               await whileTestsRun(() => runAffected(options.totalShards > 1 ? null : resume));
             }
             return;
           }
-          if (!carriedFromFullRun && carriedFiles.isNotEmpty) {
+          if (carriedFiles.isNotEmpty) {
             files.addAll(carriedFiles);
           }
           carriedFiles.clear();
-          carriedFromFullRun = false;
           await whileTestsRun(() async {
             if (needsNewWorkers) {
               await redeclare();
@@ -1114,11 +1112,10 @@ Future<({String? filter, bool restart})> _watchSession(
                 for (final MapEntry(key: file, value: path) in testPaths.entries)
                   if (affected.contains(path)) file,
               };
-        if (files != null && !carriedFromFullRun && carriedFiles.isNotEmpty) {
+        if (files != null && carriedFiles.isNotEmpty) {
           files.addAll(carriedFiles);
         }
         carriedFiles.clear();
-        carriedFromFullRun = false;
         final readers = takeReaders(files);
         await whileTestsRun(() async {
           if (!await redeclare()) {
@@ -1320,7 +1317,6 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         carriedFiles.clear();
-        carriedFromFullRun = false;
         writers.clear();
         takeReaders(null);
         await whileTestsRun(() async {
