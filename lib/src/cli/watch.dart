@@ -706,8 +706,9 @@ Future<({String? filter, bool restart})> _watchSession(
     }
     readChanges.clear();
     bool runsAnyway(String source) => files.contains(source) || (willRun ?? testFiles).contains(source);
+    // Only the last ones, saves of two files in turn look the same otherwise.
     reruns
-      ..removeWhere((it) => runsAnyway(it.source))
+      ..removeWhere((it) => runsAnyway(it.source) || ofRun.contains(it.source))
       ..addAll(newReruns.where((it) => !runsAnyway(it.source)));
     rerunsInARow.removeWhere((source, _) => runsAnyway(source));
     for (final source in ofRun.difference(files)) {

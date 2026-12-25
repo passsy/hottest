@@ -136,6 +136,40 @@ void main() => test('writes', () async {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('saving two files in turn, each during a run, counts every time', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('a.txt', '0')
+      ..write('b.txt', '0')
+      ..write('test/none_test.dart', "import 'package:test/test.dart';\nvoid main() => test('none', () {});\n")
+      ..write('test/both_test.dart', r'''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('both', () async {
+  recordRun('${File('a.txt').readAsStringSync()} ${File('b.txt').readAsStringSync()}');
+  await Future<void>.delayed(const Duration(milliseconds: 1300));
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    watch.send('');
+    for (final (file, value, run) in [('a.txt', '1', '0 0'), ('b.txt', '1', '1 0'), ('a.txt', '2', '1 1')]) {
+      while (!fixture.runCounts().containsKey(run)) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      fixture.write(file, value);
+    }
+    while (!fixture.runCounts().containsKey('2 1')) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(watch.log, isNot(contains('did not rerun')));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('Enter runs all tests though one of them writes what it reads', () async {
     final fixture = await _fixture();
     fixture.write('test/writes_test.dart', r'''
