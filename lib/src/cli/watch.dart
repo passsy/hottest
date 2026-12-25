@@ -426,6 +426,13 @@ Future<({String? filter, bool restart})> _watchSession(
   Map<String, bool> readersOf(String path, _ReadChange change) =>
       reads.readersOf(path, isStructural: change.isStructural, isDirectory: change.isDirectory);
 
+  /// How to name a changed [path] that tests read. One they only find in a
+  /// directory says nothing to the user, the tests nowhere mention it.
+  String nameOfRead(String path) => switch (reads.listedDirectoryOf(path)) {
+    final directory? => 'file in ${_relative(directory)}/',
+    null => _relative(path),
+  };
+
   /// Readers of [path], expanding any `flutter_test_config.dart` to the test
   /// files it wraps.
   Map<String, bool> expandedReadersOf(String path, _ReadChange change) {
@@ -614,7 +621,7 @@ Future<({String? filter, bool restart})> _watchSession(
         if (isGoldenUpdate(path, change, readers)) return;
         final ofRun = isChangeOfRun(path, change, readers);
         if (ofRun && ranReaders.every((source) => isKnownWriter(source, path, change))) return;
-        outdated.add(_relative(path));
+        outdated.add(nameOfRead(path));
       });
     }
     final note = switch ((cancellation.isCancelled, cancellation.reason, outdated.isNotEmpty)) {
@@ -840,7 +847,7 @@ Future<({String? filter, bool restart})> _watchSession(
       }
       // Often the work of the test itself. It runs again after this run.
       if (!isChangeOfRun(path, change, readers)) {
-        return '${_relative(path)} changed';
+        return '${nameOfRead(path)} changed';
       }
     }
     return null;
@@ -1021,13 +1028,13 @@ Future<({String? filter, bool restart})> _watchSession(
             restartForTestFiles();
             return;
           }
-          final paths = [
+          final changedNames = {
             for (final MapEntry(key: path, value: change) in readChanges.entries)
               if (!isUnchangedRead(path, change))
                 if (expandedReadersOf(path, change) case final readers
                     when readers.isNotEmpty && !isGoldenUpdate(path, change, readers))
-                  _relative(path),
-          ];
+                  nameOfRead(path),
+          };
           final files = takeReaders(const {});
           if (files.isEmpty) {
             if (carriedFiles.isNotEmpty) {
@@ -1045,8 +1052,9 @@ Future<({String? filter, bool restart})> _watchSession(
             if (needsNewWorkers) {
               await redeclare();
             }
-            final more = paths.length > 3 ? ' and ${paths.length - 3} more' : '';
-            stdout.writeln('${paths.take(3).join(', ')}$more changed');
+            final more = changedNames.length > 3 ? ' and ${changedNames.length - 3} more' : '';
+            final line = '${changedNames.take(3).join(', ')}$more changed';
+            stdout.writeln(line.replaceFirst(RegExp('^file in '), 'File in '));
             // As in affectedBy, a new test can move others into this shard.
             await runAffected(options.totalShards > 1 ? null : files);
           });

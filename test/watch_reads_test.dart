@@ -38,11 +38,16 @@ void main() {
     await _pause();
     fixture.write('fixtures/user.json', '2');
     await expectRuns('json');
+    expect(watch.log, contains('fixtures/user.json changed'));
     expect(watch.log, contains('(1 of 6 test files)'));
 
     await _pause();
-    fixture.write('fixtures/all/two.txt', '2');
+    // An editor can write a backup next to it.
+    fixture
+      ..write('fixtures/all/two.txt~', '2')
+      ..write('fixtures/all/two.txt', '2');
     await expectRuns('list');
+    expect(watch.log, contains('File in fixtures/all/ changed'));
     await _pause();
     fixture.write('fixtures/all/one.txt', '2');
     await expectRuns('list');
@@ -52,6 +57,7 @@ void main() {
     await _pause();
     fixture.write('fixtures/deep/er/one.txt', '2');
     await expectRuns('tree');
+    expect(watch.log, contains('File in fixtures/deep/ changed'));
     await _pause();
     fixture.write('fixtures/new/later.txt', '1');
     await expectRuns('missing');
