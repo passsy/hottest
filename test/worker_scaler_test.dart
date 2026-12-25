@@ -92,6 +92,38 @@ MemFree:        16000000 kB
     expect(decide(workers: 13, cpuCores: 0.1, systemCpuCores: 17.5).delta, -3);
   });
 
+  test('--watch resumes the workers it paused, though memory allows no new one', () {
+    final scaler = createWorkerScaler(
+      resourceMonitor: ResourceMonitor(clock: Stopwatch(), liveWorkers: () => const [], processors: 16),
+      keepsWorkers: true,
+      isFlutter: true,
+      options: Options.parse(const ['--watch'], environment: const {}),
+      totalMemoryBytes: 16 * gb,
+    )!;
+    expect(scaler.targetCpuShare, 0.80);
+    ScaleDecision decide(int elapsedMs, {required int active, required int live, MemoryPressure? pressure}) =>
+        scaler.decide(
+          elapsedMs: elapsedMs,
+          activeWorkers: active,
+          liveWorkerCount: live,
+          remainingWorkMs: 1200000,
+          samples: [
+            for (final tMs in [elapsedMs - 1000, elapsedMs])
+              _sample(
+                tMs: tMs,
+                cpuCores: 2,
+                rssBytes: 6 * gb,
+                workerCount: live,
+                availableMemoryBytes: 3 * gb,
+                memoryPressure: pressure ?? MemoryPressure.normal,
+              ),
+          ],
+        );
+    expect(decide(6000, active: 6, live: 9).delta, greaterThanOrEqualTo(3));
+    // Paused ones hold memory, they go before any that runs tests.
+    expect(decide(20000, active: 6, live: 9, pressure: MemoryPressure.warn), (delta: 0, retireParked: true));
+  });
+
   test('does not scale up during warmup or when CPU is already saturated', () {
     final scaler = AdaptiveWorkerScaler(processors: 18, baseWorkers: 13, totalMemoryBytes: 64 * gb, isFlutter: true);
     final lowCpuSamples = [
@@ -1288,13 +1320,6 @@ MemFree:        16000000 kB
       ),
       isTrue,
     );
-
-    // shouldRetireParkedWorker honors keepsWorkers.
-    concurrency.retireParked = true;
-    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: false), isTrue);
-    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: true), isFalse);
-    concurrency.retireParked = false;
-    expect(shouldRetireParkedWorker(concurrency, keepsWorkers: false), isFalse);
 
     // createWorkerScaler wiring for watch/non-watch, Flutter/Dart, and memoryGuard.
     expect(
