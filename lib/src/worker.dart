@@ -1155,6 +1155,10 @@ Future<void> _runWorker(
           // It may have loaded fonts before it ended.
           _fontSources.add(file);
         }
+        if (_recorder != null) {
+          // What it read went with it.
+          _addReads(file, const [], isComplete: false, declaring: true);
+        }
         _undeclarable[file] = '$error\nand alone in a fresh engine: $engineError\n$stack';
       } finally {
         // Declaration engines have no test profile to drain.
@@ -1649,6 +1653,10 @@ Future<void> _runWorker(
             isReplaced = true;
             // The engine may have loaded fonts before it ended.
             _fontSources.add(file);
+          }
+          if (engine == null && _recorder != null) {
+            // It ended before it told what it read. closeEngine tells for others.
+            _addReads(file, const [], isComplete: false, declaring: false);
           }
           try {
             await closeEngine();

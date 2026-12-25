@@ -83,7 +83,9 @@ void main() {
     watch.send('b runs');
     await watch.nextSummary(passed: 0, failed: 1, filter: 'b runs');
     fixture.write('lib/a.dart', 'int a() => 3;\n');
-    await watch.next('The change affects no test that matches the filter "b runs". Enter runs all matching tests.');
+    await watch.next(
+      'The change affects no test that matches the filter "b runs". Enter runs all matching tests, a runs all tests.',
+    );
 
     fixture.write('test/b_test.dart', _test('b'));
     await watch.nextSummary(passed: 1, filter: 'b runs');
@@ -91,6 +93,7 @@ void main() {
     fixture.write('test/a_test.dart', _test('a'));
     await watch.next('The change affects no test that matches');
     fixture.write('lib/unused.dart', 'int unused() => 2;\n');
+    await watch.next('The change affects no test');
     watch.send('runs');
     await watch.nextSummary(passed: 2, filter: 'runs');
     expect(fixture.runCounts(), {'a': 1, 'b': 1}, reason: watch.log);
@@ -298,6 +301,263 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     fixture.write('test/named_test.dart', _test('named', body: '// edited'));
     await watch.nextSummary(passed: 2);
     expect(fixture.runCounts().keys, containsAll(['named', 'drive']), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('reruns a test whose helper starts a program that another file names', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('lib/executable.dart', "import 'dart:io';\nString get executable => Platform.resolvedExecutable;\n")
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/other_test.dart', _test('other'))
+      ..write(
+        'test/drive_test.dart',
+        _test(
+          'drive',
+          imports: ['dart:io', 'package:fixture/executable.dart'],
+          body: "expect(() => Process.run(executable, ['bin/tool.dart']), isA<Function>());",
+        ),
+      );
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 3);
+    await watch.next('Watching ');
+    fixture.runCounts();
+
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'a': 1, 'drive': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('knows the imports of a file that changed while nothing imported it', () async {
+    final fixture = await _fixture();
+    final importsB = _test('a', imports: ['package:fixture/b.dart']);
+    fixture
+      ..write('lib/b.dart', 'int b() => 1;\n')
+      ..write('lib/c.dart', 'int c() => 1;\n')
+      ..write('test/a_test.dart', importsB)
+      ..write('test/c_test.dart', _test('c', imports: ['package:fixture/c.dart']))
+      ..write('test/other_test.dart', _test('other'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 3);
+    await watch.next('Watching ');
+
+    fixture.write('test/a_test.dart', _test('a'));
+    await watch.nextSummary(passed: 1);
+    fixture
+      ..write('lib/b.dart', "import 'c.dart';\nint b() => c();\n")
+      ..write('test/a_test.dart', importsB);
+    await watch.nextSummary(passed: 1);
+    fixture.runCounts();
+
+    fixture.write('lib/c.dart', 'int c() => 2;\n');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'a': 1, 'c': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('restarts for a test file that is renamed or deleted', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/old_test.dart', _test('old'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    fixture.runCounts();
+
+    File('${fixture.root}/test/old_test.dart').renameSync('${fixture.root}/test/new_test.dart');
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    expect(watch.log, isNot(contains('compile failed')));
+
+    File('${fixture.root}/test/new_test.dart').deleteSync();
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'a': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('restarts for a deleted test file together with a change that it imports', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/b_test.dart', _test('b', imports: ['package:fixture/a.dart']));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    fixture.runCounts();
+
+    File('${fixture.root}/test/a_test.dart').deleteSync();
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'b': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('runs a new test file once it compiles', () async {
+    final fixture = await _fixture();
+    fixture.write('test/a_test.dart', _test('a'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    fixture.write('test/new_test.dart', _test('new', body: 'missing();'));
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    fixture.write('test/new_test.dart', _test('new'));
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'a': 1, 'new': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('goes on when a given test file is deleted that did not compile', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/broken_test.dart', _test('broken', body: 'missing();'));
+    final watch = await fixture.watch(['--workers=1', 'test/a_test.dart', 'test/broken_test.dart']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    fixture.delete('test/broken_test.dart');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.nextSummary(passed: 1);
+    expect(watch.log, isNot(contains('restarting')));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('restarts for a renamed directory of tests', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/old/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/b_test.dart', _test('b'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+
+    Directory('${fixture.root}/test/old').renameSync('${fixture.root}/test/new');
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'a': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('waits for a fix when it restarts with a compile error', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/b_test.dart', _test('b', imports: ['package:fixture/a.dart']));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+
+    fixture.write('lib/a.dart', 'int a() => missing;\n');
+    await watch.next('compile failed');
+    File('${fixture.root}/test/a_test.dart').deleteSync();
+    await watch.next('compile failed, fix the error and press Enter.');
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    watch.send('');
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('compiles again once the only test file given is back', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']));
+    final watch = await fixture.watch(['--workers=1', 'test/a_test.dart']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    File('${fixture.root}/test/a_test.dart').deleteSync();
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.next('compile failed');
+    fixture.write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']));
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('restarts once for an asset that a test writes in every run', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('assets/a.txt', 'a')
+      ..write('build/unit_test_assets/assets/a.txt', 'a')
+      ..write(
+        'test/a_test.dart',
+        _test(
+          'a',
+          imports: ['dart:io'],
+          body: r"File('assets/${DateTime.now().microsecondsSinceEpoch}.txt').writeAsStringSync('');",
+        ),
+      );
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.next(RegExp(r'\.txt changed, restarting\.'));
+    await watch.next('changed again while tests ran, not restarting. Enter restarts with it.');
+    fixture.runCounts();
+    // Longer than a restart takes.
+    await Future<void>.delayed(const Duration(seconds: 4));
+    expect(fixture.runCounts(), isEmpty, reason: watch.log);
+
+    // A save restarts.
+    fixture.write('assets/a.txt', 'b');
+    await watch.next('a.txt changed, restarting.');
+    await watch.next('Watching ');
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('quits when q is typed in the run before a restart', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('assets/a.txt', 'a')
+      ..write('build/unit_test_assets/assets/a.txt', 'a')
+      ..write(
+        'test/a_test.dart',
+        _test(
+          'a',
+          imports: ['dart:io'],
+          body:
+              "File('assets/a.txt').writeAsStringSync('b');"
+              'await Future<void>.delayed(const Duration(seconds: 2));',
+        ),
+      );
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.next('a.txt changed, restarting.');
+    expect(await watch.quit(), 0, reason: watch.log);
+    expect(fixture.runCounts(), {'a': 1}, reason: watch.log);
+  });
+
+  test('quits when q is typed during a restart', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('assets/a.txt', 'a')
+      ..write('build/unit_test_assets/assets/a.txt', 'a')
+      ..write('test/a_test.dart', _test('a'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.write('assets/a.txt', 'b');
+    await watch.next('a.txt changed, restarting.');
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

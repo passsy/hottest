@@ -268,6 +268,85 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   }, testOn: '!windows');
 
+  test('notices the file that a symlink leads to once it exists', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('one/data.txt', '1')
+      ..write('test/none_test.dart', _test('none'))
+      ..write('test/dangling_test.dart', _test('dangling', body: "File('fixtures/dangling').existsSync();"))
+      ..write('test/circle_test.dart', _test('circle', body: "File('fixtures/circle').existsSync();"))
+      ..write('test/nested_test.dart', _test('nested', body: "File('fixtures/link/new/later.txt').existsSync();"));
+    Link('${fixture.root}/fixtures/link').createSync('../one', recursive: true);
+    Link('${fixture.root}/fixtures/dangling').createSync('../missing.txt');
+    Link('${fixture.root}/fixtures/circle').createSync('circle');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 4);
+    await watch.next('Watching ');
+    fixture.runCounts();
+
+    await _pause();
+    fixture.write('missing.txt', '1');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'dangling': 1}, reason: watch.log);
+    await _pause();
+    fixture.write('one/new/later.txt', '1');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'nested': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  }, testOn: '!windows');
+
+  test('runs a file again whose tearDownAll crashed while the next one waited', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('down.txt', '0')
+      ..write('test/b_test.dart', _test('b'))
+      ..write('test/a_test.dart', """
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() {
+    if (File('down.txt').readAsStringSync() == '0') exit(3);
+  });
+  test('a', () => recordRun('a'));
+}
+""");
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    await _pause();
+    fixture.write('down.txt', '1');
+    await watch.next('down.txt changed');
+    await watch.next('1 passed');
+    expect(fixture.runCounts().keys, contains('a'), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('--isolation=test: runs a test again that ended its isolate', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('kill.txt', '0')
+      ..write('test/none_test.dart', _test('none'))
+      ..write(
+        'test/kill_test.dart',
+        "import 'dart:isolate';\n${_test('kill', body: """
+if (File('kill.txt').readAsStringSync() == '0') {
+      Isolate.current.kill(priority: Isolate.immediate);
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }""")}",
+      );
+    final watch = await fixture.watch(['--workers=1', '--isolation=test']);
+    await watch.nextSummary(passed: 1, failed: 1);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    await _pause();
+    fixture.write('kill.txt', '1');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'kill': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('a tool that writes into a hidden directory reruns nothing', () async {
     final fixture = await _fixture();
     fixture
@@ -558,6 +637,13 @@ void main() {
       expect(fixture.runCounts(), {'golden': 1}, reason: watch.log);
       expect(File('${fixture.root}/test/image.png').readAsStringSync(), content);
     }
+    expect(watch.log, isNot(contains('did not rerun')));
+    // No test deletes its golden. Writing it again reruns nothing.
+    fixture.delete('test/image.png');
+    await watch.nextSummary(passed: 1);
+    await Future<void>.delayed(const Duration(seconds: 3));
+    expect(fixture.runCounts(), {'golden': 1}, reason: watch.log);
+    expect(File('${fixture.root}/test/image.png').readAsStringSync(), '3');
     expect(await watch.quit(), 0, reason: watch.log);
   }, skip: skipWithoutFlutter);
 

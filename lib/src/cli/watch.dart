@@ -32,11 +32,24 @@ import 'package:hottest/src/test_report.dart';
 /// dependencies, the pub cache and the Flutter SDK. A changed lockfile or
 /// package config restarts compiler and workers.
 Future<void> runWatch(Options options) async {
-  final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).asBroadcastStream();
+  // Paused between sessions, so what is typed then waits for the next one.
+  final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen(null)..pause();
   var filter = options.name;
   final dill = watchDill();
+  var isRestart = false;
   while (true) {
-    final session = await watchSession(options, input, filter, dill);
+    ({String? filter, bool restart}) session;
+    try {
+      session = await watchSession(options, input, filter, dill);
+    } on CompileError catch (error) {
+      if (!isRestart) {
+        rethrow;
+      }
+      stdout.writeln('$error\ncompile failed, fix the error and press Enter. q quits.');
+      final line = await _nextLine(input);
+      session = (filter: _filterFrom(line, filter), restart: line != 'q');
+    }
+    isRestart = true;
     filter = session.filter;
     if (!session.restart) {
       if (dill.path != '$outDir/watch.dill') {
@@ -55,12 +68,36 @@ Future<void> runWatch(Options options) async {
   }
 }
 
+/// The next line of [input], which is paused before and after.
+Future<String> _nextLine(StreamSubscription<String> input) {
+  final next = Completer<String>();
+  input
+    ..onData((line) {
+      input.pause();
+      next.complete(line);
+    })
+    ..resume();
+  return next.future;
+}
+
+/// The name filter after typing [line], with [current] before.
+String? _filterFrom(String line, String? current) => switch (line) {
+  'a' => null,
+  '' || 'q' => current,
+  _ => line,
+};
+
 /// The changes hot reloaded into the workers of this watch session, in
 /// order: copies of the deltas, as the compiler writes the next one to the
 /// same file. A worker that starts later, like a fresh one for a test that
 /// failed, starts from the kernel of the session and reloads these first, so
 /// it runs the code as it is now.
 final hotReloads = <String>[];
+
+/// Asset paths that restarted a session because they changed while its tests
+/// ran, and their directories for the new files there. Tests write some of
+/// them in every run, a restart for each would never end.
+final assetsChangedByRuns = <String>{};
 
 /// Locks this process holds while it runs, see [watchDill].
 final heldLocks = <RandomAccessFile>[];
@@ -85,7 +122,7 @@ File watchDill() {
 
 Future<({String? filter, bool restart})> watchSession(
   Options options,
-  Stream<String> input,
+  StreamSubscription<String> input,
   String? initialFilter,
   File dill,
 ) async {
@@ -102,7 +139,7 @@ Future<({String? filter, bool restart})> watchSession(
 
 Future<({String? filter, bool restart})> _watchSession(
   Options options,
-  Stream<String> input,
+  StreamSubscription<String> input,
   String? initialFilter,
   File dill,
   StatusLine status,
@@ -140,8 +177,10 @@ Future<({String? filter, bool restart})> _watchSession(
   final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
   status.clear();
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
-  // shortcut: a broken file stays out until the watcher restarts.
   reportBroken(broken);
+  // They stay out until they change, which restarts the session.
+  // shortcut: not for a change of a file that only they import.
+  final brokenContents = {for (final file in broken.keys) File(file).absolute.uri.toFilePath(): _contentOf(file)};
   final generatedDirectory = Directory.current.uri.resolve('$outDir/').toFilePath();
   // The compiled content of the project's files, path dependencies
   // included, to see what a change does to variables hot reload keeps.
@@ -271,7 +310,8 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   var filter = initialFilter;
-  String enterRunsAll() => 'Enter runs all ${filter == null ? '' : 'matching '}tests.';
+  String enterRunsAll() =>
+      filter == null ? 'Enter runs all tests.' : 'Enter runs all matching tests, a runs all tests.';
   // Names of tests, and files for their tearDownAll, that failed in the last
   // run they were part of.
   final failedTests = <String>{};
@@ -281,7 +321,8 @@ Future<({String? filter, bool restart})> _watchSession(
   // last run started and ended.
   var isRunning = false;
   var runStart = DateTime.now();
-  var runEnd = runStart;
+  // Null until the first run ended.
+  DateTime? runEnd;
   // Set once the initial run completes and the watch prompt is shown.
   var isWatching = false;
   // Soft-cancellation handle for the currently running pool.runAll, if any.
@@ -337,17 +378,15 @@ Future<({String? filter, bool restart})> _watchSession(
   // Also without a rerun, as the next run would look for the tests of before.
   var needsNewWorkers = false;
 
-  /// Whether the run that goes on or ended just now can have changed [path].
+  /// Whether a run can have changed [path].
   bool isOfRun(String path) {
-    if (isRunning) {
+    final end = runEnd;
+    if (isRunning || end == null) {
       return true;
     }
-    final at = _changedAt(path);
-    if (at != null && at.isAfter(runEnd)) {
-      return false;
-    }
     // An event can be late.
-    return (at != null && !at.isBefore(runStart)) || DateTime.now().difference(runEnd) < const Duration(seconds: 1);
+    final at = _changedAt(path);
+    return at == null ? DateTime.now().difference(end) < const Duration(seconds: 1) : !at.isAfter(end);
   }
 
   bool isUnchangedRead(String path, _ReadChange change) {
@@ -403,6 +442,12 @@ Future<({String? filter, bool restart})> _watchSession(
       includeDeclaring: anyDeclaring,
     );
   }
+
+  /// Whether the tests can have updated the golden at [path]. They delete none.
+  bool isGoldenUpdate(String path, _ReadChange change, Map<String, bool> readers) =>
+      path.toLowerCase().endsWith('.png') &&
+      FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound &&
+      isChangeOfRun(path, change, readers);
 
   bool isKnownWriter(String source, String path, _ReadChange change) {
     if (writers.contains((source: source, target: path, isCreated: false))) {
@@ -538,8 +583,8 @@ Future<({String? filter, bool restart})> _watchSession(
         final readers = expandedReadersOf(path, change);
         final ranReaders = readers.keys.where(ranFiles.contains).toList();
         if (ranReaders.isEmpty) return;
+        if (isGoldenUpdate(path, change, readers)) return;
         final ofRun = isChangeOfRun(path, change, readers);
-        if (ofRun && path.toLowerCase().endsWith('.png')) return;
         if (ofRun && ranReaders.every((source) => isKnownWriter(source, path, change))) return;
         outdated.add(_relative(path));
       });
@@ -616,6 +661,7 @@ Future<({String? filter, bool restart})> _watchSession(
         }
       }
       final changeOfRun = isChangeOfRun(path, change, readers);
+      final isGolden = isGoldenUpdate(path, change, readers);
       readers.forEach((source, declaring) {
         if (changedConfigs.contains(source)) {
           return;
@@ -629,12 +675,11 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         if (willRun != null && !willRun.contains(source)) {
-          // An image written while its test file ran is a golden update, not a save.
-          final isGolden = path.toLowerCase().endsWith('.png');
-          if (isGolden || isKnownWriter(source, path, change) || reruns.contains(source)) {
-            if (!isGolden) {
-              markWriter(source, path, change);
-            }
+          if (isGolden) {
+            return;
+          }
+          if (isKnownWriter(source, path, change) || reruns.contains(source)) {
+            markWriter(source, path, change);
             skipped[source] = path;
             return;
           }
@@ -717,6 +762,9 @@ Future<({String? filter, bool restart})> _watchSession(
         carriedFiles.addAll(incompleteFiles);
         carriedFromFullRun = false;
       }
+    } else if (files.any(pool.undeclarable.containsKey)) {
+      // Reported when it did not declare its tests.
+      watchReads();
     } else {
       final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
       stdout.writeln('The change affects no test$matching. ${enterRunsAll()}');
@@ -756,10 +804,10 @@ Future<({String? filter, bool restart})> _watchSession(
       if (readers.isEmpty) {
         continue;
       }
-      final ofRun = isChangeOfRun(path, change, readers);
-      if (ofRun && path.toLowerCase().endsWith('.png')) {
+      if (isGoldenUpdate(path, change, readers)) {
         continue;
       }
+      final ofRun = isChangeOfRun(path, change, readers);
       final triggers = readers.keys.any(
         (source) => !ofRun || (!isKnownWriter(source, path, change) && !reruns.contains(source)),
       );
@@ -783,6 +831,68 @@ Future<({String? filter, bool restart})> _watchSession(
         null => false,
       };
 
+  // Whether an asset changed that the session did not restart for.
+  var hasOldAssets = false;
+  void onAssetChange(String path) {
+    final directory = File(path).parent.path;
+    if (!isOfRun(path)) {
+      assetsChangedByRuns.remove(path);
+      if (!assetFiles.contains(path)) {
+        assetsChangedByRuns.remove(directory);
+      }
+    } else if (assetsChangedByRuns.contains(path) ||
+        (!assetFiles.contains(path) && assetsChangedByRuns.contains(directory))) {
+      if (!hasOldAssets) {
+        stdout.writeln('${baseName(path)} changed again while tests ran, not restarting. Enter restarts with it.');
+      }
+      hasOldAssets = true;
+      return;
+    } else {
+      assetsChangedByRuns.addAll([path, directory]);
+    }
+    stdout.writeln('${baseName(path)} changed, restarting.');
+    restartWorkers();
+  }
+
+  final knownTests = testFiles.map(pathOf).toSet();
+  // Whether test files came or went since the session started.
+  var hasOtherTestFiles = false;
+
+  Set<String> goneTests() => {
+    for (final path in knownTests)
+      if (!File(path).existsSync()) path,
+  };
+
+  /// Notes the test files that are [gone], and of [paths] those that are new
+  /// or did not compile when the session started.
+  void findOtherTestFiles(Set<String> paths, Set<String> gone) {
+    if (paths.any(
+      (it) => !gone.contains(it) && brokenContents.containsKey(it) && brokenContents[it] != _contentOf(it),
+    )) {
+      hasOtherTestFiles = true;
+    }
+    // Not the empty file an editor creates first, it would not compile.
+    final hasNew = paths.any(
+      (it) => !knownTests.contains(it) && it.endsWith('_test.dart') && (_contentOf(it)?.contains('main(') ?? false),
+    );
+    if (gone.isEmpty && !hasNew) {
+      return;
+    }
+    try {
+      final selected = selectTestFiles(options).map(pathOf).toSet();
+      hasOtherTestFiles |=
+          selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
+    } on Exception {
+      // The only test file given on the command line is gone, or one of them
+      // just now. Its tests stay as they were.
+    }
+  }
+
+  void restartForTestFiles() {
+    stdout.writeln('Test files were added, removed or fixed, restarting.');
+    restartWorkers();
+  }
+
   Timer? debounce;
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
@@ -795,8 +905,7 @@ Future<({String? filter, bool restart})> _watchSession(
     // A new file in an asset directory may be a new asset.
     final isAsset = assetFiles.contains(path) || assetDirectories.contains(File(path).parent.path);
     if (isAsset) {
-      stdout.writeln('${baseName(path)} changed, restarting.');
-      restartWorkers();
+      onAssetChange(path);
       return;
     }
     final target = links[inRealDirectory(path)];
@@ -809,11 +918,14 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     final isDart = path.endsWith('.dart');
+    // A renamed directory is one event, without its files.
+    final directory = withSeparator(File(path).absolute.path);
+    final isTestDirectory = knownTests.any((it) => it.startsWith(directory));
     // A directory is also modified when something in it is, which has an event
     // of its own.
     final canBeRead =
         (isStructural || !isDirectory) && reads.isInScope(path) && !isFromBefore(path) && !isHandled(path);
-    if (isDart) {
+    if (isDart || isTestDirectory) {
       final file = File(path).absolute.path;
       if (isOfRun(path) && !(changed.contains(file) && !changedInRun.contains(file))) {
         changedInRun.add(file);
@@ -825,7 +937,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (canBeRead) {
       onReadChange(path, isStructural: isStructural);
     }
-    if (!isDart && !canBeRead) {
+    if (!isDart && !isTestDirectory && !canBeRead) {
       return;
     }
     debounce?.cancel();
@@ -864,6 +976,10 @@ Future<({String? filter, bool restart})> _watchSession(
             ..addAll(sourcesOfFile[realPath(path)] ?? const {});
         }
         changed.clear();
+        final gone = goneTests();
+        findOtherTestFiles(pending, gone);
+        // The compiler still has the gone ones, but can't read them again.
+        pending.removeWhere((it) => gone.contains(it) || !it.endsWith('.dart'));
         // Only files the tests compile from matter, a new file is in an
         // import. Not checked before, as the compile that ended just now can
         // have added it. A failed one can wait for a file it does not know.
@@ -874,6 +990,10 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         if (pending.isEmpty) {
+          if (hasOtherTestFiles) {
+            restartForTestFiles();
+            return;
+          }
           final paths = [
             for (final MapEntry(key: path, value: change) in readChanges.entries)
               if (!isUnchangedRead(path, change) && readersOf(path, change).isNotEmpty) _relative(path),
@@ -923,6 +1043,11 @@ Future<({String? filter, bool restart})> _watchSession(
         final stopwatch = Stopwatch()..start();
         final delta = await compiler.recompile(entry, [for (final path in paths) ...urisOf(path)]);
         if (delta == null) {
+          // The program still imports it when it imports a change.
+          if (gone.isNotEmpty && hasOtherTestFiles) {
+            restartForTestFiles();
+            return;
+          }
           // A package missing from the package config fails the compile
           // far from the cause, the user may not have seen the hint at the
           // pubspec save.
@@ -948,6 +1073,11 @@ Future<({String? filter, bool restart})> _watchSession(
           restartWorkers();
           return;
         }
+        if (hasOtherTestFiles) {
+          compiler.reject();
+          restartForTestFiles();
+          return;
+        }
         final compileMs = stopwatch.elapsedMilliseconds;
         // Nothing of the program before needs a new file, and what imports it
         // now changed too.
@@ -967,7 +1097,11 @@ Future<({String? filter, bool restart})> _watchSession(
           restartWorkers();
           return;
         }
+        final known = compiler.sourcePaths.toSet();
         compiler.accept();
+        // The VM keeps a library that nothing imports, as it was. One that is
+        // imported again can have changed since.
+        final imported = compiler.sourcePaths.toSet().difference(known);
         pending.clear();
         final copy = File('${dill.path}.reload-${hotReloads.length}.dill');
         cloneOrCopy(File(delta), copy.path);
@@ -999,7 +1133,7 @@ Future<({String? filter, bool restart})> _watchSession(
           await runAffected(files);
         });
         if (!done.isCompleted) {
-          await updateGraph(before, paths);
+          await updateGraph(before, {...paths, ...imported});
         }
       });
     });
@@ -1025,7 +1159,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // files outside any package (such as test files in test/, e2e/ or elsewhere).
   watchNewRoots = () {
     // A watch does not follow a symlink in its directory.
-    final paths = {...compiler.sourcePaths, ...sourcesOfFile.keys};
+    final paths = {...compiler.sourcePaths, ...sourcesOfFile.keys, ...brokenContents.keys};
     final roots = watchRoots(
       paths,
       packageRootOf: packages.rootOf,
@@ -1070,6 +1204,7 @@ Future<({String? filter, bool restart})> _watchSession(
   };
 
   /// Watches what the tests read, where no watch above does.
+  var isWatchErrorReported = false;
   watchReads = () {
     final directories = <String>{};
     final trees = [
@@ -1096,7 +1231,12 @@ Future<({String? filter, bool restart})> _watchSession(
             .listen(
               onChange,
               // Linux limits how many directories a user can watch.
-              onError: (Object error) => stdout.writeln('Can not watch ${_relative(directory)}: $error'),
+              onError: (Object error) {
+                if (!isWatchErrorReported) {
+                  isWatchErrorReported = true;
+                  stdout.writeln('Can not watch ${_relative(directory)} and maybe more: $error');
+                }
+              },
               // Deleted, it can come back.
               onDone: () => watchedDirectories.remove(directory),
             ),
@@ -1153,13 +1293,20 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
-  subscriptions.add(
-    input.listen((line) {
+  var quits = false;
+  input
+    ..onData((line) {
       if (line == 'q') {
+        // Also while the last run before a restart goes on.
+        quits = true;
         activeRun?.cancel('quit');
         if (!done.isCompleted) {
           done.complete(false);
         }
+        return;
+      }
+      if (done.isCompleted) {
+        filter = _filterFrom(line, filter);
         return;
       }
       if (isWatching && activeRun != null && !activeRun!.isCancelled) {
@@ -1167,8 +1314,10 @@ Future<({String? filter, bool restart})> _watchSession(
       }
       serialize(() async {
         // Not before, a run that is still going has the filter before.
-        if (line.isNotEmpty) {
-          filter = line;
+        filter = _filterFrom(line, filter);
+        if (hasOldAssets) {
+          restartWorkers();
+          return;
         }
         carriedFiles.clear();
         carriedFromFullRun = false;
@@ -1181,8 +1330,8 @@ Future<({String? filter, bool restart})> _watchSession(
           await runAndUpdateGraph();
         });
       });
-    }),
-  );
+    })
+    ..resume();
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     await runAndUpdateGraph();
@@ -1199,11 +1348,15 @@ Future<({String? filter, bool restart})> _watchSession(
   subscriptions
     ..add(File(lockfilePath).parent.watch().listen(onDependencies))
     ..add(File(packageConfigPath).parent.watch().listen(onDependencies));
-  stdout.writeln(
-    'Watching ${watchedRoots.length} package roots. Enter reruns, typing text sets the name filter, q quits.',
-  );
+  if (!done.isCompleted) {
+    stdout.writeln(
+      'Watching ${watchedRoots.length} package roots. '
+      'Enter reruns, a + Enter runs all tests, q + Enter quits, any other text filters by name.',
+    );
+  }
 
   final restart = await done.future;
+  input.pause();
   debounce?.cancel();
   for (final subscription in subscriptions) {
     await subscription.cancel();
@@ -1211,7 +1364,7 @@ Future<({String? filter, bool restart})> _watchSession(
   await busy;
   await pool.exit();
   await compiler.quit();
-  return (filter: filter, restart: restart);
+  return (filter: filter, restart: restart && !quits);
 }
 
 /// How a file changed that tests can read: with everything below it, when the

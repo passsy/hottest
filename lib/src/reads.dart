@@ -55,7 +55,7 @@ final class ReadRecorder extends IOOverrides {
   final List<String> _roots;
   final Set<(ReadKind, String)> _reads = {};
 
-  /// The working directories since [resetDirectory]. A relative path belongs
+  /// The working directories since [resetDirectory] or [take]. A relative path belongs
   /// to the one at the time of the read, which nothing tells.
   final Set<String> _workingDirectories = {};
 
@@ -93,6 +93,7 @@ final class ReadRecorder extends IOOverrides {
           if (_normalized(directory, path) case final normalized? when isReadInScope(normalized, _roots))
             (kind, normalized),
     };
+    resetDirectory();
     if (reads.length <= _rawLimit && inScope.length <= _limit) {
       return (reads: inScope.toList(), isComplete: true);
     }

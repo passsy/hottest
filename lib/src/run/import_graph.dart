@@ -112,6 +112,9 @@ class ImportGraph {
 
 final _startsIsolate = RegExp('spawnHybrid|spawnUri');
 final _startsProcess = RegExp(r'\bProcess\s*\.\s*(run|start)');
+// Not when a string names the executable. Another file can name one in a
+// variable.
+final _startsUnknownProcess = RegExp(r'''\bProcess\s*\.\s*(run|start)(Sync)?\b(?!\s*\(\s*r?('[^'$]*'|"[^"$]*"))''');
 final _dartExecutable = RegExp(
   r'''resolvedExecutable|Platform\s*\.\s*executable|['"/\\](dart|flutter)(\.exe|\.bat)?['"]''',
 );
@@ -119,7 +122,9 @@ final _dartExecutable = RegExp(
 /// Whether [source] starts another Dart program, whose imports no graph of
 /// this one has.
 ///
-/// shortcut: a text search, which misses an executable that another file
-/// names. Enter reruns those tests.
+/// shortcut: a text search, which misses a script or tool that starts one.
+/// Enter reruns those tests.
 bool startsDartProgram(String source) =>
-    _startsIsolate.hasMatch(source) || (_startsProcess.hasMatch(source) && _dartExecutable.hasMatch(source));
+    _startsIsolate.hasMatch(source) ||
+    _startsUnknownProcess.hasMatch(source) ||
+    (_startsProcess.hasMatch(source) && _dartExecutable.hasMatch(source));

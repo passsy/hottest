@@ -1163,6 +1163,10 @@ Future<void> _runWorker(
           // It may have loaded fonts before it ended.
           _fontSources.add(file);
         }
+        if (_recorder != null) {
+          // What it read went with it.
+          _addReads(file, const [], isComplete: false, declaring: true);
+        }
         _undeclarable[file] = '$error\nand alone in a fresh engine: $engineError\n$stack';
       } finally {
         // Declaration engines have no test profile to drain.
@@ -1658,6 +1662,10 @@ Future<void> _runWorker(
             // The engine may have loaded fonts before it ended.
             _fontSources.add(file);
           }
+          if (engine == null && _recorder != null) {
+            // It ended before it told what it read. closeEngine tells for others.
+            _addReads(file, const [], isComplete: false, declaring: false);
+          }
           try {
             await closeEngine();
           } on Object {
@@ -1987,7 +1995,7 @@ final class ReadRecorder extends IOOverrides {
   final List<String> _roots;
   final Set<(ReadKind, String)> _reads = {};
 
-  /// The working directories since [resetDirectory]. A relative path belongs
+  /// The working directories since [resetDirectory] or [take]. A relative path belongs
   /// to the one at the time of the read, which nothing tells.
   final Set<String> _workingDirectories = {};
 
@@ -2025,6 +2033,7 @@ final class ReadRecorder extends IOOverrides {
           if (_normalized(directory, path) case final normalized? when isReadInScope(normalized, _roots))
             (kind, normalized),
     };
+    resetDirectory();
     if (reads.length <= _rawLimit && inScope.length <= _limit) {
       return (reads: inScope.toList(), isComplete: true);
     }

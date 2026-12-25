@@ -71,7 +71,7 @@ class Worker {
       if (tearingDown != null) {
         tearDownCrashes.add((file: tearingDown, exitCode: code, log: _log.toString()));
       }
-      if (lastFile case final file? when _exiting == null) {
+      if (_tearingDown ?? lastFile case final file? when _exiting == null) {
         // What it read went with it.
         fileReads?.addUnknown(file);
       }
