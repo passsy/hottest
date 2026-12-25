@@ -1402,13 +1402,12 @@ class WorkerPool {
   /// no longer declares and the workers need to start again to report it.
   Future<List<String>?> redeclare() async {
     final all = await Future.wait(_workers.map((w) => w.redeclare()));
-    final known = {for (final declaration in declarations) splitTestName(declaration.name).$1};
     final declared = {
       for (final it in all)
         for (final declaration in it.tests) splitTestName(declaration.name).$1,
     };
-    // Files only workers that are gone had declared.
-    final missing = known.difference(declared);
+    // Files only workers that are gone had declared, also without a test so far.
+    final missing = allFiles.toSet().difference(declared);
     if (missing.isNotEmpty) {
       all.add(await _workers.first.declare(missing));
     }
