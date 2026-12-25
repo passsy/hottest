@@ -77,6 +77,56 @@ String withSeparator(String path) {
   return path.endsWith(separator) ? path : '${withoutSlash(path)}$separator';
 }
 
+/// [path] without symlinks, also when the file or a directory on the way to it
+/// does not exist, or a symlink leads to nothing.
+String realPath(String path) => _realPath(path, 0);
+
+String _realPath(String path, int followed) {
+  try {
+    return File(path).resolveSymbolicLinksSync();
+  } on FileSystemException {
+    final it = _inRealDirectory(path, followed);
+    // Symlinks can lead to each other in a circle.
+    final target = followed < 40 ? _targetOf(it) : null;
+    return target == null ? it : _realPath(target, followed + 1);
+  }
+}
+
+/// [path] without symlinks on the way to it, which it can be itself.
+String inRealDirectory(String path) => _inRealDirectory(path, 0);
+
+String _inRealDirectory(String path, int followed) {
+  final parent = File(path).parent.path;
+  return parent == path ? path : '${withSeparator(_realPath(parent, followed))}${baseName(path)}';
+}
+
+/// Where the symlink at [path] leads, null when it is none, also by now.
+String? _targetOf(String path) {
+  try {
+    final link = Link(path);
+    return withoutSlash(link.uri.resolveUri(Uri.file(link.targetSync())).toFilePath());
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// The symlinks on the way to [path], by where they are on disk, also those
+/// that another one leads to.
+Set<String> linksTo(String path) {
+  final links = <String>{};
+  void find(String path) {
+    for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
+      final link = inRealDirectory(it);
+      if (_targetOf(link) case final target? when links.add(link)) {
+        find(target);
+      }
+    }
+  }
+
+  find(path);
+  return links;
+}
+
 /// The last segment of a file path, after either separator on Windows.
 String baseName(String path) => path.split(Platform.isWindows ? RegExp(r'[/\\]') : RegExp('/')).last;
 

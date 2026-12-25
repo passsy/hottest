@@ -1,0 +1,114 @@
+import 'dart:io';
+
+import 'package:hottest/src/project/paths.dart';
+import 'package:hottest/src/reads.dart';
+
+/// What the tests of this watch session read by path, null without one.
+FileReads? fileReads;
+
+/// The files and directories that tests read by their path, as the workers
+/// report them.
+class FileReads {
+  /// Changes count below [roots], also by their paths without symlinks.
+  FileReads(Iterable<String> roots)
+    : roots = {
+        for (final root in roots) ...[root, realPath(root)],
+      }.toList();
+
+  final List<String> roots;
+
+  /// The test files and configs that read something, and whether they did
+  /// while they declared their tests. A read is never forgotten: a needless
+  /// rerun costs less than a missed one.
+  ///
+  /// shortcut: new names in every run add up for the whole session. Forget the
+  /// oldest once tens of thousands of them make it slow.
+  final Map<(ReadKind, String), Map<String, bool>> _readers = {};
+
+  /// Those that read too much to tell, or ended before they told.
+  final Set<String> _unknown = {};
+
+  /// Those that did so while they declared their tests.
+  final Set<String> _unknownDeclaring = {};
+
+  /// Adds one entry of the `reads` of a worker.
+  void add(Map<Object?, Object?> message) {
+    final source = message['source']! as String;
+    final isDeclaring = message['declaring']! as bool;
+    void addTo(Map<String, bool> readers) =>
+        readers.update(source, (before) => before || isDeclaring, ifAbsent: () => isDeclaring);
+    if (message['isComplete'] == false) {
+      (isDeclaring ? _unknownDeclaring : _unknown).add(source);
+    }
+    for (final kind in ReadKind.values) {
+      for (final path in (message[kind.name]! as List).cast<String>()) {
+        addTo(_readers[(kind, path)] ??= {});
+        // Resolved each time, as a symlink can lead to another place now.
+        final real = realPath(path);
+        if (real != path) {
+          addTo(_readers[(kind, real)] ??= {});
+          for (final link in linksTo(path).where(isInScope)) {
+            addTo(_readers[(ReadKind.path, link)] ??= {});
+          }
+        }
+      }
+    }
+  }
+
+  /// Any change can matter to [source] until it runs again.
+  void addUnknown(String source) => _unknown.add(source);
+
+  /// Those of [sources] that currently have unknown reads.
+  Set<String> unknownOf(Iterable<String> sources) => {
+    for (final source in sources)
+      if (_unknown.contains(source)) source,
+  };
+
+  /// All tests of [sources] run now and tell anew what they read.
+  void forgetUnknown(Iterable<String> sources) => _unknown.removeAll(sources);
+
+  /// All files declare their tests in new workers now.
+  void forgetUnknownDeclaring() => _unknownDeclaring.clear();
+
+  /// Whether any change can matter, not only one of [paths].
+  bool get hasUnknown => _unknown.isNotEmpty || _unknownDeclaring.isNotEmpty;
+
+  /// Everything read so far.
+  Iterable<(ReadKind, String)> get paths => _readers.keys;
+
+  bool isInScope(String path) => isReadInScope(path, roots) || isReadInScope(realPath(path), roots);
+
+  /// The test files and configs that a change of [path] can matter to, and
+  /// whether it can change the tests they declare. [isStructural] when it was
+  /// created, deleted or moved, with everything below it.
+  Map<String, bool> readersOf(String path, {required bool isStructural, required bool isDirectory}) {
+    bool isVisible(String directory, String path) => isVisibleBelow(directory, path, isDirectory: isDirectory);
+    final readers = <String, bool>{};
+    void addAll(Map<String, bool>? some) =>
+        some?.forEach((source, isDeclaring) => readers[source] = isDeclaring || (readers[source] ?? false));
+    if (roots.any((it) => isVisible(it, path) || isVisible(it, realPath(path)))) {
+      addAll({for (final source in _unknown) source: false, for (final source in _unknownDeclaring) source: true});
+    }
+    for (final changed in {path, realPath(path)}) {
+      for (final kind in ReadKind.values) {
+        addAll(_readers[(kind, changed)]);
+      }
+      addAll(_readers[(ReadKind.list, File(changed).parent.path)]);
+      for (var it = changed; it != File(it).parent.path; it = File(it).parent.path) {
+        final directory = File(it).parent.path;
+        if (isVisible(directory, changed)) {
+          addAll(_readers[(ReadKind.tree, directory)]);
+        }
+      }
+      if (isStructural) {
+        final below = withSeparator(changed);
+        for (final MapEntry(key: (_, read), value: some) in _readers.entries) {
+          if (read.startsWith(below)) {
+            addAll(some);
+          }
+        }
+      }
+    }
+    return readers;
+  }
+}
