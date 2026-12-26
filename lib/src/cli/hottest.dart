@@ -37,6 +37,8 @@ Select tests
 
 Run
   --watch                       Keep running: hot reload saved files and rerun.
+                                In a pipe or file, each run ends with a line
+                                that says done.
   -j, --workers=<n>             Maximum workers. Low memory can reduce this.
                                 Default starts at 3 per 4 cores and adapts.
                                 Watch mode aims for 80% of the CPU.

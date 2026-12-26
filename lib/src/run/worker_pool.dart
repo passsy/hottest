@@ -328,7 +328,7 @@ class WorkerPool {
     if (seed != null) {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
     }
-    final progress = createProgress(workers: slots, timeline: _options.liveTimeline);
+    final progress = createProgress(workers: slots, timeline: _options.liveTimeline, watch: _options.watch);
     // Fixed worker counts and watch runs have no adaptive sampler.
     ResourceMonitor? displayMonitor;
     final Map<int, TestResult> results;

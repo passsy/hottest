@@ -222,6 +222,79 @@ void main() {
       ]);
     });
 
+    test('of --watch, it is short', () async {
+      final watch = WatchLogProgress(sink, now: () => clock)
+        ..queued(const PoolId(0), 2, Duration.zero, 1)
+        ..scaled(4, 6, 'the CPU has room')
+        ..started(const WorkerId(3), 'test/a_test.dart', 'breaks');
+      clock = clock.add(const Duration(seconds: 10));
+      watch
+        ..tick()
+        ..finished(
+          const WorkerId(3),
+          'test/a_test.dart',
+          'breaks',
+          TestOutcome.failed,
+          const Duration(milliseconds: 1200),
+          pool: const PoolId(0),
+          expected: Duration.zero,
+          errors: [
+            '${[for (var i = 0; i < 20; i++) 'line $i'].join('\n')}\n\n#0 fail (package:matcher/a.dart:1:2)\n#1 main (file:///p/test/a_test.dart:7:3)',
+          ],
+          failureLog: 'build/a.log',
+        )
+        ..done();
+      expect(await output(), [
+        '0/2 done, 0 failed, 1 running  (10.0s)',
+        '✗ test/a_test.dart:7 "breaks" (1.2s)',
+        for (var i = 0; i < 11; i++) '  line $i',
+        '  …',
+        '  build/a.log',
+      ]);
+    });
+
+    test('of --watch, it says what is fixed as soon as it is, also after an interrupted run', () async {
+      final known = KnownFailures();
+      Future<void> run(Map<String, TestOutcome> outcomes) async {
+        final watch = WatchLogProgress(sink, now: () => clock, known: known);
+        for (final MapEntry(key: name, value: outcome) in outcomes.entries) {
+          watch.finished(
+            const WorkerId(3),
+            'a_test.dart',
+            name,
+            outcome,
+            Duration.zero,
+            pool: const PoolId(0),
+            expected: Duration.zero,
+          );
+        }
+        watch.done();
+      }
+
+      await run({'one': TestOutcome.passed, 'two': TestOutcome.passed, 'three': TestOutcome.failed});
+      // Interrupted before the third.
+      await run({'one': TestOutcome.failed, 'two': TestOutcome.failed});
+      await run({
+        'one': TestOutcome.passed,
+        'three': TestOutcome.passed,
+        'two': TestOutcome.failed,
+        'four': TestOutcome.passed,
+      });
+      await run({'two': TestOutcome.passed, 'five': TestOutcome.failed});
+      expect(await output(), [
+        '✗ a_test.dart "three" (0ms)',
+        '✗ a_test.dart "one" (0ms)',
+        '✗ a_test.dart "two" (0ms)',
+        'new failures: 2 in a_test.dart',
+        '✗ a_test.dart "two" (0ms)',
+        'fixed: 2 in a_test.dart',
+        'still failing: 1 in a_test.dart',
+        'fixed: 1 in a_test.dart',
+        '✗ a_test.dart "five" (0ms)',
+        'new failures: 1 in a_test.dart',
+      ]);
+    });
+
     test('says when the workers scale and why', () async {
       progress.scaled(4, 6, 'the CPU has room');
       expect(await output(), ['workers 4 → 6, the CPU has room']);

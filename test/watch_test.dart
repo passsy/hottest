@@ -12,6 +12,46 @@ import 'src/e2e.dart';
 /// change hot reloads into the workers, the tests run again on the new code,
 /// and every rerun starts each file with fresh statics.
 void main() {
+  test('in a pipe, a run is short and ends with what changed', () async {
+    final fixture = await Fixture.dart('hottest_watch_log_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\nint b() => 1;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/a.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('a', () => expect(a(), 2));
+  test('b', () => expect(b(), 2));
+  test('c', () => expect(a(), lessThan(3)));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1, failed: 2);
+    expect(watch.log, contains('✗ test/a_test.dart:5 "a"'));
+    expect(watch.log, contains('  Expected: <2>\n    Actual: <1>\n'));
+    final path = RegExp(r'build/hottest/failures/\S+__a_\w+\.log').firstMatch(watch.log)![0]!;
+    expect(File('${fixture.root}/$path').readAsStringSync(), contains('#0'));
+    // Once, without stack traces and hints for a keyboard.
+    expect('Expected: <2>'.allMatches(watch.log), hasLength(2), reason: watch.log);
+    for (final noise in ['#0', 'Enter', 'cores', 'fixed', '\x1B']) {
+      expect(watch.log.split('Watch started').last, isNot(contains(noise)));
+    }
+    await watch.next('Watching ');
+
+    fixture.write('lib/a.dart', 'int a() => 3;\nint b() => 2;\n');
+    await watch.next('fixed: 1 in test/a_test.dart');
+    await watch.next('still failing: 1 in test/a_test.dart');
+    await watch.next('new failures: 1 in test/a_test.dart');
+    expect(await watch.nextSummary(passed: 1, failed: 2), endsWith('  => 2 of 3 tests fail'));
+
+    fixture.write('lib/a.dart', 'int a() => ;\n');
+    await watch.next('done: compile failed');
+    expect(await watch.quit(), 0, reason: watch.log);
+    await watch.next('  stopped');
+  });
+
   test('Dart: hot reloads a change and reruns the tests on it', () async {
     final fixture = await Fixture.dart('hottest_watch_dart_');
     addTearDown(fixture.dispose);

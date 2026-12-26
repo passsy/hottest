@@ -49,7 +49,7 @@ void main() => test('slow$i', () async {
     }
     fixture.write('lib/fast.dart', 'int value() => 2;\n');
 
-    final interrupted = await watch.next('(interrupted: fast.dart changed)');
+    final interrupted = await watch.next('(fast.dart changed)');
     expect(interrupted, contains('passed'), reason: watch.log);
     fixture.runCounts();
     // What did not run follows with the change.
@@ -88,10 +88,10 @@ void main() => test('b', () => recordRun('b'));
     }
     fixture.write('lib/value.dart', 'int value() => 2;\n');
     final sinceSave = Stopwatch()..start();
-    await watch.next('(interrupted: value.dart changed)');
+    await watch.next('(value.dart changed)');
     await watch.next('value.dart changed (compiled');
     // Killed for the change, it did not fail.
-    await watch.next(RegExp(r'^✓ \d passed  '));
+    await watch.next(RegExp(r'  done: ✓ \d passed  '));
     expect(sinceSave.elapsed, lessThan(const Duration(seconds: 15)), reason: watch.log);
     expect(fixture.runCounts(), {'blocks 1': 1, 'blocks 2': 1, 'b': 1}, reason: watch.log);
     expect(watch.log, isNot(contains('✗')));
@@ -123,7 +123,7 @@ void main() => test('a', () {
     }
     fixture.write('lib/value.dart', 'int value() => 2;\n');
     final sinceSave = Stopwatch()..start();
-    await watch.next('(interrupted: value.dart changed)');
+    await watch.next('(value.dart changed)');
     await watch.nextSummary(passed: 1);
     expect(sinceSave.elapsed, lessThan(const Duration(seconds: 15)), reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
@@ -165,8 +165,8 @@ void main() => test('t$i', () async {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     fixture.write('solo.txt', '1');
-    await watch.next('(interrupted: solo.txt changed)');
-    await watch.next(RegExp('^✗ .*3 failed'));
+    await watch.next('(solo.txt changed)');
+    await watch.next(RegExp('  done: ✗ .*3 failed'));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -358,7 +358,7 @@ void main() => test('slow', () async {
     fixture.write('fixtures/data.txt', '3');
 
     final firstSummary = await watch.nextSummary(passed: 1);
-    expect(firstSummary, contains('(outdated: fixtures/data.txt changed during run)'), reason: watch.log);
+    expect(firstSummary, contains('(fixtures/data.txt changed during run)'), reason: watch.log);
     final rerunSummary = await watch.nextSummary(passed: 1);
     expect(rerunSummary, isNot(contains('outdated')), reason: watch.log);
     expect(fixture.runCounts(), {'slow 3': 1}, reason: watch.log);
