@@ -277,7 +277,10 @@ class Worker {
   bool get isIdle => _pending.isEmpty && !_exited && !_killed;
 
   /// Runs a test, or a tearDownAll.
-  bool get isBusy => !_exited && !_killed && (_pending.isNotEmpty || _engineClosed != null);
+  bool get isBusy => !_exited && !_killed && (_pending.isNotEmpty || isClosingEngine);
+
+  /// Was told to close its engine, though its tearDownAll may not run yet.
+  bool get isClosingEngine => _engineClosed != null;
 
   bool get hasExited => _exited;
 

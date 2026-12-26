@@ -633,7 +633,11 @@ Future<({String? filter, bool restart})> _watchSession(
       for (final MapEntry(key: file, value: expected) in expectedCounts.entries)
         if ((completedCounts[file] ?? 0) < expected || cancellation.incompleteFiles.contains(file)) file,
     };
-    interruptsInARow.removeWhere((it, _) => expectedCounts.containsKey(it) && !incompleteFiles.contains(it));
+    // Another shard can have the rest of a file, which then always looks
+    // incomplete.
+    interruptsInARow.removeWhere(
+      (it, _) => expectedCounts.containsKey(it) && !(cancellation.isCancelled && incompleteFiles.contains(it)),
+    );
     if (cancellation.isCancelled) {
       for (final file in incompleteFiles) {
         if (completedCounts.containsKey(file) || cancellation.killedFiles.contains(file)) {

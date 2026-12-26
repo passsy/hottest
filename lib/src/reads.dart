@@ -72,6 +72,10 @@ final class ReadRecorder extends IOOverrides {
   bool Function(String path)? onFile;
   final Set<String> _announced = {};
 
+  /// The paths as tests write them that need no look again, in the working
+  /// directory of now.
+  final Set<String> _looked = {};
+
   // Tests that work in a temp directory can make thousands of those.
   bool _isOutside(String path) {
     final isAbsolute = !Platform.isWindows && path.startsWith('/');
@@ -86,20 +90,24 @@ final class ReadRecorder extends IOOverrides {
 
   void _announce(String path) {
     final onFile = this.onFile;
-    if (onFile == null || _announced.length >= _limit || _isOutside(path)) {
+    if (onFile == null || _announced.length >= _limit || _looked.contains(path) || _isOutside(path)) {
       return;
     }
     final normalized = _normalized(super.getCurrentDirectory().path, path);
-    if (normalized == null || _announced.contains(normalized) || !isReadInScope(normalized, _roots)) {
-      return;
-    }
-    if (onFile(normalized)) {
+    if (normalized != null && !_announced.contains(normalized) && isReadInScope(normalized, _roots)) {
+      if (!onFile(normalized)) {
+        return;
+      }
       _announced.add(normalized);
+    }
+    if (_looked.length < _rawLimit) {
+      _looked.add(path);
     }
   }
 
   /// The next file starts in the working directory of now.
   void resetDirectory() {
+    _looked.clear();
     _workingDirectories
       ..clear()
       ..add(super.getCurrentDirectory().path);
@@ -152,6 +160,7 @@ final class ReadRecorder extends IOOverrides {
   @override
   void setCurrentDirectory(String path) {
     super.setCurrentDirectory(path);
+    _looked.clear();
     _workingDirectories.add(super.getCurrentDirectory().path);
   }
 

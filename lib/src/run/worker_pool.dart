@@ -408,7 +408,9 @@ class WorkerPool {
       if (!worker.isReady || !worker.isBusy) {
         continue;
       }
-      final tearingDown = worker.isRechecking ? null : worker.tearingDown;
+      final tearingDown = worker.isRechecking
+          ? null
+          : worker.tearingDown ?? (worker.isClosingEngine ? worker.lastFile : null);
       if (tearingDown != null) {
         cancel.incompleteFiles.add(tearingDown);
       }
@@ -1161,7 +1163,7 @@ class WorkerPool {
           var cleanForCoverage = true;
           try {
             for (final index in indices) {
-              if (!worker.isIdle) break;
+              if (!worker.isIdle || isCancelled()) break;
               // A failed retry can also mask a passing retry in this same
               // file: its hits would already be in the next diff's baseline.
               // Fonts of the file's earlier tests could make it pass too.
@@ -1169,6 +1171,7 @@ class WorkerPool {
                 worker = await replace(worker);
                 cleanForCoverage = true;
               }
+              // Also cancelled while the worker was replaced.
               if (isCancelled()) break;
               final passed = await action(worker, index);
               if (taintOnFalse && !passed) cleanForCoverage = false;
