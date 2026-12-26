@@ -71,7 +71,9 @@ Future<void> runWatch(Options options) async {
         }
         rethrow;
       }
-      stdout.writeln('$error\ncompile failed, fix the error and press Enter. q quits.');
+      stdout.writeln(error);
+      const message = 'compile failed, fix the error and press Enter. q quits.';
+      stdout.writeln(isInteractiveTerminal() ? message : '${_timeOfDay()}  done: $message');
       final line = await _nextLine(input);
       session = (filter: _filterFrom(line, filter), restart: line != 'q');
     }
@@ -286,6 +288,7 @@ Future<({String? filter, bool restart})> _watchSession(
   );
   runWindows.startDeclaring();
   var names = await pool.start().whenComplete(runWindows.endDeclaring);
+  knownFailures.retainTests(names, unloaded: {...broken.keys, ...pool.undeclarable.keys});
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   final why = workerCountReason(options, started: pool.slots, processors: availableCpuCapacity());
@@ -355,8 +358,18 @@ Future<({String? filter, bool restart})> _watchSession(
   // each run that nothing else comes until the next change.
   final isLog = !isInteractiveTerminal();
 
+  // What the log says after `done:` once no change waits. After an interrupted
+  // or outdated run the change can turn out to need no other run.
+  String? owedDone;
+
   /// Logs why no test runs for a change.
-  void logNoRun(String text) => prompt.log(isLog ? '${_timeOfDay()}  done: $text' : text);
+  void logNoRun(String text) {
+    if (isLog) {
+      owedDone = text;
+    } else {
+      prompt.log(text);
+    }
+  }
 
   var filter = initialFilter;
   String enterRunsAll() => switch (filter) {
@@ -369,8 +382,8 @@ Future<({String? filter, bool restart})> _watchSession(
   // run they were part of.
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
-  // The tests that have a result.
-  final testsWithResult = <String>{};
+  // Latest outcome of each test that has run.
+  final testOutcomes = <String, TestOutcome>{};
 
   // Tests can write the files they read. Whether they run now, and when their
   // last run started and ended.
@@ -402,14 +415,25 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
+  Timer? debounce;
   var queued = 0;
   void serialize(Future<void> Function() action) {
     queued++;
     busy = busy
         .then((_) => done.isCompleted ? null : action())
-        .catchError((Object e, StackTrace s) => warn('$e\n$s'))
+        .catchError((Object e, StackTrace s) {
+          warn('$e\n$s');
+          if (isLog) {
+            logNoRun('hottest failed, see the error');
+          }
+        })
         .whenComplete(() {
           if (--queued == 0) {
+            // A change that still settles comes back here.
+            if (owedDone case final text? when !done.isCompleted && !(debounce?.isActive ?? false)) {
+              owedDone = null;
+              prompt.log('${_timeOfDay()}  done: $text');
+            }
             showPrompt();
           }
         });
@@ -585,24 +609,13 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// The state of all tests that match the filter after a run of only some,
   /// where the others still have the result of an earlier run.
-  String overallState() {
-    final matching = {
-      for (final name in names)
-        if (filter == null || name.contains(filter!)) name,
-    };
-    // Some never ran, like those of another shard.
-    if (!testsWithResult.containsAll(matching)) {
-      return '';
-    }
-    final files = {for (final name in matching) splitTestName(name).$1};
-    final failing = failedTests.intersection(matching).length + failedTearDowns.intersection(files).length;
-    final unloaded = {...broken.keys, ...pool.undeclarable.keys}.length;
-    final state = failing == 0 ? 'all ${matching.length} tests pass' : '$failing of ${matching.length} tests fail';
-    return [
-      '  => $state',
-      if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
-    ].join(', ');
-  }
+  String overallState() => formatWatchOverallState(
+    names: names,
+    filter: filter,
+    outcomes: testOutcomes,
+    failedTearDowns: failedTearDowns,
+    unloadedFiles: {...broken.keys, ...pool.undeclarable.keys}.length,
+  );
 
   /// Runs the tests of [files], or all, that match the filter.
   ///
@@ -700,11 +713,16 @@ Future<({String? filter, bool restart})> _watchSession(
     // did not get to recheck its failures.
     final isInterrupted = cancellation.isCancelled && (incompleteFiles.isNotEmpty || failed > 0);
     final outdated = <String>[];
-    if (!isInterrupted && ranFiles.isNotEmpty) {
+    if (!isInterrupted && (isLog || ranFiles.isNotEmpty)) {
       final ranPaths = {for (final file in ranFiles) ?testPaths[file]};
       for (final path in changed) {
-        if (!isSource(path)) continue;
         if (compiled.containsKey(path) && _contentOf(path) == compiled[path]) continue;
+        // The log says done only when no change waits, also for other tests.
+        if (isLog) {
+          outdated.add(_relative(path));
+          continue;
+        }
+        if (!isSource(path)) continue;
         final affected = affectedBy({path});
         if (affected == null || affected.any(ranPaths.contains)) {
           outdated.add(_relative(path));
@@ -713,7 +731,7 @@ Future<({String? filter, bool restart})> _watchSession(
       readChanges.forEach((path, change) {
         if (isUnchangedRead(path, change)) return;
         final readers = expandedReadersOf(path, change);
-        final ranReaders = readers.keys.where(ranFiles.contains).toList();
+        final ranReaders = readers.keys.where(isLog ? testPaths.containsKey : ranFiles.contains).toList();
         if (ranReaders.isEmpty) return;
         if (isGoldenUpdate(path, change, readers)) return;
         final ofRun = isChangeOfRun(path, change, readers);
@@ -731,7 +749,8 @@ Future<({String? filter, bool restart})> _watchSession(
         : outdated.isNotEmpty
         ? because('outdated', '${formatChangedNames(outdated)} changed during run')
         : '';
-    final end = '$summary$scope$note  (filter: ${filter ?? 'all'})';
+    final shownFilter = '  (filter: ${filter ?? 'all'})';
+    final end = '$summary$scope$note$shownFilter';
     if (!isLog) {
       prompt.log(end);
     }
@@ -763,16 +782,17 @@ Future<({String? filter, bool restart})> _watchSession(
         );
       }
     }
-    testsWithResult
-      ..retainAll(names)
-      ..addAll(ran);
+    for (final MapEntry(key: index, value: result) in results.entries) {
+      testOutcomes[names[index]] = result.outcome;
+    }
     if (isLog) {
-      // After interrupted and outdated another run follows.
+      // After interrupted and outdated another run follows, or owedDone.
       final state = isInterrupted
           ? 'interrupted'
-          : outdated.isNotEmpty
+          : outdated.isNotEmpty || cancellation.isCancelled || done.isCompleted
           ? 'outdated'
           : 'done';
+      owedDone = state == 'done' ? null : '$summary$scope$shownFilter${overallState()}';
       prompt.log('${_timeOfDay()}  $state: $end${state == 'done' ? overallState() : ''}');
     }
     prompt.log('');
@@ -877,6 +897,14 @@ Future<({String? filter, bool restart})> _watchSession(
     return files;
   }
 
+  /// Forgets the results of tests that are gone.
+  void forgetUndeclared() {
+    final declared = names.toSet();
+    failureLogs.retainTests(names);
+    knownFailures.retainTests(names, unloaded: {...broken.keys, ...pool.undeclarable.keys});
+    testOutcomes.removeWhere((name, _) => !declared.contains(name));
+  }
+
   /// Declares the tests again, in new workers when they depend on a file that
   /// changed. False when the session needs to restart for it.
   Future<bool> redeclare() async {
@@ -886,7 +914,7 @@ Future<({String? filter, bool restart})> _watchSession(
         needsNewWorkers = false;
         reads.forgetUnknownDeclaring();
         names = await pool.renew();
-        failureLogs.retainTests(names);
+        forgetUndeclared();
         reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
         return true;
       }
@@ -897,7 +925,7 @@ Future<({String? filter, bool restart})> _watchSession(
         return false;
       }
       names = redeclared;
-      failureLogs.retainTests(names);
+      forgetUndeclared();
       return true;
     } finally {
       runWindows.endDeclaring();
@@ -922,6 +950,10 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     } else if (files.any(pool.undeclarable.containsKey)) {
       // Reported when it did not declare its tests.
+      if (isLog) {
+        final count = files.where(pool.undeclarable.containsKey).length;
+        logNoRun('$count ${count == 1 ? 'test file does' : 'test files do'} not load');
+      }
       watchReads();
     } else {
       final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
@@ -1045,7 +1077,6 @@ Future<({String? filter, bool restart})> _watchSession(
     restartWorkers();
   }
 
-  Timer? debounce;
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
 
@@ -1529,6 +1560,65 @@ Future<({String? filter, bool restart})> _watchSession(
   await pool.exit();
   await compiler.quit();
   return (filter: filter, restart: restart && !quits);
+}
+
+/// Formats the aggregate `  => ...` suffix for a `--watch` log summary line.
+String formatWatchOverallState({
+  required Iterable<String> names,
+  required String? filter,
+  required Map<String, TestOutcome> outcomes,
+  required Set<String> failedTearDowns,
+  required int unloadedFiles,
+}) {
+  final matching = {
+    for (final name in names)
+      if (filter == null || name.contains(filter)) name,
+  };
+  final unloadedNote = unloadedFiles > 0
+      ? '$unloadedFiles ${unloadedFiles == 1 ? 'test file does' : 'test files do'} not load'
+      : null;
+  if (matching.isEmpty) {
+    if (unloadedNote != null) {
+      return '  => $unloadedNote';
+    }
+    return names.isEmpty ? '  => no tests' : '  => no matching tests';
+  }
+  // Some never ran, like those of another shard.
+  if (!matching.every(outcomes.containsKey)) {
+    return '';
+  }
+  var passed = 0;
+  var failed = 0;
+  var skipped = 0;
+  var flaky = 0;
+  for (final name in matching) {
+    switch (outcomes[name]!) {
+      case TestOutcome.passed:
+        passed++;
+      case TestOutcome.failed:
+        failed++;
+      case TestOutcome.skipped:
+        skipped++;
+      case TestOutcome.flaky:
+        flaky++;
+    }
+  }
+  final files = {for (final name in matching) splitTestName(name).$1};
+  final tearDowns = failedTearDowns.intersection(files).length;
+  final String state;
+  if (skipped > 0 || flaky > 0) {
+    state = [
+      if (passed > 0) '$passed passed',
+      if (failed > 0) '$failed failed',
+      if (skipped > 0) '$skipped skipped',
+      if (flaky > 0) '$flaky flaky',
+    ].join(', ');
+  } else if (failed == 0) {
+    state = matching.length == 1 ? '1 test passes' : 'all ${matching.length} tests pass';
+  } else {
+    state = matching.length == 1 ? '1 test fails' : '$failed of ${matching.length} tests fail';
+  }
+  return ['  => $state', if (tearDowns > 0) '$tearDowns tearDownAll failed', ?unloadedNote].join(', ');
 }
 
 /// Like `12:16:42`.

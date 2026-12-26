@@ -151,7 +151,7 @@ void main() {
         ),
       );
     final watch = await fixture.watch(['--workers=1']);
-    await watch.nextSummary(passed: 3);
+    await watch.nextSummary(passed: 3, states: const ['done', 'outdated']);
     // Once more, as a save during the run looks the same.
     await watch.nextSummary(passed: 2);
     await watch.next('did not rerun, though out');
@@ -200,7 +200,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     fixture.write('slow.txt', '2');
-    await watch.nextSummary(passed: 1);
+    await watch.nextSummary(passed: 1, states: const ['outdated']);
     await watch.nextSummary(passed: 1);
     expect(fixture.runCounts(), {'slow': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
