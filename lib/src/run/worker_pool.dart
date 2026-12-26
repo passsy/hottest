@@ -23,7 +23,6 @@ import 'package:hottest/src/run/timeouts.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:hottest/src/test_scheduler.dart';
-import 'package:hottest/src/windows_resources.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
@@ -549,13 +548,10 @@ class WorkerPool {
     // flutterEnginesBeforeRecycle.
     bool isOversized(Worker worker) {
       final sample = freshResourceSample(resourceMonitor);
-      // A fast batch can spawn many engines before the next periodic
-      // sample. On macOS and Windows we can read it without ps.
+      // A fast batch can spawn many engines before the next periodic sample,
+      // and the sample includes subprocesses, which a new worker won't free.
       final pid = worker.samplingPid;
-      final bytes =
-          (Platform.isMacOS && pid != null ? macFootprintBytes(pid) : null) ??
-          (Platform.isWindows && pid != null ? windowsProcessStat(pid)?.rssBytes : null) ??
-          sample?.workers[worker.id.value]?.rssBytes;
+      final bytes = pid == null ? null : processMemoryBytes(pid);
       if (_sdk.isFlutter && worker.enginesSpawned > 0 && _options.memoryGuard) {
         worker.baselineBytes = recordWorkerBaseline(
           currentBaselineBytes: worker.baselineBytes,

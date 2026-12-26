@@ -126,33 +126,34 @@ int? windowsPhysicalMemory({bool used = false}) {
   return (active: total - idle.first, total: total);
 }
 
-/// Direct children of each live process on Windows, keyed by parent PID.
-Map<int, List<int>> windowsProcessChildren() {
+/// Parent PID of every live process on Windows, or null when the list can't be
+/// read.
+Map<int, int>? windowsProcessParents() {
   const snapProcess = 0x00000002;
   final snapshot = _createToolhelp32Snapshot(snapProcess, 0);
   if (snapshot == nullptr || snapshot.address == -1 || snapshot.address == 0xFFFFFFFF) {
-    return const {};
+    return null;
   }
   try {
     final entry = Struct.create<_ProcessEntry32W>()..dwSize = sizeOf<_ProcessEntry32W>();
-    final children = <int, List<int>>{};
     if (_process32FirstW(snapshot, entry.address) == 0) {
-      return const {};
+      return null;
     }
+    final parentByPid = <int, int>{};
     do {
-      final processId = entry.th32ProcessID;
-      final parentId = entry.th32ParentProcessID;
-      if (processId != 0 && processId != parentId) {
-        (children[parentId] ??= []).add(processId);
-      }
+      parentByPid[entry.th32ProcessID] = entry.th32ParentProcessID;
     } while (_process32NextW(snapshot, entry.address) != 0);
-    return children;
+    return parentByPid;
   } finally {
     _closeHandle(snapshot);
   }
 }
 
-({int pid, int rssBytes, double pcpu, int cpuTimeMs, int createdTicks})? windowsProcessStatWithCreated(int pid) {
+/// CPU time and memory of one process. [createdTicks] tells processes with a
+/// reused PID apart.
+typedef WindowsProcessStat = ({int rssBytes, int cpuTimeMs, int createdTicks});
+
+WindowsProcessStat? windowsProcessStat(int pid) {
   const queryLimitedInformation = 0x1000;
   const synchronize = 0x100000;
   const waitTimeout = 258;
@@ -173,24 +174,14 @@ Map<int, List<int>> windowsProcessChildren() {
     }
     const ticksPerMillisecond = 10000;
     return (
-      pid: pid,
       // Private commit includes pages trimmed from the working set.
       rssBytes: memory.workingSetSize > memory.pagefileUsage ? memory.workingSetSize : memory.pagefileUsage,
-      pcpu: 0.0,
       cpuTimeMs: (kernel.first + user.first) ~/ ticksPerMillisecond,
       createdTicks: created.first,
     );
   } finally {
     _closeHandle(handle);
   }
-}
-
-({int pid, int rssBytes, double pcpu, int cpuTimeMs})? windowsProcessStat(int pid) {
-  final stat = windowsProcessStatWithCreated(pid);
-  if (stat == null) {
-    return null;
-  }
-  return (pid: stat.pid, rssBytes: stat.rssBytes, pcpu: stat.pcpu, cpuTimeMs: stat.cpuTimeMs);
 }
 
 const _processSetInformation = 0x0200;

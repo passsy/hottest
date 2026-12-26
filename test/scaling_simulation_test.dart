@@ -168,9 +168,6 @@ class _SimulatedHost implements ResourceSampler {
     }
     return stats;
   }
-
-  @override
-  int processMemoryBytes(ProcessStat stat) => stat.rssBytes;
 }
 
 class _SimulationResult {
