@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math';
 
 import 'package:hottest/src/test_report.dart';
@@ -34,20 +35,27 @@ class LiveTimeline {
       lane.marks.removeAt(0);
     }
     lane.start = null;
-    lane.finishedAt.add(now);
+    lane.finishedAt.addLast(now);
+    _pruneFinished(lane, now);
   }
 
   /// How many tests finished in the last second.
   int rate(int slot) {
-    final finishedAt = _lane(slot).finishedAt;
-    final since = _now() - 1000;
-    finishedAt.removeWhere((it) => it <= since);
-    return finishedAt.length;
+    final lane = _lane(slot);
+    _pruneFinished(lane, _now());
+    return lane.finishedAt.length;
+  }
+
+  static void _pruneFinished(_Lane lane, int now) {
+    final since = now - 1000;
+    while (lane.finishedAt.isNotEmpty && lane.finishedAt.first <= since) {
+      lane.finishedAt.removeFirst();
+    }
   }
 
   /// Half a dash below 100 ms, a dash more from there, and another for each
   /// second. The half one at the end sets it apart from the next test.
-  static String _mark(int ms) => ms < 100 ? '╴' : '${'─' * min(ms ~/ 1000 + 1, maxWidth)}╴';
+  static String _mark(int ms) => ms < 100 ? '╴' : '${'─' * min(ms ~/ 1000 + 1, maxWidth - 1)}╴';
 
   static String _colorOf(TestOutcome outcome) => switch (outcome) {
     TestOutcome.passed => '\x1B[32m',
@@ -76,7 +84,7 @@ class LiveTimeline {
 
 class _Lane {
   final marks = <({String cells, String color})>[];
-  final finishedAt = <int>[];
+  final finishedAt = Queue<int>();
 
   /// When the running test started.
   int? start;

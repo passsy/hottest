@@ -518,9 +518,6 @@ class LiveProgress implements Progress {
     String? failureLog,
   }) {
     stopped(worker);
-    state.fileDone[file] = (state.fileDone[file] ?? 0) + 1;
-    final own = (worker: worker.value, file: file);
-    state.workerDone[own] = (state.workerDone[own] ?? 0) + 1;
     state.finish(outcome);
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
@@ -629,8 +626,16 @@ class LiveState {
   final fileTotals = <String, int>{};
   final fileDone = <String, int>{};
 
-  /// How many tests of a file each worker finished, by its process's worker id.
-  final workerDone = <({int worker, String file}), int>{};
+  /// How many tests of a file each worker slot finished.
+  final slotDone = <({int slot, String file}), int>{};
+
+  void finishTest(int slot, String file, TestOutcome outcome) {
+    timeline?.finish(slot, outcome);
+    fileDone[file] = (fileDone[file] ?? 0) + 1;
+    final own = (slot: slot, file: file);
+    slotDone[own] = (slotDone[own] ?? 0) + 1;
+  }
+
   double? cpuCapacity;
   ResourceSample? Function()? resources;
   List<WorkerRow> Function()? snapshot;
@@ -766,11 +771,12 @@ List<String> renderLiveView(
     final time = formatDuration(took);
     final slow = _isSlow(took);
     final color = slow ? _yellow : '';
-    final note = slow ? '$_dim$_slowNote' : '';
     final prefix = ' $_cyan$frame$_reset $_dim${worker.toString().padLeft(2)}$_reset  ';
     final room = width - visibleLength(prefix) - time.length - 2;
-    final name = truncate('$_dim${test.file} ›$_reset $color${test.name}', max(10, room - visibleLength(note)));
-    final label = truncate('$name$note$_reset', max(10, room));
+    final note = slow && room - _slowNote.length >= 10 ? '$_yellow$_dim$_slowNote' : '';
+    final clean = test.name.replaceAll(_lineBreaks, ' ');
+    final name = truncate('$_dim${test.file} ›$_reset $color$clean', max(10, room - visibleLength(note)));
+    final label = '$name$note$_reset';
     final padding = ' ' * max(1, room - visibleLength(label) + 1);
     lines.add('$prefix$label$padding$color$time$_reset');
   }
@@ -892,34 +898,36 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   }
   // With test isolation, workers can share a file. They take its tests one by
   // one, so what is left is split evenly between them.
-  final workersOf = <String, List<int>>{};
-  for (final row in rows) {
+  final slotsOf = <String, List<int>>{};
+  for (final (slot, row) in slots) {
     if (state.running[row.id] case final test? when !test.recheck) {
-      (workersOf[test.file] ??= []).add(row.id);
+      (slotsOf[test.file] ??= []).add(slot);
     }
   }
-  ({int done, int left}) workOf(int worker, String file) {
+  ({int done, int left}) workOf(int slot, String file) {
     final done = state.fileDone[file] ?? 0;
-    final left = (state.fileTotals[file] ?? 0) - done;
-    final sharing = workersOf[file]!;
+    final left = max(0, (state.fileTotals[file] ?? 0) - done);
+    final sharing = slotsOf[file]!;
     if (sharing.length == 1) {
       return (done: done, left: left);
     }
-    final extra = sharing.indexOf(worker) < left % sharing.length ? 1 : 0;
-    return (done: state.workerDone[(worker: worker, file: file)] ?? 0, left: left ~/ sharing.length + extra);
+    final extra = sharing.indexOf(slot) < left % sharing.length ? 1 : 0;
+    return (done: state.slotDone[(slot: slot, file: file)] ?? 0, left: left ~/ sharing.length + extra);
   }
 
   String label(int slot) => 'w${(slot + 1).toString().padLeft(2, '0')}';
   for (final (slot, row) in slots.take(limit)) {
     final test = state.running[row.id];
     final file = test?.file;
-    final (:done, left: assigned) = test == null || test.recheck ? (done: 0, left: 0) : workOf(row.id, test.file);
+    final (:done, left: assigned) = test == null || test.recheck ? (done: 0, left: 0) : workOf(slot, test.file);
     final size = done + assigned;
     final usage = sample?.workers[row.id];
     final took = test == null ? null : now.difference(test.since);
     final slow = took != null && _isSlow(took);
     final name = file == null ? row.status : file.split(_pathSeparator).last;
-    final short = name.endsWith('_test.dart') ? name.substring(0, name.length - '_test.dart'.length) : name;
+    final short = name.length > '_test.dart'.length && name.endsWith('_test.dart')
+        ? name.substring(0, name.length - '_test.dart'.length)
+        : name;
     // The note goes first where the column is too narrow.
     final (shown, note) = [
       if (slow) ...[(name, _slowNote), (short, _slowNote)],
@@ -955,7 +963,7 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
     final slow = _isSlow(took);
     if (!slow && !test.recheck && index > 0) break;
     final prefix = ' $_dim› ${label(slot)}$_reset  ${slow ? _yellow : ''}${formatDuration(took)}  ';
-    final note = slow ? '$_dim$_slowNote' : '';
+    final note = slow ? '$_yellow$_dim$_slowNote' : '';
     final room = max(1, width - visibleLength(prefix) - visibleLength(note));
     lines.add('$prefix${truncate(test.name.replaceAll(_lineBreaks, ' '), room)}$note$_reset');
   }
