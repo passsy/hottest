@@ -24,7 +24,7 @@ void main() => test('fast', () {
   expect(value(), isPositive);
 });
 ''');
-    for (var i = 1; i <= 4; i++) {
+    for (int i = 1; i <= 4; i++) {
       fixture.write('test/slow${i}_test.dart', '''
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
@@ -72,7 +72,7 @@ import 'package:test/test.dart';
 
 void main() => test('solo', () => recordRun('solo \${File('solo.txt').readAsStringSync()}'));
 ''');
-    for (var i = 0; i < 4; i++) {
+    for (int i = 0; i < 4; i++) {
       fixture.write('test/t${i}_test.dart', '''
 import 'dart:io';
 import 'package:fixture/runs.dart';
@@ -113,7 +113,7 @@ import 'package:test/test.dart';
 void main() => test('solo', () => File('solo.txt').readAsStringSync());
 ''');
     // The first one that runs fails once.
-    for (var i = 0; i < 4; i++) {
+    for (int i = 0; i < 4; i++) {
       fixture.write('test/t${i}_test.dart', '''
 import 'dart:io';
 import 'package:fixture/runs.dart';
@@ -139,7 +139,7 @@ void main() => test('t$i', () async {
       ..write('build/once', '');
     await _pause();
     watch.send('');
-    var runs = <String, int>{};
+    Map<String, int> runs = {};
     while (runs.isEmpty) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
       runs = fixture.runCounts();
@@ -157,7 +157,7 @@ void main() => test('t$i', () async {
     fixture
       ..write('notes.txt', '1')
       ..write('lib/value.dart', 'int value() => 1;\n');
-    for (var i = 0; i < 3; i++) {
+    for (int i = 0; i < 3; i++) {
       fixture.write('test/t${i}_test.dart', '''
 import 'package:fixture/runs.dart';
 import 'package:fixture/value.dart';
@@ -272,7 +272,7 @@ void main() => test('writes', () async {
   await Future<void>.delayed(const Duration(milliseconds: 900));
 });
 ''');
-    for (var i = 0; i < 2; i++) {
+    for (int i = 0; i < 2; i++) {
       fixture.write('test/t${i}_test.dart', '''
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
@@ -325,7 +325,7 @@ void main() => test('reads', () => recordRun('reads \${File('lib/a.dart').readAs
 
   test('an image that a tearDownAll writes while the next file waits reruns nothing', () async {
     final fixture = await _fixture();
-    for (var i = 0; i < 2; i++) {
+    for (int i = 0; i < 2; i++) {
       fixture.write('test/t${i}_test.dart', '''
 import 'dart:io';
 import 'package:fixture/runs.dart';

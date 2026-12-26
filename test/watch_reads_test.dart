@@ -389,7 +389,10 @@ import 'package:test/test.dart';
 Future<void> main() async {
   final name = File('name.txt').readAsStringSync();
   recordRun('declares \$name');
-  await Future<void>.delayed(const Duration(seconds: 3));
+  // Until the save, however late it is.
+  while (!File('build/saved').existsSync()) {
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
   test(name, () => recordRun(name));
 }
 ''');
@@ -401,7 +404,9 @@ Future<void> main() async {
     }
     // Windows tells whole seconds only.
     await Future<void>.delayed(const Duration(milliseconds: 1100));
-    fixture.write('name.txt', 'B');
+    fixture
+      ..write('name.txt', 'B')
+      ..write('build/saved', '');
     await watch.nextSummary(passed: 1);
     expect(fixture.runCounts()['B'], 1, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
@@ -449,7 +454,7 @@ void main() => test('data', () => recordRun(File('fixtures/data.txt').readAsStri
       // Outside the project, so they do not hide what else it reads.
       ..write(
         'test/temp_test.dart',
-        _test('temp', body: r"for (var i = 0; i < 5000; i++) { File('${Directory.systemTemp.path}/no_$i'); }"),
+        _test('temp', body: r"for (int i = 0; i < 5000; i++) { File('${Directory.systemTemp.path}/no_$i'); }"),
       );
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 3, failed: 1);
@@ -660,7 +665,7 @@ import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
 
 void main() {
-  for (var i = 0; i < 2100; i++) {
+  for (int i = 0; i < 2100; i++) {
     File('item$i');
   }
   if (File('.tool/config').readAsStringSync() == '2') {

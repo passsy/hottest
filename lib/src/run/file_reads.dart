@@ -100,7 +100,7 @@ class FileReads {
         addAll(_readers[(kind, changed)]);
       }
       addAll(_readers[(ReadKind.list, File(changed).parent.path)]);
-      for (var it = changed; it != File(it).parent.path; it = File(it).parent.path) {
+      for (String it = changed; it != File(it).parent.path; it = File(it).parent.path) {
         final directory = File(it).parent.path;
         if (isVisible(directory, changed)) {
           addAll(_readers[(ReadKind.tree, directory)]);

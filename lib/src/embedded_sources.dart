@@ -1954,7 +1954,7 @@ final _failedGolden = RegExp(r'(^|/)failures/[^/]*_(masterImage|testImage|isolat
 /// one of [roots], and no output of a build or of a golden that failed.
 bool isReadInScope(String path, Iterable<String> roots) {
   final separator = Platform.pathSeparator;
-  var isInRoot = false;
+  bool isInRoot = false;
   // A package can be in another one, each has its own outputs.
   for (final root in roots) {
     if (path.startsWith('$root$separator')) {

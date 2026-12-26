@@ -122,7 +122,7 @@ String? _targetOf(String path) {
 Set<String> linksTo(String path) {
   final links = <String>{};
   void find(String path) {
-    for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
+    for (String it = path; it != File(it).parent.path; it = File(it).parent.path) {
       final link = inRealDirectory(it);
       if (_targetOf(link) case final target? when links.add(link)) {
         find(target);

@@ -215,7 +215,7 @@ void recordRun(String name) {
         counts.update(line, (n) => n + 1, ifAbsent: () => 1);
       }
     }
-    for (var attempt = 0; ; attempt++) {
+    for (int attempt = 0; ; attempt++) {
       try {
         log.deleteSync();
         return counts;

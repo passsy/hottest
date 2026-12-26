@@ -251,7 +251,7 @@ Future<({String? filter, bool restart})> _watchSession(
   );
   final watchStart = DateTime.now();
   runWindows.startDeclaring();
-  var names = await pool.start().whenComplete(runWindows.endDeclaring);
+  List<String> names = await pool.start().whenComplete(runWindows.endDeclaring);
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   final why = workerCountReason(options, started: pool.slots, processors: availableCpuCapacity());
@@ -322,12 +322,12 @@ Future<({String? filter, bool restart})> _watchSession(
 
   // Tests can write the files they read. Whether they run now, and when their
   // last run started and ended.
-  var isRunning = false;
-  var runStart = DateTime.now();
+  bool isRunning = false;
+  DateTime runStart = DateTime.now();
   // Null until the first run ended.
   DateTime? runEnd;
   // Set once the initial run completes and the watch prompt is shown.
-  var isWatching = false;
+  bool isWatching = false;
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
   // Files left unrun when a run was soft-cancelled.
@@ -336,7 +336,7 @@ Future<({String? filter, bool restart})> _watchSession(
   late final void Function() watchReads;
 
   final done = Completer<bool>();
-  var busy = Future<void>.value();
+  Future<void> busy = Future<void>.value();
   void serialize(Future<void> Function() action) {
     busy = busy.then((_) => done.isCompleted ? null : action()).catchError((Object e, StackTrace s) {
       stderr.writeln('$e\n$s');
@@ -381,7 +381,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final rerunsInARow = <String, int>{};
   // Whether a file changed that a test file read while it declared its tests.
   // Also without a rerun, as the next run would look for the tests of before.
-  var needsNewWorkers = false;
+  bool needsNewWorkers = false;
 
   /// Whether a run can have changed [path].
   bool isOfRun(String path) {
@@ -458,8 +458,8 @@ Future<({String? filter, bool restart})> _watchSession(
     bool isNew(_ReadChange? change) => change != null && change.isStructural && !change.wasExisting;
     // A new name in every run, also of the directories above it.
     // Linux reports only the topmost one.
-    var directory = File(path).parent.path;
-    for (var it = directory; it != File(it).parent.path; it = File(it).parent.path) {
+    String directory = File(path).parent.path;
+    for (String it = directory; it != File(it).parent.path; it = File(it).parent.path) {
       if (isNew(readChanges[it])) {
         directory = File(it).parent.path;
       }
@@ -1220,8 +1220,8 @@ Future<({String? filter, bool restart})> _watchSession(
   };
 
   /// Watches what the tests read, where no watch above does.
-  var isWatchErrorReported = false;
-  var hasCheckedDeclaring = false;
+  bool isWatchErrorReported = false;
+  bool hasCheckedDeclaring = false;
   watchReads = () {
     final directories = <String>{};
     final trees = [
@@ -1429,7 +1429,7 @@ DateTime? _changedAt(String path) {
 
 /// [path], or the closest directory above it that exists.
 String _closestDirectory(String path) {
-  var it = path;
+  String it = path;
   while (!Directory(it).existsSync() && it != File(it).parent.path) {
     it = File(it).parent.path;
   }

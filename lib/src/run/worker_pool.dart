@@ -85,7 +85,7 @@ class WorkerPool {
   int _peakWorkers = 0;
   WorkerConcurrency? _runningConcurrency;
   Scheduler? _runningScheduler;
-  var _isRetrying = false;
+  bool _isRetrying = false;
   int get liveSlots => _runningConcurrency?.live ?? 0;
 
   /// Whether the active run still has queued tests that have not been
@@ -818,7 +818,7 @@ class WorkerPool {
           worker.windows = windows;
           windows?.startFile(batchFile);
           try {
-            for (var i = 0; i < batch.length; i++) {
+            for (int i = 0; i < batch.length; i++) {
               final index = batch[i];
               final (file, name) = splitTestName(names[index]);
               if (live != null && isolation == Isolation.test) {
