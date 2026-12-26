@@ -428,10 +428,22 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// How to name a changed [path] that tests read. One they only find in a
   /// directory says nothing to the user, the tests nowhere mention it.
-  String nameOfRead(String path) => switch (reads.listedDirectoryOf(path)) {
-    final directory? => 'file in ${_relative(directory)}/',
-    null => _relative(path),
-  };
+  ({String text, bool isDirectory}) readLabel(String path, _ReadChange change) =>
+      switch (reads.listedDirectoryOf(path, isStructural: change.isStructural, isDirectory: change.isDirectory)) {
+        final directory? => (
+          text: switch (_relative(directory)) {
+            final relative when Platform.isWindows && relative.contains(r'\') => withSeparator(relative),
+            final relative => withSlash(relative),
+          },
+          isDirectory: true,
+        ),
+        null => (text: _relative(path), isDirectory: false),
+      };
+
+  String formatReadLabel(({String text, bool isDirectory}) label, {bool capitalize = false}) =>
+      label.isDirectory ? '${capitalize ? 'File' : 'file'} in ${label.text}' : label.text;
+
+  String nameOfRead(String path, _ReadChange change) => formatReadLabel(readLabel(path, change));
 
   /// Readers of [path], expanding any `flutter_test_config.dart` to the test
   /// files it wraps.
@@ -621,7 +633,7 @@ Future<({String? filter, bool restart})> _watchSession(
         if (isGoldenUpdate(path, change, readers)) return;
         final ofRun = isChangeOfRun(path, change, readers);
         if (ofRun && ranReaders.every((source) => isKnownWriter(source, path, change))) return;
-        outdated.add(nameOfRead(path));
+        outdated.add(nameOfRead(path, change));
       });
     }
     final note = switch ((cancellation.isCancelled, cancellation.reason, outdated.isNotEmpty)) {
@@ -847,7 +859,7 @@ Future<({String? filter, bool restart})> _watchSession(
       }
       // Often the work of the test itself. It runs again after this run.
       if (!isChangeOfRun(path, change, readers)) {
-        return '${nameOfRead(path)} changed';
+        return '${nameOfRead(path, change)} changed';
       }
     }
     return null;
@@ -1028,12 +1040,12 @@ Future<({String? filter, bool restart})> _watchSession(
             restartForTestFiles();
             return;
           }
-          final changedNames = {
+          final changedReads = {
             for (final MapEntry(key: path, value: change) in readChanges.entries)
               if (!isUnchangedRead(path, change))
                 if (expandedReadersOf(path, change) case final readers
                     when readers.isNotEmpty && !isGoldenUpdate(path, change, readers))
-                  nameOfRead(path),
+                  readLabel(path, change),
           };
           final files = takeReaders(const {});
           if (files.isEmpty) {
@@ -1052,9 +1064,11 @@ Future<({String? filter, bool restart})> _watchSession(
             if (needsNewWorkers) {
               await redeclare();
             }
-            final more = changedNames.length > 3 ? ' and ${changedNames.length - 3} more' : '';
-            final line = '${changedNames.take(3).join(', ')}$more changed';
-            stdout.writeln(line.replaceFirst(RegExp('^file in '), 'File in '));
+            final shown = [
+              for (final (index, label) in changedReads.take(3).indexed) formatReadLabel(label, capitalize: index == 0),
+            ];
+            final more = changedReads.length > 3 ? ' and ${changedReads.length - 3} more' : '';
+            stdout.writeln('${shown.join(', ')}$more changed');
             // As in affectedBy, a new test can move others into this shard.
             await runAffected(options.totalShards > 1 ? null : files);
           });
