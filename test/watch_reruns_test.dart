@@ -147,7 +147,7 @@ void main() => test('t$i', () async {
     fixture.write('solo.txt', '1');
     await watch.next('(interrupted: solo.txt changed)');
     await watch.next(RegExp('^✓ .*passed'));
-    final flaky = runs.keys.single.split(' ').first;
+    final flaky = runs.keys.singleWhere((it) => it.endsWith(' true')).split(' ').first;
     expect(fixture.runCounts(), containsPair('$flaky false', 1), reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
