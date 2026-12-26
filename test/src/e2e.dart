@@ -404,12 +404,16 @@ class WatchSession {
   /// The summary line of a run with exactly [passed] passed and [failed]
   /// failed tests, none skipped or flaky, with [filter]:
   /// `12:16:42  done: ✗ 1 failed  ✓ 1 passed  in 12ms on 1 workers  (filter: all)  => 1 of 2 tests fail`.
-  Future<String> nextSummary({required int passed, int failed = 0, String filter = 'all'}) {
+  Future<String> nextSummary({
+    required int passed,
+    int failed = 0,
+    String filter = 'all',
+    Iterable<String> states = const ['done'],
+  }) {
     final failures = failed == 0 ? '' : '✗ $failed failed  ';
+    final state = states.map(RegExp.escape).join('|');
     return next(
-      RegExp(
-        '^[0-9:]{8}  (done|interrupted|outdated): $failures✓ $passed passed  in .*\\(filter: ${RegExp.escape(filter)}\\)(  =>.*)?\$',
-      ),
+      RegExp('^[0-9:]{8}  ($state): $failures✓ $passed passed  in .*\\(filter: ${RegExp.escape(filter)}\\)(  =>.*)?\$'),
     );
   }
 

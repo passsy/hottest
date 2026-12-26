@@ -3,10 +3,12 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:hottest/src/live_timeline.dart';
+import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -301,13 +303,23 @@ class WatchLogProgress extends LogProgress {
 
   // What this run found out about the failures from before, by file.
   final _fixed = <String, int>{};
-  final _stillFailing = <String, int>{};
-  final _new = <String, int>{};
+  final _stillFailing = <String, Set<String>>{};
+  final _new = <String, Set<String>>{};
 
   // The failures from before that did not run again yet, by file.
   late final Map<String, Set<String>> _open = {
     for (final MapEntry(key: file, value: names) in _known.byFile.entries) file: {...names},
   };
+
+  static void _removeName(Map<String, Set<String>> byFile, String file, String name) {
+    final names = byFile[file];
+    if (names != null) {
+      names.remove(name);
+      if (names.isEmpty) {
+        byFile.remove(file);
+      }
+    }
+  }
 
   @override
   void finished(
@@ -334,13 +346,14 @@ class WatchLogProgress extends LogProgress {
     );
     final open = _open[file];
     final wasFailing = open?.remove(name) ?? false;
-    void count(Map<String, int> counts) => counts.update(file, (it) => it + 1, ifAbsent: () => 1);
     if (outcome == TestOutcome.failed) {
       (_known.byFile[file] ??= {}).add(name);
-      count(wasFailing ? _stillFailing : _new);
+      ((wasFailing ? _stillFailing : _new)[file] ??= {}).add(name);
     } else if (wasFailing) {
-      _known.byFile[file]!.remove(name);
-      count(_fixed);
+      _removeName(_known.byFile, file, name);
+      if (outcome == TestOutcome.passed) {
+        _fixed.update(file, (it) => it + 1, ifAbsent: () => 1);
+      }
     }
     if (open != null && open.isEmpty) {
       _open.remove(file);
@@ -389,7 +402,9 @@ class WatchLogProgress extends LogProgress {
     String? failureLog,
   }) {
     if (flaky) {
-      _known.byFile[file]?.remove(name);
+      _removeName(_known.byFile, file, name);
+      _removeName(_new, file, name);
+      _removeName(_stillFailing, file, name);
     }
     // That it failed again is no news.
     if (status != 'recheck failed') {
@@ -406,10 +421,11 @@ class WatchLogProgress extends LogProgress {
     _waiting.clear();
     [..._fixed.keys].forEach(_reportFixed);
     if (_known.hasRun) {
-      for (final (what, counts) in [('still failing', _stillFailing), ('new failures', _new)]) {
-        if (counts.isNotEmpty) {
-          final more = counts.length > 5 ? ' and ${counts.length - 5} more files' : '';
-          message('$what: ${counts.entries.take(5).map((it) => '${it.value} in ${it.key}').join(', ')}$more');
+      for (final (what, byFile) in [('still failing', _stillFailing), ('new failures', _new)]) {
+        if (byFile.isNotEmpty) {
+          final rest = byFile.length - 5;
+          final more = rest > 0 ? ' and $rest more ${rest == 1 ? 'file' : 'files'}' : '';
+          message('$what: ${byFile.entries.take(5).map((it) => '${it.value.length} in ${it.key}').join(', ')}$more');
         }
       }
     }
@@ -423,6 +439,27 @@ class KnownFailures {
 
   /// Whether there was a run at all, before it every failure is a new one.
   bool hasRun = false;
+
+  /// Drops failures for tests that are no longer declared, but for those of
+  /// [unloaded] files, which can load again.
+  void retainTests(Iterable<String> names, {Set<String> unloaded = const {}}) {
+    final declared = <String, Set<String>>{};
+    for (final fullName in names) {
+      final (file, name) = splitTestName(fullName);
+      (declared[file] ??= {}).add(name);
+    }
+    byFile.removeWhere((file, failed) {
+      if (unloaded.contains(file)) {
+        return false;
+      }
+      final current = declared[file];
+      if (current == null) {
+        return true;
+      }
+      failed.retainAll(current);
+      return failed.isEmpty;
+    });
+  }
 }
 
 /// Those of this `--watch`, also of the sessions before a restart.
@@ -430,17 +467,25 @@ final knownFailures = KnownFailures();
 
 /// The line of [file] closest to where [errors] happened, from their stack
 /// traces.
-String? lineInFile(String file, List<String> errors) =>
-    RegExp('${RegExp.escape(file.replaceAll(r'\', '/'))}[ :]+(\\d+)').firstMatch(errors.join('\n'))?[1];
+String? lineInFile(String file, List<String> errors) {
+  final path = RegExp.escape(file.replaceAll(r'\', '/'));
+  final text = errors.join('\n').replaceAll(r'\', '/');
+  return RegExp('(?:^|[/(\\s])$path[ :]+(\\d+)', multiLine: true).firstMatch(text)?[1];
+}
 
 final _stackFrame = RegExp(r'^\s*#\d+\s');
 
 /// The lines of [errors] without their stack traces, at most [max].
 List<String> shortErrors(List<String> errors, {int max = 12}) {
-  final lines = [
-    for (final error in errors)
-      ...error.trimRight().split('\n').takeWhile((it) => !_stackFrame.hasMatch(it)).join('\n').trimRight().split('\n'),
-  ];
+  final lines = <String>[];
+  for (final error in errors) {
+    final body = LineSplitter.split(
+      error.trimRight(),
+    ).takeWhile((it) => !_stackFrame.hasMatch(it)).join('\n').trimRight();
+    if (body.isNotEmpty) {
+      lines.addAll(body.split('\n'));
+    }
+  }
   return lines.length <= max ? lines : [...lines.take(max - 1), '…'];
 }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/live_timeline.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/resource_monitor.dart';
@@ -223,7 +224,7 @@ void main() {
     });
 
     test('of --watch, it is short', () async {
-      final watch = WatchLogProgress(sink, now: () => clock)
+      final watch = WatchLogProgress(sink, now: () => clock, known: KnownFailures())
         ..queued(const PoolId(0), 2, Duration.zero, 1)
         ..scaled(4, 6, 'the CPU has room')
         ..started(const WorkerId(3), 'test/a_test.dart', 'breaks');
@@ -295,10 +296,93 @@ void main() {
       ]);
     });
 
+    test('of --watch, skipped, flaky and gone tests are neither fixed nor failing', () async {
+      final known = KnownFailures()
+        ..hasRun = true
+        ..byFile['a_test.dart'] = {'skipped', 'flaky', 'gone', 'passes'}
+        ..byFile['b_test.dart'] = {'unloaded'}
+        ..retainTests(
+          [
+            for (final name in ['skipped', 'flaky', 'passes']) 'a_test.dart $name',
+          ],
+          unloaded: {'b_test.dart'},
+        );
+      expect(known.byFile, {
+        'a_test.dart': {'skipped', 'flaky', 'passes'},
+        'b_test.dart': {'unloaded'},
+      });
+      final watch = WatchLogProgress(sink, now: () => clock, known: known);
+      void finish(String name, TestOutcome outcome) => watch.finished(
+        const WorkerId(3),
+        'a_test.dart',
+        name,
+        outcome,
+        Duration.zero,
+        pool: const PoolId(0),
+        expected: Duration.zero,
+      );
+      finish('skipped', TestOutcome.skipped);
+      for (final name in ['flaky', 'new flaky']) {
+        finish(name, TestOutcome.failed);
+        watch.rechecked('a_test.dart', name, status: 'flaky', took: Duration.zero, flaky: true);
+      }
+      finish('passes', TestOutcome.passed);
+      watch.done();
+      expect(await output(), [
+        '✗ a_test.dart "flaky" (0ms)',
+        '⚠ a_test.dart "flaky" flaky',
+        '✗ a_test.dart "new flaky" (0ms)',
+        '⚠ a_test.dart "new flaky" flaky',
+        'fixed: 1 in a_test.dart',
+      ]);
+      expect(known.byFile.keys, ['b_test.dart']);
+    });
+
     test('says when the workers scale and why', () async {
       progress.scaled(4, 6, 'the CPU has room');
       expect(await output(), ['workers 4 → 6, the CPU has room']);
     });
+  });
+
+  test('a short error has no stack trace, also with the line ends of Windows', () {
+    expect(shortErrors(['Expected: 1\r\n  Actual: 2\r\n#0 main (a_test.dart:3)', '#0 only (a.dart:1)', '']), [
+      'Expected: 1',
+      '  Actual: 2',
+    ]);
+    expect(lineInFile('a_test.dart', ['#0 x (file:///p/extra_test.dart:1:2)\n#1 y (file:///p/a_test.dart:7:3)']), '7');
+    expect(lineInFile('data_test.dart', ['#0 x (file:///p/bdata_test.dart:1:2)']), isNull);
+    expect(lineInFile(r'test\a_test.dart', [r'test\a_test.dart 7:3  main']), '7');
+  });
+
+  test('the state of all tests in the log of --watch', () {
+    String state(
+      Map<String, TestOutcome> outcomes, {
+      Iterable<String>? names,
+      String? filter,
+      Set<String> failedTearDowns = const {},
+      int unloadedFiles = 0,
+    }) => formatWatchOverallState(
+      names: names ?? outcomes.keys,
+      filter: filter,
+      outcomes: outcomes,
+      failedTearDowns: failedTearDowns,
+      unloadedFiles: unloadedFiles,
+    );
+    const passed = {'a_test.dart 1': TestOutcome.passed, 'a_test.dart 2': TestOutcome.passed};
+    const one = {'a_test.dart 1': TestOutcome.failed};
+    expect(state(passed), '  => all 2 tests pass');
+    expect(state(passed, filter: '1'), '  => 1 test passes');
+    expect(state(passed, filter: 'x'), '  => no matching tests');
+    expect(state({...passed, ...one}), '  => 1 of 2 tests fail');
+    expect(state(one, failedTearDowns: {'a_test.dart', 'b_test.dart'}), '  => 1 test fails, 1 tearDownAll failed');
+    expect(state(passed, unloadedFiles: 1), '  => all 2 tests pass, 1 test file does not load');
+    expect(state({}), '  => no tests');
+    expect(state({}, unloadedFiles: 2), '  => 2 test files do not load');
+    expect(state(passed, names: [...passed.keys, 'b_test.dart 1']), isEmpty);
+    expect(
+      state({...passed, 'b_test.dart 1': TestOutcome.skipped, 'b_test.dart 2': TestOutcome.flaky}),
+      '  => 2 passed, 1 skipped, 1 flaky',
+    );
   });
 
   test('while no test runs the live view says what it waits for', () {
