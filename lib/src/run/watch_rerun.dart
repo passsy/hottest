@@ -5,7 +5,8 @@ import 'dart:typed_data';
 /// Cooperative soft-cancellation token for a running `WorkerPool.runAll`.
 ///
 /// Stops dispatching further queued tests while letting in-flight tests finish
-/// cleanly so workers stay warm and `tearDownAll` still runs.
+/// cleanly so workers stay warm and `tearDownAll` still runs. Those that take
+/// longer than `cancelGrace` are killed, as if they never ran.
 class RunCancellation {
   bool _cancelled = false;
   String? _reason;

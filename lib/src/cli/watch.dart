@@ -362,7 +362,7 @@ Future<({String? filter, bool restart})> _watchSession(
   var runStart = DateTime.now();
   // Null until the first run ended.
   DateTime? runEnd;
-  // Set once the initial run completes and the watch prompt is shown.
+  // Set once the initial run completes, from when on the prompt is shown.
   var isWatching = false;
   // Interactive terminal runs write per-test failure logs here instead of
   // dumping stack traces after each run. Empty folder == no current failures.
@@ -664,8 +664,11 @@ Future<({String? filter, bool restart})> _watchSession(
       color: isInteractiveTerminal(),
     );
     final scope = files == null ? '' : '  (${ranFiles.length} of ${testFiles.length} test files)';
+    // A cancelled run whose last tests ended in time is complete, unless it
+    // did not get to recheck its failures.
+    final isInterrupted = cancellation.isCancelled && (incompleteFiles.isNotEmpty || failed > 0);
     final outdated = <String>[];
-    if (!cancellation.isCancelled && ranFiles.isNotEmpty) {
+    if (!isInterrupted && ranFiles.isNotEmpty) {
       final ranPaths = {for (final file in ranFiles) ?testPaths[file]};
       for (final path in changed) {
         if (!isSource(path)) continue;
@@ -686,7 +689,7 @@ Future<({String? filter, bool restart})> _watchSession(
         outdated.add(nameOfRead(path));
       });
     }
-    final note = switch ((cancellation.isCancelled, cancellation.reason, outdated.isNotEmpty)) {
+    final note = switch ((isInterrupted, cancellation.reason, outdated.isNotEmpty)) {
       (true, final reason?, _) => '  (interrupted: $reason)',
       (true, null, _) => '  (interrupted)',
       (false, _, true) => '  (outdated: ${formatChangedNames(outdated)} changed during run)',
@@ -704,7 +707,7 @@ Future<({String? filter, bool restart})> _watchSession(
     failedTearDowns
       ..removeAll(ranFiles)
       ..addAll(tearDownFailures.keys);
-    if (files != null && !cancellation.isCancelled) {
+    if (files != null && !isInterrupted) {
       final matching = {
         for (final name in names)
           if (filter == null || name.contains(filter!)) name,
@@ -877,13 +880,10 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
-  /// Returns a short reason to soft-cancel the active run when queued work
-  /// would be superseded by a real change that just settled.
+  /// Returns a short reason to soft-cancel the active run when a real change
+  /// that just settled supersedes it.
   String? softCancelReason() {
-    if (!isWatching || activeRun == null || activeRun!.isCancelled) {
-      return null;
-    }
-    if (!pool.hasQueuedWork && !pool.isRetrying) {
+    if (activeRun == null || activeRun!.isCancelled) {
       return null;
     }
     for (final path in changed) {
@@ -1416,7 +1416,7 @@ Future<({String? filter, bool restart})> _watchSession(
         filter = _filterFrom(line, filter);
         return;
       }
-      if (isWatching && activeRun != null && !activeRun!.isCancelled) {
+      if (activeRun != null && !activeRun!.isCancelled) {
         activeRun!.cancel(line.isEmpty ? 'rerun requested' : 'filter changed');
       }
       serialize(() async {

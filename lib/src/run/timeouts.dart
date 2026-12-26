@@ -7,6 +7,10 @@ import 'package:hottest/src/run/result.dart';
 /// worker killed: it blocks the isolate, so its timeout can't fire.
 const hardTimeoutGrace = Duration(seconds: 30);
 
+/// How long the running tests of a cancelled run get to end on their own,
+/// before their workers are killed. Whoever cancelled it waits for the next.
+const cancelGrace = Duration(seconds: 2);
+
 String hungMessage(Duration limit) {
   return 'hung: still running after ${formatDuration(limit)}, so it blocks its worker, which was killed';
 }

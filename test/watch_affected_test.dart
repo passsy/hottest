@@ -616,7 +616,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     fixture.write('lib/a.dart', 'int a() => 2;\n');
-    await watch.nextSummary(passed: 1);
+    await watch.next('(interrupted: a.dart changed)');
     await watch.next('a.dart changed (compiled');
     await watch.nextSummary(passed: 1);
     expect(await watch.quit(), 0, reason: watch.log);

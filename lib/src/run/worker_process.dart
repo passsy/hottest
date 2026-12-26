@@ -271,6 +271,9 @@ class Worker {
 
   bool get isIdle => _pending.isEmpty && !_exited;
 
+  /// Runs a test, or a tearDownAll.
+  bool get isBusy => !_exited && (_pending.isNotEmpty || _engineClosed != null);
+
   bool get hasExited => _exited;
 
   /// The last coverage snapshot, for when the worker crashes before its
