@@ -840,9 +840,6 @@ class WorkerPool {
             for (var i = 0; i < batch.length; i++) {
               final index = batch[i];
               final (file, name) = splitTestName(names[index]);
-              if (live != null && isolation == Isolation.test) {
-                live.batchLeft[worker.id.value] = batch.length - i;
-              }
               live?.timeline?.start(slot);
               progress.started(worker.id, file, name);
               final spanStartUs = timelineClock?.elapsedMicroseconds;

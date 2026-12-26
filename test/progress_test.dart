@@ -367,12 +367,18 @@ void main() {
       expect(render().last, contains('1 off'));
     });
 
-    test('shared file counts once but only each dispatched batch is assigned', () {
+    test('workers that share a file split its tests', () {
+      final file = live.running[3]!.file;
       live.running[7] = live.running[3]!;
-      live.batchLeft.addAll({3: 1, 7: 2});
+      live.workerDone.addAll({(worker: 7, file: file): 5, (worker: 3, file: file): 2});
       final lines = render();
-      expect(lines[3], matches('7/18 +2 +1[.]4/32'));
-      expect(lines[4], matches('7/18 +1 +0[.]1/32'));
+      // 7 of 18 are done.
+      expect(lines[3], matches('5/11 +6 +1[.]4/32'));
+      expect(lines[4], matches('2/7 +5 +0[.]1/32'));
+
+      // A recheck takes none of them, and who is left has the whole file.
+      live.running[3] = RunningTest(file: file, name: 'recheck', since: now, recheck: true);
+      expect(render()[3], matches('7/18 +11 +1[.]4/32'));
     });
 
     test('replacing a process keeps the slot and drops stale per-process usage', () {

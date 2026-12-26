@@ -519,6 +519,8 @@ class LiveProgress implements Progress {
   }) {
     stopped(worker);
     state.fileDone[file] = (state.fileDone[file] ?? 0) + 1;
+    final own = (worker: worker.value, file: file);
+    state.workerDone[own] = (state.workerDone[own] ?? 0) + 1;
     state.finish(outcome);
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
@@ -549,7 +551,6 @@ class LiveProgress implements Progress {
   @override
   void stopped(WorkerId worker) {
     state.running.remove(worker.value);
-    state.batchLeft.remove(worker.value);
   }
 
   int _waiters = 0;
@@ -628,8 +629,8 @@ class LiveState {
   final fileTotals = <String, int>{};
   final fileDone = <String, int>{};
 
-  /// Only test isolation shares files. Its assignments end at the batch boundary.
-  final batchLeft = <int, int>{};
+  /// How many tests of a file each worker finished, by its process's worker id.
+  final workerDone = <({int worker, String file}), int>{};
   double? cpuCapacity;
   ResourceSample? Function()? resources;
   List<WorkerRow> Function()? snapshot;
@@ -889,13 +890,31 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
           : 1;
     });
   }
+  // With test isolation, workers can share a file. They take its tests one by
+  // one, so what is left is split evenly between them.
+  final workersOf = <String, List<int>>{};
+  for (final row in rows) {
+    if (state.running[row.id] case final test? when !test.recheck) {
+      (workersOf[test.file] ??= []).add(row.id);
+    }
+  }
+  ({int done, int left}) workOf(int worker, String file) {
+    final done = state.fileDone[file] ?? 0;
+    final left = (state.fileTotals[file] ?? 0) - done;
+    final sharing = workersOf[file]!;
+    if (sharing.length == 1) {
+      return (done: done, left: left);
+    }
+    final extra = sharing.indexOf(worker) < left % sharing.length ? 1 : 0;
+    return (done: state.workerDone[(worker: worker, file: file)] ?? 0, left: left ~/ sharing.length + extra);
+  }
+
   String label(int slot) => 'w${(slot + 1).toString().padLeft(2, '0')}';
   for (final (slot, row) in slots.take(limit)) {
     final test = state.running[row.id];
     final file = test?.file;
-    final done = state.fileDone[file] ?? 0;
-    final size = state.fileTotals[file] ?? 0;
-    final assigned = test == null || test.recheck ? 0 : state.batchLeft[row.id] ?? size - done;
+    final (:done, left: assigned) = test == null || test.recheck ? (done: 0, left: 0) : workOf(row.id, test.file);
+    final size = done + assigned;
     final usage = sample?.workers[row.id];
     final took = test == null ? null : now.difference(test.since);
     final slow = took != null && _isSlow(took);
