@@ -352,7 +352,7 @@ class WatchSession {
     // code, so a failure shows all it printed.
     unawaited(
       Future.wait([stdoutDone, stderrDone]).then((_) async {
-        _exitCode = await _process.exitCode;
+        _exited.complete(_exitCode = await _process.exitCode);
         _wake();
       }),
     );
@@ -361,6 +361,9 @@ class WatchSession {
   final Process _process;
   final _lines = <String>[];
   int? _exitCode;
+
+  /// The exit code, once [log] is complete.
+  final _exited = Completer<int>();
 
   /// Completes on the next line or the exit, while [next] waits for one.
   Completer<void>? _waiter;
@@ -418,10 +421,10 @@ class WatchSession {
     );
   }
 
-  /// Sends [signal] and returns the exit code.
+  /// Sends [signal] and returns the exit code, once [log] is complete.
   Future<int> signal(ProcessSignal signal) {
     _process.kill(signal);
-    return _process.exitCode.timeout(
+    return _exited.future.timeout(
       const Duration(seconds: 30),
       onTimeout: () => fail('$signal did not end hottest --watch:\n$log'),
     );
