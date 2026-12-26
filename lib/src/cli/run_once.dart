@@ -86,7 +86,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
-  var testFiles = selectTestFiles(options);
+  List<String> testFiles = selectTestFiles(options);
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
@@ -248,7 +248,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phase = Stopwatch()..start();
   // A watch session in this project has its logs there.
   final failureLogs = isInteractiveTerminal() && !isWatchRunning() ? (FailureLogs()..clearAll()) : null;
-  var isStopping = false;
+  bool isStopping = false;
   void save(Map<int, TestResult> results, Set<String> uncertain) {
     saved?.record(
       names: names,

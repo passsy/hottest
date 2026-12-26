@@ -260,7 +260,7 @@ void main() => test('lists', () {
   Directory('data').listSync(recursive: true);
 });
 ''');
-        for (var i = 0; i < 2; i++) {
+        for (int i = 0; i < 2; i++) {
           final run = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
           expect(run.exitCode, 0, reason: run.combined);
           expect(fixture.runCounts().keys, ['lists']);
@@ -290,9 +290,9 @@ void main() => test('lists', () {
         '''
 import 'package:test/test.dart';
 
-var isFirst = true;
+bool isFirst = true;
 void main() {
-  for (var i = 0; i < 6; i++) {
+  for (int i = 0; i < 6; i++) {
     test('\$i', () {
       if (isFirst) {
         expect(i, isNot(0));
@@ -411,7 +411,7 @@ void main() {
   test('same', () {});
 }
 ''');
-      for (var i = 0; i < 2; i++) {
+      for (int i = 0; i < 2; i++) {
         final run = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
         expect(run.exitCode, 1, reason: run.combined);
       }

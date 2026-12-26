@@ -499,7 +499,7 @@ class _ReadHashes {
     final stat = File(real).statSync();
     if (stat.type == FileSystemEntityType.notFound) {
       // Deleted just now, which the time of the closest directory tells.
-      var parent = File(real).parent;
+      Directory parent = File(real).parent;
       while (!parent.existsSync() && parent.path != parent.parent.path) {
         parent = parent.parent;
       }
@@ -748,8 +748,8 @@ class SourceHashes {
   }
 
   static int _hash(List<int> bytes, [int seed = 0x14650fb0739d0383]) {
-    var hash = seed;
-    for (var i = 0; i < bytes.length; i++) {
+    int hash = seed;
+    for (int i = 0; i < bytes.length; i++) {
       hash = (hash ^ bytes[i]) * 0x100000001b3;
     }
     // Sums of these should differ in all bits.

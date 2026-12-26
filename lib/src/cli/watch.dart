@@ -40,7 +40,7 @@ Future<void> runWatch(Options options) async {
   var filter = options.name;
   final dill = watchDill();
   // Without waiting for the running tests.
-  var isQuitting = false;
+  bool isQuitting = false;
   Future<void> quitNow(int code) async {
     if (isQuitting) {
       return;
@@ -311,7 +311,7 @@ Future<({String? filter, bool restart})> _watchSession(
     timelineClock: options.timelinePath == null ? null : stopwatch,
   );
   runWindows.startDeclaring();
-  var declareStart = DateTime.now();
+  DateTime declareStart = DateTime.now();
   var names = await pool.start().whenComplete(runWindows.endDeclaring);
   knownFailures.retainTests(names, unloaded: {...broken.keys, ...pool.undeclarable.keys});
   status.clear();
@@ -645,7 +645,7 @@ Future<({String? filter, bool restart})> _watchSession(
     unloadedFiles: {...broken.keys, ...pool.undeclarable.keys}.length,
   );
 
-  var isStopped = false;
+  bool isStopped = false;
   void saveResults(Map<int, TestResult> results, Set<String> uncertain) {
     // After a failed compile the workers still have the code before.
     if (pending.isNotEmpty) {
