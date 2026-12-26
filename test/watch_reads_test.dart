@@ -506,9 +506,10 @@ Future<void> main() async {
 }
 ''');
     final watch = await fixture.watch(['--workers=1']);
-    await watch.nextSummary(passed: 3);
+    // Half written, the source can interrupt the first run, which nobody knows
+    // yet to write it. The rest of the tests follows.
     await watch.next('did not rerun, though ');
-    fixture.runCounts();
+    expect(fixture.runCounts().keys, containsAll(['none', 'generates', 'setup']), reason: watch.log);
     await Future<void>.delayed(const Duration(seconds: 6));
     expect(fixture.runCounts(), isEmpty, reason: watch.log);
     // Not after a change of its code or with Enter either.
