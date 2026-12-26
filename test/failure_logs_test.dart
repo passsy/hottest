@@ -280,9 +280,11 @@ void main() => test('breaks', () {
 import 'package:test/test.dart';
 void main() => test('breaks', () => expect(2, 2));
 ''');
-      await watch.waitFor('fail_test.dart: compiled');
+      await watch.waitFor('fail_test.dart changed (compiled');
       await watch.waitFor('(1 of 2 test files)');
       expect(failuresDir.listSync().whereType<File>(), isEmpty, reason: watch.plain);
+      // The prompt of the first round was erased before the second one.
+      expect(watch.raw, matches(RegExp(r'Watching fixture[^\n]*\r?\n\r\x1B\[2A\x1B\[J')));
 
       await watch.quit();
     }, testOn: 'posix');
@@ -392,6 +394,8 @@ class _PtySession {
   int? _exitCode;
   Completer<void>? _waiter;
   var _cursor = 0;
+
+  String get raw => _buffer.toString();
 
   String get plain => _stripAnsi(_buffer.toString());
 
