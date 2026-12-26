@@ -385,9 +385,17 @@ class StatusLine {
 /// The status line on screen, which [warn] steps around.
 StatusLine? _active;
 
+/// The live view on screen, which [warn] prints above.
+LiveProgress? _liveView;
+
 /// Writes [line] to stderr on a line of its own, also while a [StatusLine]
-/// is drawn.
+/// is drawn. Above a [LiveProgress] it goes to the output of the view, which
+/// would erase it otherwise.
 void warn(String line) {
+  if (_liveView case final view?) {
+    view.message(line);
+    return;
+  }
   _active?._interrupt();
   stderr.writeln(line);
 }
@@ -396,6 +404,7 @@ void warn(String line) {
 /// place. Failures are printed above it as they happen.
 class LiveProgress implements Progress {
   LiveProgress(this._out, {required this.workers}) : _start = DateTime.now() {
+    _liveView = this;
     _out.write(_hideCursor);
     _timer = Timer.periodic(const Duration(milliseconds: 200), (_) => _render());
   }
@@ -499,6 +508,9 @@ class LiveProgress implements Progress {
       return;
     }
     _isDone = true;
+    if (identical(_liveView, this)) {
+      _liveView = null;
+    }
     _timer?.cancel();
     _clear();
     _out.write(_showCursor);

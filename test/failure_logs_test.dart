@@ -246,6 +246,20 @@ void main() {
       expect(plain, contains('build/hottest/failures/test_a_test__fails_123456.recheck.log'));
       expect(plain, isNot(contains('SECRET_ERROR_BODY_SHOULD_NOT_APPEAR')));
     });
+
+    test('a warning stays on screen above the live view', () {
+      final sink = _BufferSink();
+      final progress = LiveProgress(sink, workers: 4);
+      progress
+        ..queued(const PoolId(0), 1, const Duration(milliseconds: 10), 1)
+        ..started(const WorkerId(0), 'test/a_test.dart', 'fails')
+        ..message('before');
+      warn('the error\nthe output');
+      progress
+        ..message('after')
+        ..done();
+      expect(_onScreen(sink.text), 'before\nthe error\nthe output\nafter\n');
+    });
   });
 
   group('Interactive TTY end-to-end', () {
@@ -369,7 +383,10 @@ void main() {
   test('fails then passes', () => throw StateError('FIRST_OF_PASS'));
   test('fails then passes', () {});
   test('fails twice', () => throw StateError('FIRST_OF_TWO'));
-  test('fails twice', () => throw StateError('SECOND_OF_TWO'));
+  test('fails twice', () {
+    print('SECOND_OUTPUT');
+    throw StateError('SECOND_OF_TWO');
+  });
 }
 ''')
         ..write('test/tear_down_test.dart', '''
@@ -415,11 +432,37 @@ void main() {
         ..parent.createSync(recursive: true);
       File(failures.path).writeAsStringSync('not a folder');
       final unwritable = await _runInPty(command, workingDirectory: fixture.root, environment: env);
-      final printed = _stripAnsi(unwritable.output);
+      final printed = _onScreen(unwritable.output);
       expect(unwritable.exitCode, 1, reason: printed);
-      expect(printed, allOf(contains('FIRST_OF_PASS'), contains('SECOND_OF_TWO'), contains('3 failed')));
+      expect(
+        printed,
+        allOf(contains('FIRST_OF_PASS'), contains('SECOND_OF_TWO'), contains('SECOND_OUTPUT'), contains('3 failed')),
+      );
     }, testOn: 'posix');
   });
+}
+
+/// What a terminal shows after [output], without what was erased.
+String _onScreen(String output) {
+  final lines = [''];
+  for (final match in RegExp(r'\x1B\[([0-9;?]*)([A-Za-z])|\r|\n|[^\x1B\r\n]+').allMatches(output)) {
+    switch (match[2] ?? match[0]!) {
+      case 'A':
+        // The live view moves up only to erase all below.
+        lines
+          ..length -= int.parse(match[1]!)
+          ..last = '';
+      case 'K':
+        lines.last = '';
+      case '\n':
+        lines.add('');
+      case '\r' || 'J' || 'm' || 'h' || 'l':
+        break;
+      case final text:
+        lines.last += text;
+    }
+  }
+  return lines.join('\n');
 }
 
 String _stripAnsi(String input) => input.replaceAll(RegExp(r'\x1B\[[0-9;?]*[A-Za-z]'), '');
