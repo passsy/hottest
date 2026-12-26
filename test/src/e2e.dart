@@ -285,10 +285,13 @@ void recordRun(String name) {
   }
 
   /// Starts `hottest --watch` with [args], killed at the end of the test.
-  Future<WatchSession> watch(List<String> args) async {
+  Future<WatchSession> watch(List<String> args) => start(['--watch', ...args]);
+
+  /// Starts hottest with [args], killed at the end of the test.
+  Future<WatchSession> start(List<String> args) async {
     final process = await Process.start(
       Platform.resolvedExecutable,
-      ['--packages=$_hottestPackages', hottest, '--watch', ...args],
+      ['--packages=$_hottestPackages', hottest, ...args],
       workingDirectory: root,
       environment: environment,
     );

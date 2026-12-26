@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/reads.dart';
 
-/// What the tests of this watch session read by path, null without one.
+/// What the tests read by path, null when nobody needs it.
 FileReads? fileReads;
 
 /// The files and directories that tests read by their path, as the workers
@@ -54,6 +54,24 @@ class FileReads {
       }
     }
   }
+
+  /// Adds a read that an earlier hottest noted.
+  void restore(ReadKind kind, String path, {required String source, required bool isDeclaring}) =>
+      (_readers[(kind, path)] ??= {}).update(source, (it) => it || isDeclaring, ifAbsent: () => isDeclaring);
+
+  /// What [sources] read.
+  Iterable<({ReadKind kind, String path, String source, bool isDeclaring})> readsOf(Set<String> sources) sync* {
+    for (final MapEntry(key: (kind, path), value: readers) in _readers.entries) {
+      for (final source in sources) {
+        if (readers[source] case final isDeclaring?) {
+          yield (kind: kind, path: path, source: source, isDeclaring: isDeclaring);
+        }
+      }
+    }
+  }
+
+  /// Whether one of [sources] read too much to tell.
+  bool isUnknown(Set<String> sources) => sources.any((it) => _unknown.contains(it) || _unknownDeclaring.contains(it));
 
   /// Any change can matter to [source] until it runs again.
   void addUnknown(String source) => _unknown.add(source);

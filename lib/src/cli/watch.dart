@@ -23,6 +23,7 @@ import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/saved_results.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -44,7 +45,9 @@ Future<void> runWatch(Options options) async {
       clearScreen();
       if (!isInteractiveTerminal()) {
         // Whoever waits for the end of the run in the log.
-        stdout.writeln('${_timeOfDay()}  stopped');
+        stdout.writeln('${_timeOfDay()}  ${_stopRun?.call() ?? 'stopped'}');
+      } else {
+        _stopRun?.call();
       }
       deleteOwnKernels(dill);
       await Worker.killAll();
@@ -86,6 +89,9 @@ Future<void> runWatch(Options options) async {
     }
   }
 }
+
+/// Saves what the current run got done and describes it, null between runs.
+String Function()? _stopRun;
 
 /// Deletes the kernels of this process, unless the next session starts from
 /// them, see [watchDill].
@@ -156,6 +162,23 @@ File watchDill() {
   }
 }
 
+/// Whether another hottest watches this project, see [watchDill].
+bool isWatchRunning() {
+  final lock = File('$outDir/watch.lock');
+  if (!lock.existsSync()) {
+    return false;
+  }
+  final file = lock.openSync(mode: FileMode.append);
+  try {
+    file.lockSync();
+    return false;
+  } on FileSystemException {
+    return true;
+  } finally {
+    file.closeSync();
+  }
+}
+
 Future<({String? filter, bool restart})> watchSession(
   Options options,
   StreamSubscription<String> input,
@@ -207,6 +230,8 @@ Future<({String? filter, bool restart})> _watchSession(
 
   var phase = Stopwatch()..start();
   final testFiles = selectTestFiles(options);
+  final saved = SavedResults.load(sdk, options, packages, testFiles);
+  final unchanged = options.skipUnchanged ? saved.check(testFiles, initialFilter) : const UnchangedFiles();
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
   status.show('compiling ${testFiles.length} test files');
@@ -222,9 +247,6 @@ Future<({String? filter, bool restart})> _watchSession(
   // included, to see what a change does to variables hot reload keeps.
   // The pub cache and the SDK would cost too much memory.
   final project = '${Directory.current.path}${Platform.pathSeparator}';
-  final hosted = '${Platform.pathSeparator}hosted${Platform.pathSeparator}';
-  bool isPinned(String path) =>
-      path.contains(hosted) || (sdk.flutterRoot != null && path.startsWith(withSeparator(sdk.flutterRoot!)));
   final compiled = <String, String>{};
   // Those that start another Dart program.
   final starters = <String>{};
@@ -257,7 +279,7 @@ Future<({String? filter, bool restart})> _watchSession(
     compiled.removeWhere((path, _) => !sources.contains(path));
     starters.removeWhere((path) => !sources.contains(path));
     for (final path in sources.difference(compiled.keys.toSet())) {
-      final isOwn = path.startsWith(project) || !isPinned(path);
+      final isOwn = path.startsWith(project) || !isPinnedPath(path, sdk);
       if (isOwn && !path.startsWith(generatedDirectory)) {
         if (_contentOf(path) case final source?) {
           remember(path, source);
@@ -267,11 +289,8 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   readNewSources();
-  final reads = fileReads = FileReads([
-    Directory.current.path,
-    for (final package in packages.packages)
-      if (!isPinned(withSeparator(package.root))) package.root,
-  ]);
+  final reads = fileReads = FileReads(saved.roots);
+  saved.restoreReads(unchanged.skipped.keys, reads);
 
   phase = Stopwatch()..start();
   status.show('starting workers');
@@ -370,7 +389,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
   // The tests that have a result.
-  final testsWithResult = <String>{};
+  final testsWithResult = {for (final file in unchanged.skipped.keys) ...saved.passedOf(file)};
 
   // Tests can write the files they read. Whether they run now, and when their
   // last run started and ended.
@@ -595,13 +614,26 @@ Future<({String? filter, bool restart})> _watchSession(
       return '';
     }
     final files = {for (final name in matching) splitTestName(name).$1};
-    final failing = failedTests.intersection(matching).length + failedTearDowns.intersection(files).length;
-    final unloaded = {...broken.keys, ...pool.undeclarable.keys}.length;
-    final state = failing == 0 ? 'all ${matching.length} tests pass' : '$failing of ${matching.length} tests fail';
-    return [
-      '  => $state',
-      if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
-    ].join(', ');
+    return overallStateText(
+      tests: matching.length,
+      failing: failedTests.intersection(matching).length + failedTearDowns.intersection(files).length,
+      unloaded: {...broken.keys, ...pool.undeclarable.keys}.length,
+    );
+  }
+
+  void saveResults(Map<int, TestResult> results, Set<String> uncertain, {bool isStopped = false}) {
+    // After a failed compile the workers still have the code before.
+    if (pending.isNotEmpty) {
+      return;
+    }
+    final ran = {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome};
+    saved.record(
+      declared: testsByFile(names)..removeWhere((_, tests) => isStopped && !tests.any(ran.containsKey)),
+      results: ran,
+      uncertain: {...pool.undeclarable.keys, ...uncertain},
+      reads: reads,
+      runStart: runStart,
+    );
   }
 
   /// Runs the tests of [files], or all, that match the filter.
@@ -632,6 +664,10 @@ Future<({String? filter, bool restart})> _watchSession(
     )..start();
     final cancellation = RunCancellation();
     activeRun = cancellation;
+    _stopRun = () {
+      saveResults(pool.finishedResults, takeTearDownFailures().keys.toSet(), isStopped: true);
+      return pool.describeStopped();
+    };
     final Map<int, TestResult> results;
     try {
       results = await whileTestsRun(
@@ -648,6 +684,7 @@ Future<({String? filter, bool restart})> _watchSession(
             .whenComplete(monitor.stop),
       );
     } finally {
+      _stopRun = null;
       if (identical(activeRun, cancellation)) {
         activeRun = null;
       }
@@ -683,6 +720,7 @@ Future<({String? filter, bool restart})> _watchSession(
         failureLogs.clearTearDown(file);
       }
     }
+    saveResults(results, {...tearDownFailures.keys, ...crashedTearDowns});
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;
@@ -1130,6 +1168,7 @@ Future<({String? filter, bool restart})> _watchSession(
             ..addAll(sourcesOfFile[realPath(path)] ?? const {});
         }
         changed.clear();
+        saved.refresh(pending.where((it) => it.endsWith('.dart')));
         final gone = goneTests();
         findOtherTestFiles(pending, gone);
         // The compiler still has the gone ones, but can't read them again.
@@ -1499,7 +1538,25 @@ Future<({String? filter, bool restart})> _watchSession(
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');
-    await runAndUpdateGraph();
+    if (options.skipUnchanged && unchanged.reasons.isNotEmpty) {
+      prompt.log(unchanged.describeRunning());
+    }
+    if (unchanged.skipped.isEmpty) {
+      await runAndUpdateGraph();
+    } else {
+      bool isLeft(String name) =>
+          (filter == null || name.contains(filter!)) && !unchanged.skipped.containsKey(splitTestName(name).$1);
+      prompt.log(unchanged.describeSkipped());
+      if (names.any(isLeft)) {
+        await runAffected(testFiles.where((it) => !unchanged.skipped.containsKey(it)).toSet());
+      } else {
+        logNoRun('nothing to run  (filter: ${filter ?? 'all'})${overallState()}');
+        watchReads();
+      }
+      if (!done.isCompleted) {
+        await updateGraph(null, const {});
+      }
+    }
     // macOS also reports changes from shortly before the watch.
     changed.removeWhere((it) => compiled.containsKey(it) && _contentOf(it) == compiled[it]);
   });
