@@ -176,6 +176,45 @@ void main() {
     });
   });
 
+  test('in a pipe, a run prints each failure once and links its log', () async {
+    final fixture = await Fixture.dart('hottest_short_log_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/fail_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  test('passes', () {});
+  test('breaks', () => expect(1, 2));
+}
+''');
+    Future<ProcessResult> run(List<String> args) => Process.run(
+      Platform.resolvedExecutable,
+      ['--packages=${File('.dart_tool/package_config.json').absolute.path}', fixture.hottest, ...args],
+      workingDirectory: fixture.root,
+      // The parent can have CI, which gets the long log.
+      environment: {...fixture.environment}..remove('CI'),
+      includeParentEnvironment: false,
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+
+    final result = await run([]);
+    expect(result.exitCode, 1, reason: '${result.stderr}');
+    final lines = '${result.stdout}'.trimRight().split('\n').map((it) => it.trimRight()).toList();
+    // Steps and counts only when they take long, as on a busy machine.
+    final failure = lines.indexWhere((it) => it.startsWith('✗ test/'));
+    expect(lines.skip(failure), [
+      matches(r'^✗ test/fail_test\.dart:4 "breaks" \(.+\)$'),
+      '  Expected: <2>',
+      '    Actual: <1>',
+      startsWith('  build/hottest/failures/test_fail_test__breaks_'),
+      matches('^✗ 1 failed  ✓ 1 passed  in .+ on 1 workers\$'),
+    ]);
+    expect(File('${fixture.root}/${lines[failure + 3].trim()}').readAsStringSync(), contains('Expected: <2>'));
+
+    final long = await run(['--live=log']);
+    expect(long.stdout, contains('sum of test time'));
+  });
+
   group('Interactive TTY end-to-end', () {
     test('writes failure + recheck logs, skips post-run dump, and empties folder on fix in --watch', () async {
       final fixture = await Fixture.dart('hottest_tty_failures_');

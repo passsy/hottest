@@ -67,18 +67,22 @@ abstract interface class Progress {
 }
 
 /// The live view when stdout is a terminal that understands ANSI escapes and
-/// no CI runs, the log otherwise.
+/// no CI runs, a log otherwise.
 Progress createProgress({required int workers, bool timeline = false, bool watch = false}) {
   if (!isInteractiveTerminal()) {
-    return watch ? WatchLogProgress(stdout) : LogProgress(stdout);
+    return watch || printsShortLog ? ShortLogProgress(stdout) : LogProgress(stdout);
   }
   final progress = LiveProgress(stdout, workers: workers);
   if (timeline) progress.state.timeline = LiveTimeline();
   return progress;
 }
 
-/// `--live=log`: print the log of CI also in a terminal.
+/// `--live=log`: print the log of CI also elsewhere.
 bool printsLog = false;
+
+/// Whether a script or coding agent reads the output, as it is no terminal and
+/// no CI runs.
+bool get printsShortLog => !printsLog && !isInteractiveTerminal() && !Platform.environment.containsKey('CI');
 
 /// A human watches: stdout is a terminal that understands ANSI escapes,
 /// no CI runs, and `--live=log` didn't ask for the log.
@@ -109,7 +113,7 @@ String summaryLine({
 /// A test name in quotes, to tell it from the text around it.
 String quoteTestName(String name) => '"$name"';
 
-/// A log for CI and pipes, where nothing redraws in place.
+/// The log of CI, where nothing redraws in place.
 ///
 /// Each second a line with how many tests finished, failed and run, when
 /// that changed. Failures with their errors as they happen, and when the
@@ -288,12 +292,12 @@ class LogProgress implements Progress {
   }
 }
 
-/// The log of `--watch`, which scripts and agents read while they edit.
+/// The log in a pipe or file, which scripts and coding agents read.
 ///
 /// A failure is a few lines, its log file has the rest. Counts come only every
-/// ten seconds. The end of a run is up to `--watch`, which says `done:`.
-class WatchLogProgress extends LogProgress {
-  WatchLogProgress(super._out, {super.now, KnownFailures? known})
+/// ten seconds. The end of a run is up to the caller, `--watch` says `done:`.
+class ShortLogProgress extends LogProgress {
+  ShortLogProgress(super._out, {super.now, KnownFailures? known})
     : _known = known ?? knownFailures,
       super(interval: const Duration(seconds: 10));
 
@@ -449,13 +453,15 @@ List<String> shortErrors(List<String> errors, {int max = 12}) {
 /// In an interactive terminal a spinner line that redraws in place, with
 /// the time the step takes so far. Elsewhere a step gets a line with what it
 /// took once it ends, and one more once it takes [quietFor], so a log that
-/// ends in a timeout says what hottest waited for.
+/// ends in a timeout says what hottest waited for. With [onlySlow], a quicker
+/// step gets no line.
 class StatusLine {
-  StatusLine(this._out, {bool? live, this.quietFor = const Duration(seconds: 2)})
+  StatusLine(this._out, {bool? live, this.onlySlow = false, this.quietFor = const Duration(seconds: 2)})
     : _live = live ?? isInteractiveTerminal();
 
   final IOSink _out;
   final bool _live;
+  final bool onlySlow;
   final Duration quietFor;
   final Stopwatch _took = Stopwatch();
   String? _what;
@@ -486,7 +492,7 @@ class StatusLine {
 
   /// A line in a log only, the live line shows the steps.
   void note(String line) {
-    if (!_live) {
+    if (!_live && !onlySlow) {
       _out.writeln(line);
     }
   }
@@ -494,7 +500,7 @@ class StatusLine {
   /// In a log, what the step took.
   void _ended() {
     final what = _what;
-    if (!_live && what != null) {
+    if (!_live && what != null && (_printed || !onlySlow)) {
       _out.writeln('$what: ${formatDuration(_took.elapsed)}');
     }
   }

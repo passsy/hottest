@@ -222,8 +222,8 @@ void main() {
       ]);
     });
 
-    test('of --watch, it is short', () async {
-      final watch = WatchLogProgress(sink, now: () => clock)
+    test('in a pipe, it is short', () async {
+      final watch = ShortLogProgress(sink, now: () => clock)
         ..queued(const PoolId(0), 2, Duration.zero, 1)
         ..scaled(4, 6, 'the CPU has room')
         ..started(const WorkerId(3), 'test/a_test.dart', 'breaks');
@@ -253,10 +253,10 @@ void main() {
       ]);
     });
 
-    test('of --watch, it says what is fixed as soon as it is, also after an interrupted run', () async {
+    test('in a pipe, it says what is fixed as soon as it is, also after an interrupted run', () async {
       final known = KnownFailures();
       Future<void> run(Map<String, TestOutcome> outcomes) async {
-        final watch = WatchLogProgress(sink, now: () => clock, known: known);
+        final watch = ShortLogProgress(sink, now: () => clock, known: known);
         for (final MapEntry(key: name, value: outcome) in outcomes.entries) {
           watch.finished(
             const WorkerId(3),
