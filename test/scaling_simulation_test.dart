@@ -154,7 +154,7 @@ class _SimulatedHost implements ResourceSampler {
   }
 
   @override
-  Future<List<ProcessStat>> processStats(List<int> pids) async {
+  Future<List<ProcessStat>> processStats(List<int> pids, {Set<int> includeDescendantsOf = const {}}) async {
     final stats = <ProcessStat>[];
     for (final processId in pids) {
       if (processId == coordinatorPid) {
