@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/run/saved_results.dart';
 import 'package:test/test.dart';
@@ -656,6 +657,18 @@ void main() => test('slow', () async {
     expect(() => Options.parse(['--skip-unchanged', '--coverage']), throwsA(isA<UsageException>()));
     expect(() => Options.parse(['--skip-unchanged', '--total-shards=2']), throwsA(isA<UsageException>()));
     expect(Options.parse(['--skip-unchanged']).skipUnchanged, isTrue);
+  });
+
+  test('a source that changed or is gone since the compile started is not compiled', () {
+    final directory = Directory.systemTemp.createTempSync('hottest_compiled_');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final source = File('${directory.path}/a.dart')..createSync();
+    final sources = File('${directory.path}/sources')..writeAsStringSync(source.path);
+    final written = source.lastModifiedSync();
+    expect(changedWhileCompiling(sources, written.add(const Duration(minutes: 1))), isFalse);
+    expect(changedWhileCompiling(sources, written), isTrue);
+    source.deleteSync();
+    expect(changedWhileCompiling(sources, written.add(const Duration(minutes: 1))), isTrue);
   });
 
   group('the hash of a test file', () {

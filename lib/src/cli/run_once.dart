@@ -171,12 +171,12 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
+    // Before the checks, which then also see a change right after it.
+    final compiledFingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options))!;
+    saved?.sources.settle();
+    final isOutdated = !(saved?.sources.isSettled ?? true) || changedWhileCompiling(sourcesFile, compileStart);
     // Only the flags make the next run compile again.
-    fingerprintFile.writeAsStringSync(
-      changedWhileCompiling(sourcesFile, compileStart)
-          ? flags
-          : compileFingerprint(sourcesFile, compileFlags(sdk, options))!,
-    );
+    fingerprintFile.writeAsStringSync(isOutdated ? flags : compiledFingerprint);
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
