@@ -1271,7 +1271,7 @@ class WorkerPool {
                         progress.rechecked(
                           file,
                           testName,
-                          status: 'failed again',
+                          status: retry.skipped ? 'skipped on recheck' : 'failed again',
                           took: Duration(milliseconds: retry.ms),
                           flaky: false,
                           errors: retry.errors,
@@ -1361,7 +1361,7 @@ class WorkerPool {
                         progress.rechecked(
                           file,
                           testName,
-                          status: 'failed again',
+                          status: retry.skipped ? 'skipped on recheck' : 'failed again',
                           took: Duration(milliseconds: retry.ms),
                           flaky: false,
                           errors: retry.errors,

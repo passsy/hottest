@@ -265,6 +265,20 @@ void main() {
       ]);
     });
 
+    test('in a pipe, it prints how each rerun ended', () async {
+      final log = ShortLogProgress(sink, now: () => clock);
+      for (final status in ['failed again', 'flaky', 'passed alone', 'skipped on recheck']) {
+        log.rechecked('a_test.dart', 'one', status: status, took: Duration.zero, flaky: status == 'flaky');
+      }
+      log.done();
+      expect(await output(), [
+        '✗ a_test.dart "one" failed again (0ms)',
+        '⚠ a_test.dart "one" flaky (0ms)',
+        '⚠ a_test.dart "one" passed alone (0ms)',
+        '⚠ a_test.dart "one" skipped on recheck (0ms)',
+      ]);
+    });
+
     test('in a pipe, it names only a test that runs longer than usual', () async {
       final log = ShortLogProgress(sink, now: () => clock)
         ..started(const WorkerId(3), 'a_test.dart', 'slow', expected: const Duration(seconds: 50))
@@ -327,6 +341,14 @@ void main() {
       progress.scaled(4, 6, 'the CPU has room');
       expect(await output(), ['workers 4 → 6, the CPU has room']);
     });
+  });
+
+  test('the result before reruns counts skipped tests and says how many run again', () {
+    expect(
+      resultBeforeReruns(passed: 3, failed: 2, skipped: 1, took: const Duration(seconds: 2), color: false),
+      'Result: ✗ 2 failed  ✓ 3 passed  ○ 1 skipped  in 2.0s, '
+      'now running the 2 failed tests alone to find flaky ones (--isolation=test skips this)',
+    );
   });
 
   test('while no test runs the live view says what it waits for', () {

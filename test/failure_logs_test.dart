@@ -217,6 +217,37 @@ void main() {
 
     final long = await run(['--live=log']);
     expect(long.stdout, contains('sum of test time'));
+
+    // One rerun for the first test of a file, another for those after it.
+    fixture.write('test/fail_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  for (final name in ['first', 'second']) {
+    test(name, () {
+      final marker = File('build/\$name');
+      if (marker.existsSync()) {
+        markTestSkipped('not again');
+        return;
+      }
+      marker.createSync(recursive: true);
+      fail('once');
+    });
+  }
+}
+''');
+    final skipped = await run([]);
+    expect(skipped.exitCode, 1, reason: '${skipped.stderr}');
+    final output = '${skipped.stdout}';
+    expect(output, isNot(contains('failed again')));
+    expect(output, contains(RegExp('^✗ 2 failed  ✓ 0 passed  in .+ workers', multiLine: true)));
+    for (final name in ['first', 'second']) {
+      final recheck = RegExp(
+        '⚠ test/fail_test\\.dart "$name" skipped on recheck .+\\s+(.+\\.recheck\\.log)',
+      ).firstMatch(output);
+      expect(recheck, isNotNull, reason: output);
+      expect(File('${fixture.root}/${recheck!.group(1)}').readAsStringSync(), contains('SKIPPED ON RECHECK'));
+    }
   });
 
   group('Interactive TTY end-to-end', () {
