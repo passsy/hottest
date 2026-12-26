@@ -577,10 +577,10 @@ class WatchSession {
     );
   }
 
-  /// Sends [signal] and returns the exit code.
+  /// Sends [signal] and returns the exit code, once [log] is complete.
   Future<int> signal(ProcessSignal signal) {
     _process.kill(signal);
-    return _process.exitCode.timeout(
+    return _exited.future.timeout(
       const Duration(seconds: 30),
       onTimeout: () => fail('$signal did not end hottest --watch:\n$log'),
     );
