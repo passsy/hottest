@@ -325,6 +325,7 @@ hottest --timeline                    # visualize how workers share the tests
 hottest --watch                       # hot-reload on every save
 hottest --live=workers                # hide the latest tests beside each file bar
 hottest --live=log                    # the plain log CI gets, in your terminal
+hottest --skip-unchanged              # only what failed or changed since it passed
 hottest --watch --name="checkout"     # only matching tests
 hottest test/widgets test/a_test.dart # specific paths
 hottest e2e                           # tests in another folder
@@ -446,6 +447,21 @@ Diagnostic reruns of failures are excluded.
 If a worker crashes, hits since its last successful snapshot can be lost.
 
 ---
+
+### Skipping what already passed
+
+Every run saves which tests passed, also in `--watch`. With `--skip-unchanged`, hottest leaves out a test file when all its selected tests passed the last time and nothing it uses changed since:
+
+```
+✓ 67 passed  in 3.1s on 8 workers  (skipped 27 unchanged test files with 180 passed tests)
+```
+
+- What a test file uses is what it imports, the project files its tests read, the packages, the assets, the SDK, `PATH`, and options like `--isolation`. When a test starts another Dart program, all Dart files of the project count.
+- Failed and flaky tests always run again, so exit code 0 means that all selected tests passed. With nothing to run, hottest says so and returns 0.
+- It works with paths, `--name` and `--watch`, whose first run then only covers what is left. When a source changes during a run, the last line says so.
+- Hottest can't see the network, other environment variables, files outside the project and its path dependencies, or what a started program reads. Leave the option out for tests that depend on them, or to run everything once more.
+
+The results are in `build/hottest/results.json`. On CI, hottest only saves them when the option is set.
 
 ## Worker timeline
 
