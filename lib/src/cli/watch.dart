@@ -332,6 +332,8 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   final prompt = WatchPrompt(stdout);
+  // Only once, a save can leave the pubspec without a name for a moment.
+  final package = packageName();
 
   /// Starts the log of a run with the time and what caused it.
   void logRun(String cause) {
@@ -372,7 +374,7 @@ Future<({String? filter, bool restart})> _watchSession(
   void showPrompt() {
     if (isWatching && !done.isCompleted) {
       prompt.show(
-        'Watching ${packageName()} (${watchedRoots.length} package roots). '
+        'Watching $package (${watchedRoots.length} package roots). '
         'Enter reruns, a + Enter runs all tests, q + Enter or Ctrl+C quits, any other text filters by name.',
       );
     }
@@ -508,15 +510,6 @@ Future<({String? filter, bool restart})> _watchSession(
       FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound &&
       isChangeOfRun(path, change, readers);
 
-  /// The names of the changed files that tests read, but for those at [except].
-  Set<String> changedReadNames({Set<String> except = const {}}) => {
-    for (final MapEntry(key: path, value: change) in readChanges.entries)
-      if (!except.contains(path) && !isUnchangedRead(path, change))
-        if (expandedReadersOf(path, change) case final readers
-            when readers.isNotEmpty && !isGoldenUpdate(path, change, readers))
-          nameOfRead(path),
-  };
-
   Set<WriterKey> writerKeys(String source, String path, _ReadChange change) {
     bool isNew(_ReadChange? change) => change != null && change.isStructural && !change.wasExisting;
     // A new name in every run, also of the directories above it.
@@ -537,6 +530,20 @@ Future<({String? filter, bool restart})> _watchSession(
   bool isKnownWriter(String source, String path, _ReadChange change) =>
       writerKeys(source, path, change).any((it) => writers.contains(it) || reruns.contains(it)) ||
       (rerunsInARow[source] ?? 0) >= 5;
+
+  /// Whether only tests that write [path] in every run changed it.
+  bool isSelfWritten(String path, _ReadChange change, Map<String, bool> readers) =>
+      isChangeOfRun(path, change, readers) &&
+      readers.keys.where(testPaths.containsKey).every((it) => isKnownWriter(it, path, change));
+
+  /// The names of the changed files that tests read, but for those at [except].
+  Set<String> changedReadNames({Set<String> except = const {}}) => {
+    for (final MapEntry(key: path, value: change) in readChanges.entries)
+      if (!except.contains(path) && !isUnchangedRead(path, change))
+        if (expandedReadersOf(path, change) case final readers
+            when readers.isNotEmpty && !isGoldenUpdate(path, change, readers) && !isSelfWritten(path, change, readers))
+          nameOfRead(path),
+  };
 
   bool hasReaders() =>
       readChanges.entries.any((it) => !isUnchangedRead(it.key, it.value) && readersOf(it.key, it.value).isNotEmpty);

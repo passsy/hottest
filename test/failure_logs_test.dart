@@ -290,6 +290,33 @@ void main() => test('breaks', () => expect(2, 2));
       expect(await watch.interrupt(), 130, reason: watch.plain);
       expect(watch.raw, endsWith('A\x1B[J'), reason: 'the prompt is gone');
     }, testOn: 'posix');
+
+    test('Ctrl+C in --watch ends a running test and brings the cursor back', () async {
+      final fixture = await Fixture.dart('hottest_watch_interrupt_');
+      addTearDown(fixture.dispose);
+      fixture.write('test/slow_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('sleeps', () => Future<void>.delayed(const Duration(seconds: 60)));
+''');
+      final watch = await _startWatchInPty(
+        [
+          Platform.resolvedExecutable,
+          '--packages=${File('.dart_tool/package_config.json').absolute.path}',
+          fixture.hottest,
+          '--watch',
+          '--workers=1',
+        ],
+        workingDirectory: fixture.root,
+        environment: Map.of(fixture.environment)
+          ..remove('CI')
+          ..['TERM'] = 'xterm-256color',
+      );
+      addTearDown(watch.kill);
+
+      await watch.waitFor('sleeps');
+      expect(await watch.interrupt(), 130, reason: watch.plain);
+      expect(watch.raw, endsWith('\x1B[?25h'));
+    }, testOn: 'posix');
   });
 }
 
@@ -385,8 +412,10 @@ class _PtySession {
       _wake();
     }
 
-    _process.stdout.transform(utf8.decoder).listen(collect);
-    _process.stderr.transform(utf8.decoder).listen(collect);
+    _outputDone = Future.wait([
+      _process.stdout.transform(utf8.decoder).listen(collect).asFuture<void>(),
+      _process.stderr.transform(utf8.decoder).listen(collect).asFuture<void>(),
+    ]);
     unawaited(
       _process.exitCode.then((code) {
         _exitCode = code;
@@ -396,6 +425,7 @@ class _PtySession {
   }
 
   final Process _process;
+  late final Future<void> _outputDone;
   final _buffer = StringBuffer();
   int? _exitCode;
   Completer<void>? _waiter;
@@ -430,10 +460,12 @@ class _PtySession {
     }
   }
 
-  /// Presses Ctrl+C once.
-  Future<int> interrupt() {
+  /// Presses Ctrl+C once and waits for the exit and the last output.
+  Future<int> interrupt() async {
     _process.stdin.write('\x03');
-    return _process.exitCode.timeout(const Duration(seconds: 20));
+    final code = await _process.exitCode.timeout(const Duration(seconds: 20));
+    await _outputDone.timeout(const Duration(seconds: 20));
+    return code;
   }
 
   Future<void> kill() async {
