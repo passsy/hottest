@@ -250,6 +250,7 @@ Future<({String? filter, bool restart})> _watchSession(
     testFiles,
     timelineClock: options.timelinePath == null ? null : stopwatch,
   );
+  // Before the workers declare the tests, a save from now on counts.
   final readReruns = ReadReruns(
     reads: reads,
     windows: runWindows,

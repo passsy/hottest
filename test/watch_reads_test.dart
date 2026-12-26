@@ -93,16 +93,32 @@ import 'package:test/test.dart';
 
 final cases = jsonDecode(File('test/cases.json').readAsStringSync()) as List;
 
-void main() {
+Future<void> main() async {
+  cases.length;
+  File('build/declaring').writeAsStringSync('');
+  // Until the save during the start of the session.
+  while (!File('build/saved').existsSync()) {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
   for (final name in cases) {
     test(name, () => recordRun(name as String));
   }
 }
 ''');
     final watch = await fixture.watch(['--workers=1']);
+    final waited = Stopwatch()..start();
+    while (!File('${fixture.root}/build/declaring').existsSync()) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: watch.log);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    // Nothing watches the file yet.
+    await _pause();
+    fixture
+      ..write('test/cases.json', '["early"]')
+      ..write('build/saved', '');
+    await watch.next('test/cases.json changed');
     await watch.nextSummary(passed: 1);
-    await watch.next('Watching ');
-    fixture.runCounts();
+    expect(fixture.runCounts()['early'], 1, reason: watch.log);
 
     await _pause();
     fixture.write('test/cases.json', '["a"]');
@@ -197,7 +213,15 @@ void main() => test('generates', () async {
     final fixture = await _fixture();
     fixture
       ..write('input.txt', '0')
-      ..write('test/reads_test.dart', _test('reads', body: "File('input.txt').readAsStringSync();"))
+      ..write('test/reads_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+final input = File('input.txt').readAsStringSync();
+
+void main() => test('reads \$input', () => recordRun('reads \$input'));
+''')
       ..write('test/none_test.dart', _test('none'));
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 2);
@@ -214,7 +238,18 @@ void main() => test('generates', () async {
     await _pause();
     fixture.write('test/none_test.dart', _test('none'));
     await watch.nextSummary(passed: 2);
-    expect(fixture.runCounts(), {'reads': 1, 'none': 1}, reason: watch.log);
+    expect(fixture.runCounts(), {'reads 1': 1, 'none': 1}, reason: watch.log);
+
+    // Enter declares the tests again too, with what changed meanwhile.
+    await _pause();
+    fixture.write('test/none_test.dart', 'void main() => nothing;\n');
+    await watch.next('compile failed');
+    await _pause();
+    fixture.write('input.txt', '2');
+    await watch.next('compile failed');
+    watch.send('');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'reads 2': 1, 'none': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

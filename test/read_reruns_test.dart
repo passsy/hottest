@@ -189,9 +189,9 @@ void main() {
     test('need new workers', () async {
       final watch = _Watch({'cases': (it) {}}, declare: (it) => it.read('cases.json', source: 'cases'));
       await watch.start({'cases.json': '1'});
-      watch.reruns.needsNewWorkers = false;
+      expect(watch.renewals, 0);
       expect(await watch.save('cases.json', '2'), {'cases': 1});
-      expect(watch.reruns.needsNewWorkers, isTrue);
+      expect(watch.renewals, 1);
     });
 
     test('count when they were saved before anything watched them', () async {
@@ -199,11 +199,13 @@ void main() {
         {'cases': (it) {}},
         declare: (it) {
           it.read('cases.json', source: 'cases');
-          it.writeUnseen('cases.json', 'saved');
+          if (it.renewals == 0) {
+            it.writeUnseen('cases.json', 'saved');
+          }
         },
       );
       expect(await watch.start({'cases.json': '1'}), {'cases': 1});
-      expect(watch.reruns.needsNewWorkers, isTrue);
+      expect(watch.renewals, 1);
       expect(await watch.settle(), isEmpty);
     });
 
@@ -215,7 +217,7 @@ void main() {
       );
       await watch.start({'config.json': '1'});
       expect(await watch.save('config.json', '2'), {'a': 1, 'b': 1});
-      expect(watch.reruns.needsNewWorkers, isTrue);
+      expect(watch.renewals, 1);
     });
   });
 
@@ -299,6 +301,9 @@ class _Watch extends ReadFiles {
   final Map<String, void Function()> _duringNextRun = {};
   int _unique = 0;
 
+  /// How often new workers declared the tests.
+  int renewals = 0;
+
   /// Those that did not rerun at last, by the path that changed.
   Map<String, String> skipped = {};
 
@@ -361,12 +366,16 @@ class _Watch extends ReadFiles {
       isMacOS: _isMacOS,
     );
     _declare();
-    return enter();
+    return _runAll();
   }
 
   /// Runs all tests, returns what reran after that.
-  Future<Map<String, int>> enter() async {
+  Future<Map<String, int>> enter() {
     reruns.take(null);
+    return _runAll();
+  }
+
+  Future<Map<String, int>> _runAll() async {
     await _run(_tests.keys.followedBy(unknown));
     return settle();
   }
@@ -403,6 +412,7 @@ class _Watch extends ReadFiles {
       await _run(taken.files.map(nameOf).toList());
       expect(runs.values.every((count) => count < 20), isTrue, reason: 'reruns without an end: $runs');
     }
+    reruns.clear();
     // Later than what counts as a change of the run.
     passTime(const Duration(seconds: 2));
     return runs;
@@ -424,6 +434,8 @@ class _Watch extends ReadFiles {
     passTime(const Duration(milliseconds: 100));
     await reruns.whileTestsRun(() async {
       if (reruns.needsNewWorkers) {
+        reruns.needsNewWorkers = false;
+        renewals++;
         _declare();
       }
       for (final test in tests) {
