@@ -418,6 +418,15 @@ class WatchSession {
     );
   }
 
+  /// Sends [signal] and returns the exit code.
+  Future<int> signal(ProcessSignal signal) {
+    _process.kill(signal);
+    return _process.exitCode.timeout(
+      const Duration(seconds: 30),
+      onTimeout: () => fail('$signal did not end hottest --watch:\n$log'),
+    );
+  }
+
   /// Quits like a user, so hottest ends its workers and compiler, and
   /// kills it when it doesn't.
   Future<void> _kill() async {
