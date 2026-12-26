@@ -1,6 +1,10 @@
 import 'dart:math';
 
-/// Each slot retains ten seconds, independent of how many tests it executes.
+import 'package:hottest/src/test_report.dart';
+
+/// The latest tests of each worker slot, one mark per test. A row only moves
+/// when its own worker does something.
+///
 /// A new run (including each watch rerun) starts with an empty timeline.
 class LiveTimeline {
   LiveTimeline({int Function()? now}) : _now = now ?? _clock();
@@ -12,118 +16,68 @@ class LiveTimeline {
 
   final int Function() _now;
   final _lanes = <int, _Lane>{};
-  static const cellsPerSecond = 4;
-  static const seconds = 10;
-  static const capacity = seconds * cellsPerSecond;
-  static const cellMs = 1000 ~/ cellsPerSecond;
 
-  int get tick => _now() ~/ cellMs;
+  /// The widest a row can be, and so the most marks it needs.
+  static const maxWidth = 40;
+
   _Lane _lane(int slot) => _lanes.putIfAbsent(slot, _Lane.new);
 
-  void start(int slot, String file) {
-    _lane(slot).running = (start: tick, file: file);
+  void start(int slot) => _lane(slot).start = _now();
+
+  void cancel(int slot) => _lane(slot).start = null;
+
+  void finish(int slot, TestOutcome outcome) {
+    final lane = _lane(slot);
+    final now = _now();
+    lane.marks.add((cells: _mark(now - lane.start!), color: _colorOf(outcome)));
+    if (lane.marks.length > maxWidth) {
+      lane.marks.removeAt(0);
+    }
+    lane.start = null;
+    lane.finishedAt.add(now);
   }
 
-  void cancel(int slot) => _lane(slot).running = null;
-
-  void finish(int slot, {required bool failed}) {
-    final lane = _lane(slot);
-    final test = lane.running!;
-    lane.running = null;
-    final end = tick;
-    for (var i = max(test.start, end - capacity + 1); i <= end; i++) {
-      final cell = lane.at(i);
-      // When consecutive tests share a boundary cell, preserve the
-      // previous end cap and file until the new test actually finishes.
-      if (i < end && cell.count > 0) continue;
-      cell.file = test.file;
-      cell.glyph = i == test.start
-          ? '╶'
-          : i == end
-          ? '╴'
-          : '─';
-      if (i == end) {
-        cell.count++;
-        cell.failed |= failed;
-      }
-    }
+  /// How many tests finished in the last second.
+  int rate(int slot) {
+    final finishedAt = _lane(slot).finishedAt;
+    final since = _now() - 1000;
+    finishedAt.removeWhere((it) => it <= since);
+    return finishedAt.length;
   }
 
-  /// Count only complete intervals. The partial current cell would make the
-  /// displayed rate dip four times a second even under a constant load.
-  int rate(int slot, int now) {
-    final lane = _lane(slot);
-    var count = 0;
-    for (var i = max(0, now - cellsPerSecond); i < now; i++) {
-      count += lane.at(i).count;
-    }
-    return count;
-  }
+  /// A dot below 100 ms, a small dash below a second, and a dash more for
+  /// each second. The half cell at the end sets it apart from the next test.
+  static String _mark(int ms) => ms < 100 ? '•' : '${'━' * min(ms ~/ 1000, maxWidth)}╸';
 
-  static const _colors = [36, 35, 32, 33, 94, 96, 95, 92];
-  String color(String file) => '\x1B[${_colors[file.hashCode % _colors.length]}m';
+  static String _colorOf(TestOutcome outcome) => switch (outcome) {
+    TestOutcome.passed => '\x1B[32m',
+    TestOutcome.skipped => '\x1B[33m',
+    TestOutcome.failed || TestOutcome.flaky => '\x1B[31m',
+  };
 
-  String render(int slot, int now, int width, String status) {
+  /// The latest marks that fit into [width] cells, from the left. The running
+  /// test comes last, without a color as its result is open.
+  String render(int slot, int width) {
     final lane = _lane(slot);
-    final running = lane.running;
-    final buffer = StringBuffer();
-    var previous = '';
-    for (var i = now - width + 1; i <= now; i++) {
-      if (i < 0) {
-        buffer.write(' ');
-        continue;
+    final marks = [...lane.marks, if (lane.start case final start?) (cells: _mark(_now() - start), color: '')];
+    var left = width;
+    final row = <String>[];
+    for (final (:cells, :color) in marks.reversed) {
+      if (left == 0) {
+        break;
       }
-      final cell = lane.at(i);
-      final active = running != null && i >= running.start;
-      if (i == now && !active && cell.file == null) {
-        cell.glyph = switch (status) {
-          'parked' => '┄',
-          'idle' => '·',
-          _ => ' ',
-        };
-      }
-      final file = active && cell.count == 0 ? running.file : cell.file;
-      final paint = cell.failed
-          ? '\x1B[31m'
-          : file == null
-          ? '\x1B[2m'
-          : color(file);
-      if (paint != previous) {
-        buffer.write('\x1B[0m$paint');
-        previous = paint;
-      }
-      // Never let another completion or a newly started test hide a failure.
-      if (cell.failed) {
-        buffer.write('×');
-      } else if (cell.count > 1) {
-        buffer.write((i + 1) % cellsPerSecond == 0 ? '┴' : '─');
-      } else if (active && cell.count == 0) {
-        buffer.write(i == running.start ? '╺' : '━');
-      } else {
-        buffer.write(cell.glyph);
-      }
+      final visible = cells.substring(max(0, cells.length - left));
+      left -= visible.length;
+      row.add('$color$visible\x1B[0m');
     }
-    return '$buffer\x1B[0m';
+    return row.reversed.join() + ' ' * left;
   }
 }
 
 class _Lane {
-  final cells = List<_Cell?>.filled(LiveTimeline.capacity, null);
-  ({int start, String file})? running;
+  final marks = <({String cells, String color})>[];
+  final finishedAt = <int>[];
 
-  _Cell at(int tick) {
-    final index = tick % cells.length;
-    final cell = cells[index];
-    if (cell != null && cell.tick == tick) return cell;
-    return cells[index] = _Cell(tick);
-  }
-}
-
-class _Cell {
-  _Cell(this.tick);
-  final int tick;
-  String? file;
-  String glyph = ' ';
-  int count = 0;
-  bool failed = false;
+  /// When the running test started.
+  int? start;
 }
