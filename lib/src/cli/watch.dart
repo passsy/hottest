@@ -22,7 +22,6 @@ import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/read_reruns.dart';
-import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -258,8 +257,7 @@ Future<({String? filter, bool restart})> _watchSession(
     configOf: configOf,
     isAsCompiled: (path) => compiled.containsKey(path) && _contentOf(path) == compiled[path],
   );
-  runWindows.startDeclaring();
-  List<String> names = await pool.start().whenComplete(runWindows.endDeclaring);
+  List<String> names = await readReruns.declare(({required inNewWorkers}) => pool.start());
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   final why = workerCountReason(options, started: pool.slots, processors: availableCpuCapacity());
@@ -334,8 +332,10 @@ Future<({String? filter, bool restart})> _watchSession(
   RunCancellation? activeRun;
   // Files left unrun when a run was soft-cancelled.
   final carriedFiles = <String>{};
-  // Assigned below, after onChange, which it registers.
-  late final void Function() watchReads;
+  // Assigned below, after onChange, which it registers. Returns the directories
+  // that it added.
+  late final Set<String> Function() watchReads;
+  late final void Function(String path, {required bool isStructural}) onMissedChange;
 
   final done = Completer<bool>();
   Future<void> busy = Future<void>.value();
@@ -395,20 +395,22 @@ Future<({String? filter, bool restart})> _watchSession(
     )..start();
     final cancellation = RunCancellation();
     activeRun = cancellation;
-    final Map<int, TestResult> results;
-    try {
-      results = await readReruns.whileTestsRun(
-        () => pool
-            .runAll(names, filter, files: files, resourceMonitor: monitor, cancel: cancellation, windows: runWindows)
-            .whenComplete(monitor.stop),
-      );
-    } finally {
-      if (identical(activeRun, cancellation)) {
-        activeRun = null;
-      }
-    }
-    stopwatch.stop();
-    watchReads();
+    final results = await readReruns.run(
+      () async {
+        try {
+          return await pool
+              .runAll(names, filter, files: files, resourceMonitor: monitor, cancel: cancellation, windows: runWindows)
+              .whenComplete(monitor.stop);
+        } finally {
+          stopwatch.stop();
+          if (identical(activeRun, cancellation)) {
+            activeRun = null;
+          }
+        }
+      },
+      watchReads: watchReads,
+      onChange: onMissedChange,
+    );
     final completedCounts = <String, int>{};
     for (final index in results.keys) {
       final file = splitTestName(names[index]).$1;
@@ -515,9 +517,9 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
-  /// The test files to run for the files that changed, see [ReadReruns.take].
-  Set<String> takeReaders(Set<String>? willRun) {
-    final (:files, :skipped, :configs) = readReruns.take(willRun);
+  /// Says which test files do not rerun, and drops the fonts of all of them.
+  void onTaken(ReadersToRun taken) {
+    final (:files, :skipped, :configs) = taken;
     if (skipped.isNotEmpty) {
       final MapEntry(key: file, value: path) = skipped.entries.first;
       final more = skipped.length == 1 ? '' : ' and ${skipped.length - 1} more';
@@ -526,33 +528,25 @@ Future<({String? filter, bool restart})> _watchSession(
     if (files.isNotEmpty || skipped.isNotEmpty) {
       pool.replaceFontsOf({...files, ...skipped.keys, ...configs});
     }
-    return files;
   }
 
   /// Declares the tests again, in new workers when they depend on a file that
   /// changed. False when the session needs to restart for it.
-  Future<bool> redeclare() async {
-    runWindows.startDeclaring();
-    try {
-      if (readReruns.needsNewWorkers) {
-        readReruns.needsNewWorkers = false;
-        reads.forgetUnknownDeclaring();
-        names = await pool.renew();
-        reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
-        return true;
-      }
-      final redeclared = await pool.redeclare();
-      if (redeclared == null) {
-        stdout.writeln('A test file no longer declares its tests, restarting workers.');
-        restartWorkers();
-        return false;
-      }
-      names = redeclared;
+  Future<bool> redeclare() => readReruns.declare(({required inNewWorkers}) async {
+    if (inNewWorkers) {
+      names = await pool.renew();
+      reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
       return true;
-    } finally {
-      runWindows.endDeclaring();
     }
-  }
+    final redeclared = await pool.redeclare();
+    if (redeclared == null) {
+      stdout.writeln('A test file no longer declares its tests, restarting workers.');
+      restartWorkers();
+      return false;
+    }
+    names = redeclared;
+    return true;
+  });
 
   /// Runs the tests of [files], or all, for a change.
   Future<void> runAffected(Set<String>? files) async {
@@ -572,13 +566,33 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     } else if (files.any(pool.undeclarable.containsKey)) {
       // Reported when it did not declare its tests.
-      watchReads();
+      readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
     } else {
       final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
       stdout.writeln('The change affects no test$matching. ${enterRunsAll()}');
       // The change can be a new directory of a file that a test reads.
-      watchReads();
+      readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
     }
+  }
+
+  /// Runs the test files that read what changed, and those that an interrupted
+  /// run left.
+  Future<void> rerunReaders() async {
+    final carried = {...carriedFiles};
+    carriedFiles.clear();
+    await readReruns.rerunReaders(
+      carried: carried,
+      onTaken: onTaken,
+      declareAgain: redeclare,
+      run: (files, changed) async {
+        if (changed.isNotEmpty) {
+          final more = changed.length > 3 ? ' and ${changed.length - 3} more' : '';
+          stdout.writeln('${changed.take(3).map(_relative).join(', ')}$more changed');
+        }
+        // As in affectedBy, a new test can move others into this shard.
+        await runAffected(options.totalShards > 1 ? null : files);
+      },
+    );
   }
 
   /// Returns a short reason to soft-cancel the active run when queued work
@@ -730,18 +744,12 @@ Future<({String? filter, bool restart})> _watchSession(
               _contentOf(it) == compiled[it],
         );
         changedInRun.clear();
-        final isRead = readReruns.hasReaders;
-        if (changed.isEmpty && !isRead) {
+        if (changed.isEmpty && !readReruns.hasReaders) {
           if (failedBefore) {
             // The carried tests would run the code of before.
             return;
           }
-          readReruns.clear();
-          if (carriedFiles.isNotEmpty) {
-            final resume = {...carriedFiles};
-            carriedFiles.clear();
-            await readReruns.whileTestsRun(() => runAffected(options.totalShards > 1 ? null : resume));
-          }
+          await rerunReaders();
           return;
         }
         for (final path in changed) {
@@ -768,29 +776,7 @@ Future<({String? filter, bool restart})> _watchSession(
             restartForTestFiles();
             return;
           }
-          final paths = readReruns.changedPaths.map(_relative).toList();
-          final files = takeReaders(const {});
-          if (files.isEmpty) {
-            if (carriedFiles.isNotEmpty) {
-              final resume = {...carriedFiles};
-              carriedFiles.clear();
-              await readReruns.whileTestsRun(() => runAffected(options.totalShards > 1 ? null : resume));
-            }
-            return;
-          }
-          if (carriedFiles.isNotEmpty) {
-            files.addAll(carriedFiles);
-          }
-          carriedFiles.clear();
-          await readReruns.whileTestsRun(() async {
-            if (readReruns.needsNewWorkers) {
-              await redeclare();
-            }
-            final more = paths.length > 3 ? ' and ${paths.length - 3} more' : '';
-            stdout.writeln('${paths.take(3).join(', ')}$more changed');
-            // As in affectedBy, a new test can move others into this shard.
-            await runAffected(options.totalShards > 1 ? null : files);
-          });
+          await rerunReaders();
           return;
         }
         final paths = {...pending};
@@ -886,14 +872,15 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         carriedFiles.clear();
         // Before the new content counts as the one that tests ran with.
-        final readers = takeReaders(files);
+        final taken = readReruns.take(files);
+        onTaken(taken);
         contents.forEach(remember);
         readNewSources();
         await readReruns.whileTestsRun(() async {
           if (!await redeclare()) {
             return;
           }
-          files?.addAll(readers);
+          files?.addAll(taken.files);
           watchNewRoots();
           stdout.writeln(
             '${paths.map(baseName).join(', ')}: '
@@ -1011,11 +998,9 @@ Future<({String? filter, bool restart})> _watchSession(
             ),
       );
     }
-    for (final (:path, :isStructural) in readReruns.unwatchedChanges(added)) {
-      onPathChange(path, isStructural: isStructural);
-    }
-    readReruns.rememberUntouched();
+    return added;
   };
+  onMissedChange = onPathChange;
 
   watchNewRoots();
 
@@ -1072,13 +1057,7 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         carriedFiles.clear();
-        takeReaders(null);
-        await readReruns.whileTestsRun(() async {
-          if (readReruns.needsNewWorkers) {
-            await redeclare();
-          }
-          await runAndUpdateGraph();
-        });
+        await readReruns.rerunAll(onTaken: onTaken, declareAgain: redeclare, run: runAndUpdateGraph);
       });
     })
     ..resume();

@@ -73,7 +73,96 @@ class ReadReruns {
 
   /// Whether a file changed that a test file read while it declared its tests.
   /// Also without a rerun, as the next run would look for the tests of before.
-  bool needsNewWorkers = false;
+  bool _needsNewWorkers = false;
+
+  /// Declares the tests with [body], in new workers when they depend on a file
+  /// that changed.
+  Future<T> declare<T>(Future<T> Function({required bool inNewWorkers}) body) async {
+    final inNewWorkers = _needsNewWorkers;
+    _needsNewWorkers = false;
+    windows.startDeclaring(now());
+    try {
+      if (inNewWorkers) {
+        reads.forgetUnknownDeclaring();
+      }
+      return await body(inNewWorkers: inNewWorkers);
+    } finally {
+      windows.endDeclaring(now());
+    }
+  }
+
+  /// Runs tests with [body], then looks for what nothing watched meanwhile, see
+  /// [catchUp].
+  Future<T> run<T>(
+    Future<T> Function() body, {
+    required Set<String> Function() watchReads,
+    required void Function(String path, {required bool isStructural}) onChange,
+  }) async {
+    final result = await whileTestsRun(body);
+    catchUp(watchReads: watchReads, onChange: onChange);
+    return result;
+  }
+
+  /// Watches what the tests read by now with [watchReads], which returns the
+  /// directories that nothing watched before. Calls [onChange] for the files
+  /// that changed before that.
+  void catchUp({
+    required Set<String> Function() watchReads,
+    required void Function(String path, {required bool isStructural}) onChange,
+  }) {
+    for (final (:path, :isStructural) in _unwatchedChanges(watchReads())) {
+      onChange(path, isStructural: isStructural);
+    }
+    _rememberUntouched();
+  }
+
+  /// Runs the test files that read what changed, together with [carried], those
+  /// that an interrupted run left.
+  ///
+  /// Calls [onTaken] when tests read one of the changes, also when none of them
+  /// reruns. [run] gets the paths to name as the reason, none when only
+  /// [carried] run.
+  Future<void> rerunReaders({
+    required Set<String> carried,
+    required void Function(ReadersToRun taken) onTaken,
+    required Future<void> Function() declareAgain,
+    required Future<void> Function(Set<String> files, List<String> changed) run,
+  }) async {
+    if (!hasReaders) {
+      _changes.clear();
+      if (carried.isNotEmpty) {
+        await whileTestsRun(() => run(carried, const []));
+      }
+      return;
+    }
+    final changed = _changedPaths;
+    final taken = take(const {});
+    onTaken(taken);
+    if (taken.files.isNotEmpty) {
+      await _runAgain(() => run({...taken.files, ...carried}, changed), declareAgain: declareAgain);
+    } else if (carried.isNotEmpty) {
+      await whileTestsRun(() => run(carried, const []));
+    }
+  }
+
+  /// Runs all test files, whatever changed.
+  Future<void> rerunAll({
+    required void Function(ReadersToRun taken) onTaken,
+    required Future<void> Function() declareAgain,
+    required Future<void> Function() run,
+  }) async {
+    onTaken(take(null));
+    await _runAgain(run, declareAgain: declareAgain);
+  }
+
+  Future<void> _runAgain(Future<void> Function() run, {required Future<void> Function() declareAgain}) {
+    return whileTestsRun(() async {
+      if (_needsNewWorkers) {
+        await declareAgain();
+      }
+      await run();
+    });
+  }
 
   /// Whatever changes during [body] can be the work of the tests, which also
   /// write files while they declare. Calls can nest.
@@ -124,14 +213,12 @@ class ReadReruns {
     return true;
   }
 
-  void clear() => _changes.clear();
-
   /// Whether a test read one of the changed files.
   bool get hasReaders =>
       _changes.entries.any((it) => !_isUnchanged(it.key) && _directReadersOf(it.key, it.value).isNotEmpty);
 
   /// The changed files that tests read, without the goldens they updated.
-  List<String> get changedPaths => [
+  List<String> get _changedPaths => [
     for (final MapEntry(key: path, value: change) in _changes.entries)
       if (!_isUnchanged(path))
         if (_readersOf(path, change) case final readers
@@ -195,7 +282,7 @@ class ReadReruns {
         if (changedConfigs.contains(source)) {
           return;
         }
-        needsNewWorkers |= declaring;
+        _needsNewWorkers |= declaring;
         if (!changeOfRun) {
           // A real save outside the test's run clears any prior suppression
           // for this (source, path).
@@ -255,13 +342,13 @@ class ReadReruns {
     _changes.clear();
   }
 
-  /// The files that changed before anything watched them, for [add]: those in
+  /// The files that changed before anything watched them: those in
   /// [newDirectories], which are watched since the run, and once those that
   /// changed while the session declared its tests.
   // shortcut: not the files of a directory that a test listed while it
   // declared, only new and deleted ones. Compare those too if someone misses
   // one.
-  List<({String path, bool isStructural})> unwatchedChanges(Set<String> newDirectories) {
+  List<({String path, bool isStructural})> _unwatchedChanges(Set<String> newDirectories) {
     final isFirst = !_hasCheckedDeclaring;
     _hasCheckedDeclaring = true;
     return [
@@ -279,7 +366,7 @@ class ReadReruns {
   /// Notes the content of read files that existed untouched since before the
   /// run started, so future no-op rewrites are ignored without swallowing
   /// events from this run that are still in flight.
-  void rememberUntouched() {
+  void _rememberUntouched() {
     for (final (kind, path) in reads.paths) {
       if (kind != ReadKind.path || _changes.containsKey(path) || _digests.containsKey(path)) {
         continue;

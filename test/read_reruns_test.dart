@@ -26,6 +26,51 @@ void main() {
     expect(watch.skipped, isEmpty);
   });
 
+  test('runs what an interrupted run left with the next change, or alone', () async {
+    final watch = _Watch({'reads': (it) => it.read('a.txt'), 'left': (it) {}});
+    await watch.start({'a.txt': '1'});
+    watch.change('a.txt', '2');
+    expect(await watch.settle(carried: {'left'}), {'reads': 1, 'left': 1});
+    expect(watch.reasons, ['a.txt']);
+    watch.change('README.md', '1');
+    expect(await watch.settle(carried: {'left'}), {'left': 1});
+    expect(watch.reasons, isEmpty);
+    watch.change('a.txt', '2');
+    expect(await watch.settle(carried: {'left'}), {'left': 1});
+  });
+
+  test('Enter runs all tests with the changes so far', () async {
+    final watch = _Watch({'reads': (it) => it.read('a.txt')});
+    await watch.start({'a.txt': '1'});
+    watch.change('a.txt', '2');
+    expect(await watch.enter(), isEmpty);
+  });
+
+  test('a change from before a test read the file does not matter', () async {
+    bool isReading = false;
+    final watch = _Watch({
+      'late': (it) {
+        it.read('a.txt');
+        if (isReading) {
+          it.read('late.txt');
+        }
+      },
+    });
+    await watch.start({'a.txt': '1', 'late.txt': '1'});
+    expect(await watch.save('late.txt', '2'), isEmpty);
+    isReading = true;
+    expect(await watch.save('a.txt', '2'), {'late': 1});
+  });
+
+  test('knows whether a run can have changed a file', () async {
+    final watch = _Watch({'writes': (it) => it.write('out.txt', it.unique())});
+    watch.duringNextRun('writes', () => expect(watch.reruns.isOfRun(watch.pathOf('out.txt')), isTrue));
+    await watch.start({});
+    expect(watch.reruns.isOfRun(watch.pathOf('out.txt')), isTrue);
+    watch.writeUnseen('out.txt', 'mine');
+    expect(watch.reruns.isOfRun(watch.pathOf('out.txt')), isFalse);
+  });
+
   group('a test that writes what it reads', () {
     test('reruns once, and again for a save outside its run', () async {
       final watch = _Watch({
@@ -66,11 +111,14 @@ void main() {
     });
 
     test('also while it declares its tests', () async {
-      final watch = _Watch({'setup': (it) {}}, declare: (it) => it.write('setup.json', it.unique(), source: 'setup'));
+      final watch = _Watch({
+        'setup': (it) {},
+        'other': (it) {},
+      }, declare: (it) => it.write('setup.json', it.unique(), source: 'setup'));
       await watch.start({});
       expect(watch.skipped, {'setup': 'setup.json'});
       // Enter runs it without another rerun.
-      expect(await watch.enter(), isEmpty);
+      expect(await watch.enter(carried: {'other'}), {'other': 1});
       expect(watch.skipped, {'setup': 'setup.json'});
     });
 
@@ -186,12 +234,28 @@ void main() {
   });
 
   group('files that a test reads while it declares its tests', () {
-    test('need new workers', () async {
-      final watch = _Watch({'cases': (it) {}}, declare: (it) => it.read('cases.json', source: 'cases'));
-      await watch.start({'cases.json': '1'});
-      expect(watch.renewals, 0);
+    test('need new workers, once and before the tests run', () async {
+      final renewalsAtRun = <int>[];
+      final watch = _Watch({
+        'cases': (it) {
+          it.read('data.txt');
+          renewalsAtRun.add(it.renewals);
+        },
+      }, declare: (it) => it.read('cases.json', source: 'cases'));
+      await watch.start({'cases.json': '1', 'data.txt': '1'});
       expect(await watch.save('cases.json', '2'), {'cases': 1});
-      expect(watch.renewals, 1);
+      expect(await watch.save('data.txt', '2'), {'cases': 1});
+      expect(renewalsAtRun, [0, 1, 1]);
+    });
+
+    test('are any file until new workers tell which', () async {
+      final watch = _Watch({
+        'many': (it) {},
+      }, declare: (it) => it.read('cases.json', source: 'many', isComplete: it.renewals > 0));
+      await watch.start({'cases.json': '1'});
+      expect(await watch.save('any.txt', '1'), {'many': 1});
+      expect(await watch.save('any.txt', '2'), isEmpty);
+      expect(await watch.save('cases.json', '2'), {'many': 1});
     });
 
     test('count when they were saved before anything watched them', () async {
@@ -201,6 +265,7 @@ void main() {
           it.read('cases.json', source: 'cases');
           if (it.renewals == 0) {
             it.writeUnseen('cases.json', 'saved');
+            it.passTime(const Duration(seconds: 2));
           }
         },
       );
@@ -304,21 +369,32 @@ class _Watch extends ReadFiles {
   /// How often new workers declared the tests.
   int renewals = 0;
 
+  final Map<String, int> _runs = {};
+
+  /// The changed files that hottest names for the last run.
+  List<String> reasons = [];
+
   /// Those that did not rerun at last, by the path that changed.
   Map<String, String> skipped = {};
 
   String unique() => '${_unique++}';
   String pathOf(String path) => path.isEmpty ? _root : [_root, ...path.split('/')].join(Platform.pathSeparator);
   String fileOf(String test) => _tests.containsKey(test) || unknown.contains(test) ? 'test/${test}_test.dart' : test;
+  String _nameOf(String file) => _tests.keys.followedBy(unknown).firstWhere((it) => fileOf(it) == file);
+  String _relative(String path) => path.substring(_root.length + 1).replaceAll(Platform.pathSeparator, '/');
+  Set<String> get _testFiles => {for (final test in _tests.keys.followedBy(unknown)) fileOf(test)};
   String contentOf(String path) => _files[pathOf(path)]!.content;
   void passTime(Duration duration) => _time = _time.add(duration);
   void duringNextRun(String test, void Function() body) => _duringNextRun[test] = body;
 
-  void read(String path, {ReadKind kind = ReadKind.path, String? source}) => _reads.add({
-    'source': fileOf(source ?? _running),
-    'declaring': _isDeclaring,
-    for (final it in ReadKind.values) it.name: [if (it == kind) pathOf(path)],
-  });
+  void read(String path, {ReadKind kind = ReadKind.path, String? source, bool isComplete = true}) {
+    _reads.add({
+      'source': fileOf(source ?? _running),
+      'declaring': _isDeclaring,
+      'isComplete': isComplete,
+      for (final it in ReadKind.values) it.name: [if (it == kind) pathOf(path)],
+    });
+  }
 
   void writeUnseen(String path, String content) {
     passTime(const Duration(milliseconds: 10));
@@ -350,7 +426,7 @@ class _Watch extends ReadFiles {
   }
 
   /// Declares and runs all tests, returns what reran after that.
-  Future<Map<String, int>> start(Map<String, String> files) {
+  Future<Map<String, int>> start(Map<String, String> files) async {
     for (final MapEntry(key: path, value: content) in files.entries) {
       writeUnseen(path, content);
     }
@@ -358,26 +434,22 @@ class _Watch extends ReadFiles {
     reruns = ReadReruns(
       reads: _reads,
       windows: _windows,
-      testFiles: {for (final test in _tests.keys.followedBy(unknown)) fileOf(test)},
+      testFiles: _testFiles,
       configOf: (file) => _config.map(fileOf).contains(file) ? 'flutter_test_config.dart' : null,
       isAsCompiled: (_) => false,
       files: this,
       now: () => _time,
       isMacOS: _isMacOS,
     );
-    _declare();
-    return _runAll();
+    await _declare();
+    await _run(_testFiles);
+    return settle();
   }
 
   /// Runs all tests, returns what reran after that.
-  Future<Map<String, int>> enter() {
-    reruns.take(null);
-    return _runAll();
-  }
-
-  Future<Map<String, int>> _runAll() async {
-    await _run(_tests.keys.followedBy(unknown));
-    return settle();
+  Future<Map<String, int>> enter({Set<String> carried = const {}}) async {
+    await reruns.rerunAll(onTaken: (_) {}, declareAgain: _declare, run: () => _run(_testFiles));
+    return settle(carried: carried);
   }
 
   Future<Map<String, int>> save(String path, String content) {
@@ -396,66 +468,69 @@ class _Watch extends ReadFiles {
     return settle();
   }
 
-  /// How often each test runs until no change is left.
-  Future<Map<String, int>> settle() async {
-    final Map<String, int> runs = {};
+  /// How often each test runs until no change is left. The [carried] ones did
+  /// not run before.
+  Future<Map<String, int>> settle({Set<String> carried = const {}}) async {
+    _runs.clear();
     skipped = {};
-    while (reruns.hasReaders) {
-      final taken = reruns.take(const {});
-      String nameOf(String file) => _tests.keys.followedBy(unknown).firstWhere((it) => fileOf(it) == file);
-      for (final MapEntry(key: file, value: path) in taken.skipped.entries) {
-        skipped[nameOf(file)] = path.substring(_root.length + 1).replaceAll(Platform.pathSeparator, '/');
-      }
-      for (final test in taken.files.map(nameOf)) {
-        runs.update(test, (count) => count + 1, ifAbsent: () => 1);
-      }
-      await _run(taken.files.map(nameOf).toList());
-      expect(runs.values.every((count) => count < 20), isTrue, reason: 'reruns without an end: $runs');
-    }
-    reruns.clear();
+    Set<String> left = carried.map(fileOf).toSet();
+    do {
+      await reruns.rerunReaders(
+        carried: left,
+        onTaken: (taken) => skipped = {
+          for (final MapEntry(key: file, value: path) in taken.skipped.entries) _nameOf(file): _relative(path),
+        },
+        declareAgain: _declare,
+        run: (files, changed) {
+          reasons = changed.map(_relative).toList();
+          return _run(files);
+        },
+      );
+      left = {};
+      expect(_runs.values.every((count) => count < 20), isTrue, reason: 'reruns without an end: $_runs');
+    } while (reruns.hasReaders);
     // Later than what counts as a change of the run.
     passTime(const Duration(seconds: 2));
-    return runs;
+    return {..._runs};
   }
 
-  void _declare() {
+  /// The workers: declare the tests.
+  Future<void> _declare() => reruns.declare(({required inNewWorkers}) async {
+    if (inNewWorkers) {
+      renewals++;
+    }
     _isDeclaring = true;
-    _windows.startDeclaring(_time);
     declare?.call(this);
     passTime(const Duration(milliseconds: 10));
-    _windows.endDeclaring(_time);
     _isDeclaring = false;
-  }
+  });
 
-  Future<void> _run(Iterable<String> tests) async {
-    if (tests.isEmpty) {
-      return;
-    }
+  /// The workers: run the tests of [files], one after the other.
+  Future<void> _run(Set<String> files) {
     passTime(const Duration(milliseconds: 100));
-    await reruns.whileTestsRun(() async {
-      if (reruns.needsNewWorkers) {
-        reruns.needsNewWorkers = false;
-        renewals++;
-        _declare();
-      }
-      for (final test in tests) {
-        _running = test;
-        _windows.startFile(fileOf(test), _time);
-        if (unknown.contains(test)) {
-          _reads.addUnknown(fileOf(test));
+    return reruns.run(
+      () async {
+        for (final test in files.map(_nameOf)) {
+          _running = test;
+          _runs.update(test, (count) => count + 1, ifAbsent: () => 1);
+          _windows.startFile(fileOf(test), _time);
+          if (unknown.contains(test)) {
+            _reads.addUnknown(fileOf(test));
+          }
+          _tests[test]?.call(this);
+          _duringNextRun.remove(test)?.call();
+          passTime(const Duration(milliseconds: 10));
+          _windows.endFile(fileOf(test), _time);
+          passTime(const Duration(milliseconds: 1));
         }
-        _tests[test]?.call(this);
-        _duringNextRun.remove(test)?.call();
-        passTime(const Duration(milliseconds: 10));
-        _windows.endFile(fileOf(test), _time);
-        passTime(const Duration(milliseconds: 1));
-      }
-    });
-    for (final (:path, :isStructural) in reruns.unwatchedChanges({...newDirectories})) {
-      reruns.add(path, isStructural: isStructural);
-    }
-    newDirectories.clear();
-    reruns.rememberUntouched();
+      },
+      watchReads: () {
+        final added = {...newDirectories};
+        newDirectories.clear();
+        return added;
+      },
+      onChange: reruns.add,
+    );
   }
 
   @override
