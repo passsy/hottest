@@ -347,6 +347,8 @@ When the output is redirected, hottest prints a short log for scripts and coding
 ✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
 ```
 
+Coding agents should use `hottest --skip-unchanged --isolation=test` while they work on the code or run only some tests. It runs the tests of a file in parallel and does not run failed tests a second time. At the end, one `hottest --skip-unchanged` runs the tests of a file in order, like `flutter test`. Results of the two modes are kept apart.
+
 With `--watch`, it also says when a run starts and ends, and what is fixed. Save a file and wait for the next line with `done:`:
 
 ```

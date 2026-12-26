@@ -81,6 +81,12 @@ void main() {
     final isolated = await _run(fixture, ['--skip-unchanged', '--isolation=test', 'test/alone_test.dart']);
     expect(isolated.exitCode, 0, reason: isolated.combined);
     expect(fixture.runCounts(), {'alone': 1, 'alone two': 1});
+
+    // Each isolation keeps its own results.
+    for (final isolation in ['file', 'test']) {
+      final again = await _run(fixture, ['--skip-unchanged', '--isolation=$isolation', 'test/alone_test.dart']);
+      expect(again.stdout, contains('nothing to run'), reason: again.combined);
+    }
   });
 
   test('stops when a test file no longer compiles, but not for one that never did', () async {

@@ -30,6 +30,13 @@ Each failure is printed the moment it happens, with a log file that has its
 errors and output. For fast feedback, read the output while the tests run and
 start on the first failure, long before the slowest test ends.
 
+While you work on the code, or to run only some tests, use
+  hottest --skip-unchanged --isolation=test [paths...]
+It leaves out what still passes, runs the tests of a file in parallel and does
+not run failed tests a second time. When you are done, run
+  hottest --skip-unchanged
+once, which runs the tests of a file in order, like flutter test and CI.
+
 Select tests
   -n, --name=<text>             Only tests whose name contains the text.
   --exclude=<file>[,<file>]     Leave out these test files.
