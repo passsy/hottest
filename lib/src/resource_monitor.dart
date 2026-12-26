@@ -268,8 +268,9 @@ class ResourceMonitor {
       // A child reaped while its tree is read is missing from that one sample.
       // Keep the old baseline once, or its whole CPU time would count as used
       // in the next interval. A second drop in a row counts as permanent (an
-      // orphan left the tree), so two missed samples still spike. A child smaller than the tree's growth hides the drop, so the
-      // next sample can still read up to twice the real load.
+      // orphan left the tree), so two missed samples still spike. A child
+      // smaller than the tree's growth hides the drop, so the next sample can
+      // still read up to twice the real load.
       if (dropped && !previous.dropped) {
         _prev[stat.pid] = (workerId: workerId, tMs: previous.tMs, cpuTimeMs: previous.cpuTimeMs, dropped: true);
       } else {
