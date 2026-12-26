@@ -843,7 +843,7 @@ class WorkerPool {
               if (live != null && isolation == Isolation.test) {
                 live.batchLeft[worker.id.value] = batch.length - i;
               }
-              live?.timeline?.start(slot, file);
+              live?.timeline?.start(slot);
               progress.started(worker.id, file, name);
               final spanStartUs = timelineClock?.elapsedMicroseconds;
               final roundTrip = Stopwatch()..start();
@@ -908,7 +908,7 @@ class WorkerPool {
               lastIndexOnSlot[slot] = index;
               // The round trip, as thousands of tiny tests take mostly that.
               scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
-              live?.timeline?.finish(slot, failed: result.outcome == TestOutcome.failed);
+              live?.timeline?.finish(slot, result.outcome);
               String? failureLog;
               if (result.outcome == TestOutcome.failed) {
                 failureLog = failureLogs?.writeFailure(

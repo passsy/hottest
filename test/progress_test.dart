@@ -328,20 +328,36 @@ void main() {
       expect(lines[1], contains('1 off'));
       expect(lines.join(), isNot(contains('w04')));
       expect(lines[6], matches('w05 idle +0 +— +—'));
-      expect(lines.last, contains('! w02  12.0s  Checkout Page'));
+      expect(lines.last, allOf(contains('› w02  12.0s  Checkout Page'), endsWith(' (slow test)')));
     });
 
     test('exited rows free space without renumbering the remaining timeline', () {
       live.running.remove(7);
       live.snapshot = () => [const WorkerRow(7, 'off'), const WorkerRow(3, 'idle'), const WorkerRow(12, 'parked')];
-      live.timeline = LiveTimeline(now: () => 0)..start(1, 'checkout_page_test.dart');
+      live.timeline = LiveTimeline(now: () => 0)..start(1);
       final lines = render(height: 5);
       expect(lines[3], contains('w02'));
-      expect(lines[3], contains('╺'));
+      expect(lines[3], contains('•'));
       expect(lines[3].indexOf('━'), lines[2].indexOf('DONE'));
       expect(lines[4], contains('w03'));
       expect(lines[4], contains('parked'));
       expect(lines.join(), isNot(contains('more')));
+    });
+
+    test('only a test over 5 seconds has a color and a note', () {
+      List<String> colored(int width) => renderLiveView(
+        live..timeline = LiveTimeline(),
+        width: width,
+        height: 23,
+        maxWorkerLines: 13,
+        elapsed: const Duration(seconds: 18),
+        now: now,
+      );
+      final lines = colored(160);
+      expect(lines[3], contains(' navigation_test.dart '));
+      expect(lines[4], contains('\x1B[33mcheckout_page_test.dart\x1B[2m (slow test)'));
+      expect(_plain(colored(100)[4]), contains('checkout_page (slow test)'));
+      expect(colored(60)[4], allOf(contains('\x1B[33mcheckout'), isNot(contains('slow'))));
     });
 
     test('after the final exit only the summary remains', () {
@@ -371,12 +387,12 @@ void main() {
     });
 
     test('timeline preserves DONE and keeps the resources aligned at different widths', () {
-      live.timeline = LiveTimeline(now: () => 0)..start(0, 'navigation_test.dart');
+      live.timeline = LiveTimeline(now: () => 0)..start(0);
       for (var width = 54; width <= 150; width++) {
         final lines = render(width: width);
-        expect(lines[2], contains('now'));
+        expect(lines[2], contains('LATEST'));
         expect(lines[2], contains('T/s'));
-        expect(lines[3], contains('╺'));
+        expect(lines[3], contains('•'));
         expect(lines[3].indexOf('━'), lines[2].indexOf('DONE'));
         expect(lines[3].indexOf('0.21') + 2, lines[2].indexOf('GB'));
         expect(lines[3].length, width);

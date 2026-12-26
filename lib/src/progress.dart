@@ -721,6 +721,11 @@ class _SlowTest {
 
 const _spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
+/// A test that runs longer stands out.
+bool _isSlow(Duration took) => took > const Duration(seconds: 5);
+
+const _slowNote = ' (slow test)';
+
 /// The lines of the live view, each at most [width] visible characters.
 List<String> renderLiveView(
   LiveState state, {
@@ -758,11 +763,13 @@ List<String> renderLiveView(
   for (final MapEntry(key: worker, value: test) in running.take(maxWorkerLines)) {
     final took = now.difference(test.since);
     final time = formatDuration(took);
-    // A test that runs long stands out.
-    final color = took > const Duration(seconds: 10) ? _yellow : _cyan;
-    final prefix = ' $color$frame$_reset $_dim${worker.toString().padLeft(2)}$_reset  ';
+    final slow = _isSlow(took);
+    final color = slow ? _yellow : '';
+    final note = slow ? '$_dim$_slowNote' : '';
+    final prefix = ' $_cyan$frame$_reset $_dim${worker.toString().padLeft(2)}$_reset  ';
     final room = width - visibleLength(prefix) - time.length - 2;
-    final label = truncate('$_dim${test.file} ›$_reset ${test.name}', max(10, room));
+    final name = truncate('$_dim${test.file} ›$_reset $color${test.name}', max(10, room - visibleLength(note)));
+    final label = truncate('$name$note$_reset', max(10, room));
     final padding = ' ' * max(1, room - visibleLength(label) + 1);
     lines.add('$prefix$label$padding$color$time$_reset');
   }
@@ -845,7 +852,6 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   if (slots.isEmpty) return lines.map((line) => truncate(line, width)).toList();
 
   final timeline = width >= 54 ? state.timeline : null;
-  final tick = timeline?.tick ?? 0;
   final age = width >= (timeline == null ? 64 : 116);
   final fractionVisible = timeline == null || width >= 72;
   final barWidth = timeline == null ? min(24, max(5, width ~/ 3 - 13)) : ((width - 51) ~/ 2).clamp(6, 12);
@@ -853,13 +859,11 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   // the file bar and omit the numeric fraction before shrinking the lane.
   final fixed = 4 + 5 + cpuWidth + 5 + 5 + (fractionVisible ? 10 : 0) + (age ? 7 : 0) + (timeline == null ? 0 : 6);
   final free = width - fixed - barWidth;
-  final targetFileWidth = (width ~/ 8).clamp(8, 18);
-  final seconds = timeline == null
-      ? 0
-      : ((free - targetFileWidth) ~/ LiveTimeline.cellsPerSecond).clamp(2, LiveTimeline.seconds);
-  final laneWidth = seconds * LiveTimeline.cellsPerSecond;
+  // Enough for most names with the note that a test is slow.
+  final targetFileWidth = (width ~/ 4).clamp(8, 36);
+  final laneWidth = timeline == null ? 0 : (free - targetFileWidth).clamp(8, LiveTimeline.maxWidth);
   final fileWidth = free - laneWidth;
-  final axis = timeline == null ? '' : ' ${'-${seconds}s'.padRight(laneWidth - 3)}now';
+  final axis = timeline == null ? '' : ' ${'LATEST'.padRight(laneWidth)}';
   String field(String value, int size) {
     final text = truncate(value, size);
     return text + ' ' * max(0, size - visibleLength(text));
@@ -894,27 +898,30 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
     final assigned = test == null || test.recheck ? 0 : state.batchLeft[row.id] ?? size - done;
     final usage = sample?.workers[row.id];
     final took = test == null ? null : now.difference(test.since);
-    final slow = took != null && took > const Duration(seconds: 10);
+    final slow = took != null && _isSlow(took);
     final name = file == null ? row.status : file.split(_pathSeparator).last;
-    final display = name.length > fileWidth && name.endsWith('_test.dart')
-        ? name.substring(0, name.length - '_test.dart'.length)
-        : name;
+    final short = name.endsWith('_test.dart') ? name.substring(0, name.length - '_test.dart'.length) : name;
+    // The note goes first where the column is too narrow.
+    final (shown, note) = [
+      if (slow) ...[(name, _slowNote), (short, _slowNote)],
+      (name, ''),
+    ].firstWhere((it) => it.$1.length + it.$2.length <= fileWidth, orElse: () => (short, ''));
+    final display = note.isEmpty ? shown : '$shown$_dim$note';
     final bar = test == null || test.recheck ? ' ' * barWidth : progressBar(done, size, barWidth, failed: false);
     final fraction = test == null
         ? ''
         : test.recheck
         ? 'recheck'
         : '$done/$size';
-    final color = slow || row.status == 'parked'
+    final color = slow
         ? _yellow
         : test == null
         ? _dim
-        : _cyan;
-    final rail = timeline == null ? '' : ' ${timeline.render(slot, tick, laneWidth, row.status)}';
-    final rate = timeline == null ? '' : ' ${timeline.rate(slot, tick).toString().padLeft(4)}';
-    final fileColor = timeline != null && file != null ? timeline.color(file) : color;
+        : '';
+    final rail = timeline == null ? '' : ' ${timeline.render(slot, laneWidth)}';
+    final rate = timeline == null ? '' : ' ${timeline.rate(slot).toString().padLeft(4)}';
     lines.add(
-      '$color${label(slot).padLeft(4)}$rail $fileColor${field(display, fileWidth)}$_reset $bar'
+      '$_dim${label(slot).padLeft(4)}$_reset$rail $color${field(display, fileWidth)}$_reset $bar'
       '${fractionVisible ? ' ${fraction.padLeft(9)}' : ''} ${assigned.toString().padLeft(5)}$rate ${(usage == null ? '—' : cpu(usage.cpuCores)).padLeft(cpuWidth)} '
       '${(usage == null ? '—' : formatRamGb(usage.rssBytes)).padLeft(5)}'
       '${age ? ' $color${(took == null ? '—' : formatDuration(took)).padLeft(6)}$_reset' : ''}',
@@ -926,9 +933,12 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   for (final (index, (slot, row)) in active.take(min(2, height - lines.length)).indexed) {
     final test = state.running[row.id]!;
     final took = now.difference(test.since);
-    final slow = took > const Duration(seconds: 10);
+    final slow = _isSlow(took);
     if (!slow && !test.recheck && index > 0) break;
-    lines.add(' ${slow ? '$_yellow!' : '$_dim›'} ${label(slot)}  ${formatDuration(took)}  ${test.name}$_reset');
+    final prefix = ' $_dim› ${label(slot)}$_reset  ${slow ? _yellow : ''}${formatDuration(took)}  ';
+    final note = slow ? '$_dim$_slowNote' : '';
+    final room = max(1, width - visibleLength(prefix) - visibleLength(note));
+    lines.add('$prefix${truncate(test.name.replaceAll(_lineBreaks, ' '), room)}$note$_reset');
   }
   return lines.map((line) => truncate(line.replaceAll(_lineBreaks, ' '), width)).toList();
 }
