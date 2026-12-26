@@ -112,29 +112,18 @@ class FailureLogs {
 
   /// Writes the separate recheck log for [fullName] after an `Isolation.file`
   /// replay in a fresh engine/isolate. Returns the display path.
-  ///
-  /// When it failed with the errors of the [original] run, that log says so
-  /// instead, a second one would tell nothing new.
   String writeRecheck({
     required String fullName,
     required TestResult retry,
     required bool flutter,
     required bool becameFlaky,
     required bool passedAlone,
-    TestResult? original,
     String? diagnosis,
     List<String> differingSettings = const [],
   }) {
     final (file, name) = splitTestName(fullName);
     final base = _testBaseName(fullName);
     final originalPath = _displayPath('$directory/$base.log');
-    final log = File('$directory/$base.log');
-    final isSame = retry.errors.isNotEmpty && retry.errors.join('\n') == original?.errors.join('\n');
-    if (isSame && log.existsSync()) {
-      const status = 'Status:    FAILED';
-      _write(log, log.readAsStringSync().replaceFirst('$status\n', '$status, and failed again when run alone\n'));
-      return originalPath;
-    }
     final logFile = File('$directory/$base.recheck.log');
     final unit = flutter ? 'engine' : 'isolate';
     final status = becameFlaky

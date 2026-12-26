@@ -1266,7 +1266,6 @@ class WorkerPool {
                         flutter: _sdk.isFlutter,
                         becameFlaky: false,
                         passedAlone: false,
-                        original: results[i],
                       );
                       if (recheckLog != null) {
                         progress.rechecked(
@@ -1357,7 +1356,6 @@ class WorkerPool {
                         flutter: _sdk.isFlutter,
                         becameFlaky: false,
                         passedAlone: false,
-                        original: results[i],
                       );
                       if (recheckLog != null) {
                         progress.rechecked(
