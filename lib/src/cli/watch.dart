@@ -42,6 +42,10 @@ Future<void> runWatch(Options options) async {
   Future<void> quitNow(int code) async {
     try {
       clearScreen();
+      if (!isInteractiveTerminal()) {
+        // Whoever waits for the end of the run in the log.
+        stdout.writeln('${_timeOfDay()}  stopped');
+      }
       deleteOwnKernels(dill);
       await Worker.killAll();
       await stdout.flush();
@@ -75,6 +79,9 @@ Future<void> runWatch(Options options) async {
     filter = session.filter;
     if (!session.restart) {
       deleteOwnKernels(dill);
+      if (!isInteractiveTerminal()) {
+        stdout.writeln('${_timeOfDay()}  stopped');
+      }
       exit(0);
     }
   }
@@ -127,10 +134,6 @@ final hotReloads = <String>[];
 /// ran, and their directories for the new files there. Tests write some of
 /// them in every run, a restart for each would never end.
 final assetsChangedByRuns = <String>{};
-
-/// The tests that failed at the end of the last run, also of the session
-/// before a restart. Null before the first one.
-Set<String>? failedAtLastEnd;
 
 /// Locks this process holds while it runs, see [watchDill].
 final heldLocks = <RandomAccessFile>[];
@@ -366,8 +369,8 @@ Future<({String? filter, bool restart})> _watchSession(
   // run they were part of.
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
-  // Those that ran since the last run that was not interrupted.
-  final ranSinceEnd = <String>{};
+  // The tests that have a result.
+  final testsWithResult = <String>{};
 
   // Tests can write the files they read. Whether they run now, and when their
   // last run started and ended.
@@ -580,6 +583,27 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
+  /// The state of all tests that match the filter after a run of only some,
+  /// where the others still have the result of an earlier run.
+  String overallState() {
+    final matching = {
+      for (final name in names)
+        if (filter == null || name.contains(filter!)) name,
+    };
+    // Some never ran, like those of another shard.
+    if (!testsWithResult.containsAll(matching)) {
+      return '';
+    }
+    final files = {for (final name in matching) splitTestName(name).$1};
+    final failing = failedTests.intersection(matching).length + failedTearDowns.intersection(files).length;
+    final unloaded = {...broken.keys, ...pool.undeclarable.keys}.length;
+    final state = failing == 0 ? 'all ${matching.length} tests pass' : '$failing of ${matching.length} tests fail';
+    return [
+      '  => $state',
+      if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
+    ].join(', ');
+  }
+
   /// Runs the tests of [files], or all, that match the filter.
   ///
   /// Returns the selected files whose tests did not all finish (non-empty when
@@ -697,12 +721,16 @@ Future<({String? filter, bool restart})> _watchSession(
         outdated.add(nameOfRead(path));
       });
     }
-    final note = switch ((isInterrupted, cancellation.reason, outdated.isNotEmpty)) {
-      (true, final reason?, _) => '  (interrupted: $reason)',
-      (true, null, _) => '  (interrupted)',
-      (false, _, true) => '  (outdated: ${formatChangedNames(outdated)} changed during run)',
-      _ => '',
+    // The log starts the line with the state.
+    String because(String state, String? why) => switch (why) {
+      null => isLog ? '' : '  ($state)',
+      _ => isLog ? '  ($why)' : '  ($state: $why)',
     };
+    final note = isInterrupted
+        ? because('interrupted', cancellation.reason)
+        : outdated.isNotEmpty
+        ? because('outdated', '${formatChangedNames(outdated)} changed during run')
+        : '';
     final end = '$summary$scope$note  (filter: ${filter ?? 'all'})';
     if (!isLog) {
       prompt.log(end);
@@ -735,27 +763,17 @@ Future<({String? filter, bool restart})> _watchSession(
         );
       }
     }
+    testsWithResult
+      ..retainAll(names)
+      ..addAll(ran);
     if (isLog) {
-      ranSinceEnd.addAll(ran);
-      if (!isInterrupted) {
-        if (failedAtLastEnd case final before?) {
-          final failedNow = ranSinceEnd.intersection(failedTests);
-          failureChanges(
-            before: before,
-            failed: failedNow,
-            passed: ranSinceEnd.difference(failedNow),
-          ).forEach(prompt.log);
-        }
-        failedAtLastEnd = {...failedTests};
-        ranSinceEnd.clear();
-      }
       // After interrupted and outdated another run follows.
       final state = isInterrupted
           ? 'interrupted'
           : outdated.isNotEmpty
           ? 'outdated'
           : 'done';
-      prompt.log('${_timeOfDay()}  $state: $end');
+      prompt.log('${_timeOfDay()}  $state: $end${state == 'done' ? overallState() : ''}');
     }
     prompt.log('');
     return (incompleteFiles: incompleteFiles, cancelled: cancellation.isCancelled);

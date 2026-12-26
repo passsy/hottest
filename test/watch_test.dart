@@ -44,11 +44,12 @@ void main() {
     await watch.next('fixed: 1 in test/a_test.dart');
     await watch.next('still failing: 1 in test/a_test.dart');
     await watch.next('new failures: 1 in test/a_test.dart');
-    expect(await watch.nextSummary(passed: 1, failed: 2), contains('  done: '));
+    expect(await watch.nextSummary(passed: 1, failed: 2), endsWith('  => 2 of 3 tests fail'));
 
     fixture.write('lib/a.dart', 'int a() => ;\n');
     await watch.next('done: compile failed');
     expect(await watch.quit(), 0, reason: watch.log);
+    await watch.next('  stopped');
   });
 
   test('Dart: hot reloads a change and reruns the tests on it', () async {

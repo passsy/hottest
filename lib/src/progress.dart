@@ -293,7 +293,67 @@ class LogProgress implements Progress {
 /// A failure is a few lines, its log file has the rest. Counts come only every
 /// ten seconds. The end of a run is up to `--watch`, which says `done:`.
 class WatchLogProgress extends LogProgress {
-  WatchLogProgress(super._out, {super.now}) : super(interval: const Duration(seconds: 10));
+  WatchLogProgress(super._out, {super.now, KnownFailures? known})
+    : _known = known ?? knownFailures,
+      super(interval: const Duration(seconds: 10));
+
+  final KnownFailures _known;
+
+  // What this run found out about the failures from before, by file.
+  final _fixed = <String, int>{};
+  final _stillFailing = <String, int>{};
+  final _new = <String, int>{};
+
+  // The failures from before that did not run again yet, by file.
+  late final Map<String, Set<String>> _open = {
+    for (final MapEntry(key: file, value: names) in _known.byFile.entries) file: {...names},
+  };
+
+  @override
+  void finished(
+    WorkerId worker,
+    String file,
+    String name,
+    TestOutcome outcome,
+    Duration took, {
+    required PoolId pool,
+    required Duration expected,
+    List<String> errors = const [],
+    String? failureLog,
+  }) {
+    super.finished(
+      worker,
+      file,
+      name,
+      outcome,
+      took,
+      pool: pool,
+      expected: expected,
+      errors: errors,
+      failureLog: failureLog,
+    );
+    final open = _open[file];
+    final wasFailing = open?.remove(name) ?? false;
+    void count(Map<String, int> counts) => counts.update(file, (it) => it + 1, ifAbsent: () => 1);
+    if (outcome == TestOutcome.failed) {
+      (_known.byFile[file] ??= {}).add(name);
+      count(wasFailing ? _stillFailing : _new);
+    } else if (wasFailing) {
+      _known.byFile[file]!.remove(name);
+      count(_fixed);
+    }
+    if (open != null && open.isEmpty) {
+      _open.remove(file);
+      _reportFixed(file);
+    }
+  }
+
+  /// Right away, the slowest test of the run can take minutes longer.
+  void _reportFixed(String file) {
+    if (_fixed.remove(file) case final count?) {
+      message('fixed: $count in $file');
+    }
+  }
 
   @override
   void reportCounts() {
@@ -328,6 +388,9 @@ class WatchLogProgress extends LogProgress {
     required bool flaky,
     String? failureLog,
   }) {
+    if (flaky) {
+      _known.byFile[file]?.remove(name);
+    }
     // That it failed again is no news.
     if (status != 'recheck failed') {
       message('⚠ $file ${quoteTestName(name)} $status${failureLog == null ? '' : '\n  $failureLog'}');
@@ -341,8 +404,29 @@ class WatchLogProgress extends LogProgress {
   void done() {
     _timer.cancel();
     _waiting.clear();
+    [..._fixed.keys].forEach(_reportFixed);
+    if (_known.hasRun) {
+      for (final (what, counts) in [('still failing', _stillFailing), ('new failures', _new)]) {
+        if (counts.isNotEmpty) {
+          final more = counts.length > 5 ? ' and ${counts.length - 5} more files' : '';
+          message('$what: ${counts.entries.take(5).map((it) => '${it.value} in ${it.key}').join(', ')}$more');
+        }
+      }
+    }
+    _known.hasRun = true;
   }
 }
+
+/// The tests whose last result is a failure.
+class KnownFailures {
+  final byFile = <String, Set<String>>{};
+
+  /// Whether there was a run at all, before it every failure is a new one.
+  bool hasRun = false;
+}
+
+/// Those of this `--watch`, also of the sessions before a restart.
+final knownFailures = KnownFailures();
 
 /// The line of [file] closest to where [errors] happened, from their stack
 /// traces.

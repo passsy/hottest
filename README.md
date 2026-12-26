@@ -348,10 +348,10 @@ Each failure shows up above the live view as one line with a link to its log in 
   build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
 fixed: 3 in test/cart_test.dart
 still failing: 1 in test/cart_test.dart
-12:16:13  done: ✗ 1 failed  ✓ 11 passed  in 0.9s on 4 workers  (2 of 8 test files)  (filter: all)
+12:16:13  done: ✗ 1 failed  ✓ 11 passed  in 0.9s on 4 workers  (2 of 8 test files)  (filter: all)  => 1 of 96 tests fail
 ```
 
-After `interrupted:` or `outdated:`, as a file changed during the run, another run follows on its own.
+The end after `=>` is the state of all tests, also of those that did not need to run again. After `interrupted:` or `outdated:`, as a file changed during the run, another run follows on its own.
 
 On CI (`CI` is set) and when the output is redirected, hottest without `--watch` prints a longer log instead, which `--live=log` also shows in a terminal. Each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores and how busy the machine is, memory used, and free memory. Failures print with their errors as they happen, worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (also available in interactive terminals with `--verbose`).
 

@@ -60,28 +60,6 @@ void reportFailures(List<String> names, Map<int, TestResult> results, {bool flut
   }
 }
 
-/// What changed since a run in which the tests [before] failed, of the tests
-/// that [failed] and [passed] now: `fixed: 13 in test/a_test.dart`.
-List<String> failureChanges({required Set<String> before, required Set<String> failed, required Set<String> passed}) {
-  String byFile(Set<String> names) {
-    final counts = <String, int>{};
-    for (final name in names) {
-      counts.update(splitTestName(name).$1, (it) => it + 1, ifAbsent: () => 1);
-    }
-    final more = counts.length > 5 ? ' and ${counts.length - 5} more files' : '';
-    return '${counts.entries.take(5).map((it) => '${it.value} in ${it.key}').join(', ')}$more';
-  }
-
-  return [
-    for (final (what, names) in [
-      ('fixed', before.intersection(passed)),
-      ('still failing', before.intersection(failed)),
-      ('new failures', failed.difference(before)),
-    ])
-      if (names.isNotEmpty) '$what: ${byFile(names)}',
-  ];
-}
-
 /// Prints why the [broken] test files don't compile, or for those of
 /// [undeclarable], why their main threw.
 void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const {}}) {
