@@ -60,6 +60,13 @@ void reportFailures(List<String> names, Map<int, TestResult> results, {bool flut
   }
 }
 
+/// The state of all tests, also of those that did not run just now, for the end
+/// of a run.
+String overallStateText({required int tests, required int failing, required int unloaded}) => [
+  if (failing == 0) '  => all $tests tests pass' else '  => $failing of $tests tests fail',
+  if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
+].join(', ');
+
 /// Prints why the [broken] test files don't compile, or for those of
 /// [undeclarable], why their main threw.
 void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const {}}) {

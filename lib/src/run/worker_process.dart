@@ -215,6 +215,9 @@ class Worker {
   /// `TEARING_DOWN` until `TORN_DOWN`.
   String? _tearingDown;
 
+  /// The file whose tests or tearDownAll still run in it, or did when it ended.
+  String? get openFile => _tearingDown ?? lastFile;
+
   /// Killed by hottest, as it hung, which is no crash.
   bool _killed = false;
 

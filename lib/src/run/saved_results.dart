@@ -28,15 +28,7 @@ import 'package:hottest/src/test_report.dart';
 /// Whatever can't be told counts as changed.
 class SavedResults {
   SavedResults(this._file, this._key, {required this.sources, required this.roots, required this.configs}) {
-    try {
-      final json = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
-      if (json['version'] == _version) {
-        sources.restore(json['sources'] as Map<String, dynamic>);
-        _entries = _entriesOf(json);
-      }
-    } on Object {
-      // None yet, or one that another version or a full disk left behind.
-    }
+    _load();
   }
 
   /// Those of the project in the current directory. Before the compile, so the
@@ -72,7 +64,11 @@ class SavedResults {
     ]);
   }
 
-  static const _version = 1;
+  static const _version = 2;
+
+  /// How many states of its files a test file is kept with, to know it again
+  /// when a change is taken back or another branch checked out.
+  static const _maxRuns = 5;
 
   final File _file;
   final String _key;
@@ -83,12 +79,29 @@ class SavedResults {
 
   /// The `flutter_test_config.dart` of each test file.
   final Map<String, String?> configs;
-  Map<String, _Entry> _entries = {};
 
-  static Map<String, _Entry> _entriesOf(Map<String, dynamic> json) => {
-    for (final MapEntry(:key, :value) in (json['files'] as Map<String, dynamic>).entries)
-      key: _Entry.fromJson(value as Map<String, dynamic>),
-  };
+  /// The runs of each test file, each with other sources or reads, the last
+  /// one first.
+  Map<String, List<_Run>> _runs = {};
+
+  /// The run of each unchanged file that shows it, see [check].
+  final _unchanged = <String, _Run>{};
+
+  void _load() {
+    try {
+      final json = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
+      if (json['version'] != _version) {
+        return;
+      }
+      sources.restore(json['sources'] as Map<String, dynamic>);
+      _runs = {
+        for (final MapEntry(:key, :value) in (json['files'] as Map<String, dynamic>).entries)
+          key: [for (final run in value as List) _Run.fromJson(run as Map<String, dynamic>)],
+      };
+    } on Object {
+      // None yet, or one that another version or a full disk left behind.
+    }
+  }
 
   /// Reads [paths] again, and what they import for the first time. Before they
   /// compile, so the hashes are never of newer files than the tests ran with.
@@ -100,37 +113,50 @@ class SavedResults {
     return '$_key ${sources.hashOf([_absolute(testFile), if (config != null) _absolute(config)])}';
   }
 
-  /// Those of [testFiles] whose tests that match [filter] all passed and would
-  /// run with the same again, with how many tests that are.
-  Map<String, int> unchanged(Iterable<String> testFiles, String? filter) {
+  /// Which of [testFiles] can be left out, as their tests that match [filter]
+  /// all passed and would run with the same again, and why the others run.
+  UnchangedFiles check(Iterable<String> testFiles, String? filter) {
     final reads = _ReadHashes(roots);
-    return {
-      for (final file in testFiles)
-        if (_entries[file] case final entry?)
-          if (entry.selected(filter) case final selected
-              when entry.passed.containsAll(selected) &&
-                  entry.fingerprint == fingerprintOf(file) &&
-                  entry.reads.every((it) => reads.of(it.kind, it.path) == it.hash))
-            file: selected.length,
-    };
+    final skipped = <String, int>{};
+    final reasons = <RunReason, int>{};
+    for (final file in testFiles) {
+      final runs = _runs[file] ?? const [];
+      final current = runs.where((it) => _isCurrent(it, fingerprintOf(file), reads)).firstOrNull;
+      bool isSelected(String name) => filter == null || name.contains(filter);
+      final selected = current?.tests.where(isSelected).toSet();
+      if (current != null && current.passed.containsAll(selected!)) {
+        _unchanged[file] = current;
+        skipped[file] = selected.length;
+        continue;
+      }
+      final reason = switch (current) {
+        null => runs.isEmpty ? RunReason.isNew : RunReason.changed,
+        _ => current.failed.any(selected!.contains) ? RunReason.failed : RunReason.isNew,
+      };
+      reasons.update(reason, (it) => it + 1, ifAbsent: () => 1);
+    }
+    return UnchangedFiles(skipped, reasons);
   }
 
-  /// The names of the tests of [testFile] that passed.
-  Iterable<String> passedOf(String testFile) => _entries[testFile]?.passed ?? const [];
+  static bool _isCurrent(_Run run, String fingerprint, _ReadHashes reads) =>
+      run.fingerprint == fingerprint && run.reads.every((it) => reads.of(it.kind, it.path) == it.hash);
 
-  /// Tells [into] what the tests of [testFiles] read when they ran.
+  /// The names of the tests of [testFile] that passed, when it is unchanged.
+  Iterable<String> passedOf(String testFile) => _unchanged[testFile]?.passed ?? const [];
+
+  /// Tells [into] what the tests of the unchanged [testFiles] read when they ran.
   void restoreReads(Iterable<String> testFiles, FileReads into) {
     for (final file in testFiles) {
-      for (final read in _entries[file]?.reads ?? const <_Read>[]) {
+      for (final read in _unchanged[file]?.reads ?? const <_Read>[]) {
         into.restore(read.kind, read.path, source: read.source, isDeclaring: read.isDeclaring);
       }
     }
   }
 
-  /// Keeps the results of a run that started at [runStart]: the
-  /// [results] of the [declared] tests of each file, by their names. A flaky
-  /// one counts as failed, it runs again. Nothing is
-  /// kept of the [uncertain] files, which did not load or failed as a whole.
+  /// Keeps the results of a run that started at [runStart]: the [results] of
+  /// the [declared] tests of each file, by their names. A flaky one counts as
+  /// failed, it runs again. Nothing is kept of the [uncertain] files, which did
+  /// not load or failed as a whole.
   void record({
     required Map<String, Set<String>> declared,
     required Map<String, TestOutcome> results,
@@ -142,28 +168,29 @@ class SavedResults {
     final lag = Duration(milliseconds: Platform.isWindows ? 1000 : 20);
     final now = _ReadHashes(roots, notAfter: runStart.subtract(lag));
     final before = _ReadHashes(roots);
-    final updated = <String, _Entry?>{};
-    for (final file in uncertain) {
-      updated[file] = null;
-    }
+    // Another hottest can have saved other files meanwhile.
+    _load();
+    // Whatever was known of the files as they are now no longer holds.
+    void forget(String file) => _runs[file]?.removeWhere((it) => it.fingerprint == fingerprintOf(file));
+    uncertain.forEach(forget);
     declared.forEach((file, tests) {
       if (uncertain.contains(file)) {
         return;
       }
-      final ran = tests.where(results.containsKey);
+      final ran = tests.where(results.containsKey).toSet();
       final passedNow = {
         for (final it in ran)
           if (results[it] case TestOutcome.passed || TestOutcome.skipped) it,
       };
       final fingerprint = fingerprintOf(file);
-      final entry = _entries[file];
-      if (ran.isEmpty && entry?.fingerprint == fingerprint) {
+      final runs = _runs[file] ??= [];
+      if (ran.isEmpty && runs.any((it) => it.fingerprint == fingerprint)) {
         // None of its tests ran.
         return;
       }
       final sources = {file, ?configs[file]};
       if (reads.isUnknown(sources)) {
-        updated[file] = null;
+        forget(file);
         return;
       }
       final hashed = <_Read>{};
@@ -171,39 +198,29 @@ class SavedResults {
         final hash = now.of(kind, path);
         if (hash == null) {
           // Changed since the run started, by the test or after it read it.
-          updated[file] = null;
+          forget(file);
           return;
         }
         hashed.add((kind: kind, path: path, source: source, isDeclaring: isDeclaring, hash: hash));
       }
-      final isSame =
-          entry != null &&
-          entry.fingerprint == fingerprint &&
-          entry.reads.every((it) => before.of(it.kind, it.path) == it.hash);
-      updated[file] = _Entry(
-        fingerprint: fingerprint,
-        tests: tests,
-        passed: {if (isSame) ...entry.passed.difference(ran.toSet()), ...passedNow},
-        reads: {if (isSame) ...entry.reads, ...hashed},
-      );
+      final same = runs.where((it) => _isCurrent(it, fingerprint, before)).toList();
+      final others = runs.where((it) => !same.contains(it) && it.passed.containsAll(it.tests));
+      _runs[file] = [
+        _Run(
+          fingerprint: fingerprint,
+          tests: tests,
+          passed: {for (final it in same) ...it.passed.difference(ran), ...passedNow},
+          failed: {for (final it in same) ...it.failed.difference(ran), ...ran.difference(passedNow)},
+          reads: {for (final it in same) ...it.reads, ...hashed},
+        ),
+        ...others.take(_maxRuns - 1),
+      ];
     });
-    if (updated.isNotEmpty) {
-      _save(updated);
-    }
+    _save();
   }
 
-  void _save(Map<String, _Entry?> updated) {
-    try {
-      // Another hottest can have saved other files meanwhile.
-      final json = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
-      if (json['version'] == _version) {
-        _entries = _entriesOf(json);
-      }
-    } on Object {
-      // The first one.
-    }
-    updated.forEach((file, entry) => entry == null ? _entries.remove(file) : _entries[file] = entry);
-    final json = jsonEncode({'version': _version, 'files': _entries, 'sources': sources});
+  void _save() {
+    final json = jsonEncode({'version': _version, 'files': _runs, 'sources': sources});
     try {
       // Never half of one, for a hottest that reads it now.
       final temporary = File('${_file.path}.$pid')
@@ -214,6 +231,43 @@ class SavedResults {
       // The tests run again next time.
     }
   }
+}
+
+/// Why `--skip-unchanged` runs a test file.
+enum RunReason {
+  changed('changed'),
+  failed('failed before'),
+  isNew('without a result');
+
+  const RunReason(this.label);
+
+  final String label;
+}
+
+/// What [SavedResults.check] found: the [skipped] files with how many tests
+/// each, and how many files run for each of the [reasons].
+class UnchangedFiles {
+  const UnchangedFiles([this.skipped = const {}, this.reasons = const {}]);
+
+  final Map<String, int> skipped;
+  final Map<RunReason, int> reasons;
+
+  int get tests => skipped.values.fold(0, (sum, it) => sum + it);
+
+  /// `skipped 27 unchanged test files with 180 passed tests`.
+  String describeSkipped() =>
+      'skipped ${_count(skipped.length, 'unchanged test file')} with ${_count(tests, 'passed test')}';
+
+  /// `running 30 test files: 28 changed, 2 failed before`.
+  String describeRunning() {
+    final parts = [
+      for (final reason in RunReason.values)
+        if (reasons[reason] case final count?) '$count ${reason.label}',
+    ];
+    return 'running ${_count(reasons.values.fold(0, (sum, it) => sum + it), 'test file')}: ${parts.join(', ')}';
+  }
+
+  static String _count(int count, String what) => '$count $what${count == 1 ? '' : 's'}';
 }
 
 String _absolute(String path) => File(path).absolute.uri.toFilePath();
@@ -235,13 +289,20 @@ List<String> readRoots(Sdk sdk, PackageConfig packages) => [
 
 typedef _Read = ({ReadKind kind, String path, String source, bool isDeclaring, String hash});
 
-class _Entry {
-  _Entry({required this.fingerprint, required this.tests, required this.passed, required this.reads});
+class _Run {
+  _Run({
+    required this.fingerprint,
+    required this.tests,
+    required this.passed,
+    required this.failed,
+    required this.reads,
+  });
 
-  factory _Entry.fromJson(Map<String, dynamic> json) => _Entry(
+  factory _Run.fromJson(Map<String, dynamic> json) => _Run(
     fingerprint: json['fingerprint'] as String,
     tests: (json['tests'] as List).cast<String>().toSet(),
     passed: (json['passed'] as List).cast<String>().toSet(),
+    failed: (json['failed'] as List).cast<String>().toSet(),
     reads: {
       for (final [kind, path, source, isDeclaring, hash] in (json['reads'] as List).cast<List<dynamic>>())
         (
@@ -259,17 +320,14 @@ class _Entry {
   /// All tests that the file declares, also those that did not run.
   final Set<String> tests;
   final Set<String> passed;
+  final Set<String> failed;
   final Set<_Read> reads;
-
-  Set<String> selected(String? filter) => {
-    for (final name in tests)
-      if (filter == null || name.contains(filter)) name,
-  };
 
   Map<String, Object> toJson() => {
     'fingerprint': fingerprint,
     'tests': [...tests],
     'passed': [...passed],
+    'failed': [...failed],
     'reads': [
       for (final it in reads) [it.kind.name, it.path, it.source, it.isDeclaring, it.hash],
     ],
@@ -344,14 +402,6 @@ class _ReadHashes {
     }
     return stableHash(names..sort());
   }
-}
-
-/// `27 unchanged test files with 180 passed tests`, for [skipped] of
-/// [SavedResults.unchanged].
-String describeSkipped(Map<String, int> skipped) {
-  final tests = skipped.values.fold(0, (sum, it) => sum + it);
-  return '${skipped.length} unchanged test ${skipped.length == 1 ? 'file' : 'files'} '
-      'with $tests passed ${tests == 1 ? 'test' : 'tests'}';
 }
 
 /// The tests of each file, by the [names] of all tests.

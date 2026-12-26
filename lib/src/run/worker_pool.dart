@@ -96,6 +96,33 @@ class WorkerPool {
   /// The tests of the program, in declaration order.
   List<Declaration> declarations = const [];
 
+  /// The results of the current run so far, for one that is stopped. Without
+  /// the files that still run, or whose tearDownAll might.
+  Map<int, TestResult> get finishedResults {
+    final open = {
+      for (final worker in {..._workers, ..._allWorkers.skip(_workersBefore)}) ?worker.openFile,
+    };
+    return {
+      for (final MapEntry(key: index, value: result) in _results.entries)
+        if (!open.contains(splitTestName(declarations[index].name).$1)) index: result,
+    };
+  }
+
+  Map<int, TestResult> _results = const {};
+
+  /// How many workers there were before the current run.
+  int _workersBefore = 0;
+
+  /// How many tests the current run has.
+  int _total = 0;
+
+  /// What the current run got done, for one that is stopped.
+  String describeStopped() {
+    final failed = _results.values.where((it) => it.outcome == TestOutcome.failed).length;
+    return 'stopped: ${_results.length - failed} of $_total tests passed'
+        '${failed == 0 ? '' : ', $failed failed'}, ${_total - _results.length} did not run to the end';
+  }
+
   List<String> get _names => [for (final it in declarations) it.name];
 
   /// The tests by name with where they are declared, see [_locate].
@@ -504,7 +531,9 @@ class WorkerPool {
     }
     Duration expected(int index) => Duration(milliseconds: _historyTimingMs(names, index) ?? 0);
     progress.queued(_id, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
-    final results = <int, TestResult>{};
+    final results = _results = <int, TestResult>{};
+    _total = queue.length;
+    _workersBefore = _allWorkers.length;
     final drives = <Future<void>>[];
     late Future<void> Function(int slot) drive;
     late Future<void> Function(int slot) driveSlot;

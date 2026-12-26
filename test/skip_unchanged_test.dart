@@ -22,25 +22,30 @@ void main() {
 
     final nothing = await _run(fixture, ['--skip-unchanged']);
     expect(nothing.exitCode, 0, reason: nothing.combined);
-    expect(nothing.stdout, contains('✓ nothing to run  (skipped 3 unchanged test files with 4 passed tests)'));
+    expect(
+      nothing.stdout,
+      contains('✓ nothing to run  (skipped 3 unchanged test files with 4 passed tests)  => all 4 tests pass'),
+    );
     expect(fixture.runCounts(), isEmpty);
 
     // What the import of the test imports.
     fixture.write('lib/number.dart', 'const number = 2;\n');
     final imported = await _run(fixture, ['--skip-unchanged']);
     expect(imported.exitCode, 1, reason: imported.combined);
-    expect(imported.stdout, contains('(skipped 2 unchanged test files with 3 passed tests)'));
+    expect(imported.stdout, contains('running 1 test file: 1 changed\n'));
+    expect(imported.stdout, contains('(skipped 2 unchanged test files with 3 passed tests)  => 1 of 4 tests fail'));
     expect(fixture.runCounts().keys, ['imports 2']);
 
     final again = await _run(fixture, ['--skip-unchanged']);
     expect(again.exitCode, 1, reason: again.combined);
+    expect(again.stdout, contains('running 1 test file: 1 failed before\n'));
     expect(fixture.runCounts().keys, ['imports 2']);
 
-    // As it was when it passed, but the last result failed.
+    // As it was when it passed.
     fixture.write('lib/number.dart', 'const number = 1;\n');
-    final fixed = await _run(fixture, ['--skip-unchanged']);
-    expect(fixed.exitCode, 0, reason: fixed.combined);
-    expect(fixture.runCounts().keys, ['imports 1']);
+    final restored = await _run(fixture, ['--skip-unchanged']);
+    expect(restored.exitCode, 0, reason: restored.combined);
+    expect(restored.stdout, contains('nothing to run'));
 
     fixture.write('data.txt', 'b');
     await _pause();
@@ -99,6 +104,37 @@ void main() => test('saves', () {
     expect(next.exitCode, 0, reason: next.combined);
     expect(fixture.runCounts().keys, ['imports 1']);
   });
+
+  for (final isWatch in [false, true]) {
+    test('keeps what passed when ${isWatch ? '--watch' : 'a run'} is stopped', () async {
+      final fixture = await _fixture();
+      // Without an earlier timing, files run in their order.
+      fixture.write('test/z_slow_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('slow', () async {
+  recordRun('slow');
+  await Future<void>.delayed(const Duration(seconds: 60));
+});
+''');
+      final session = await fixture.start(['--workers=1', '--skip-unchanged', if (isWatch) '--watch']);
+      final waited = Stopwatch()..start();
+      final log = File('${fixture.root}/build/runs.log');
+      while (!log.existsSync() || !log.readAsStringSync().contains('slow')) {
+        expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: session.log);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(await session.signal(ProcessSignal.sigint), 130, reason: session.log);
+      expect(session.log, contains('stopped: 4 of 5 tests passed, 1 did not run to the end'));
+      fixture
+        ..runCounts()
+        ..delete('test/z_slow_test.dart');
+      final next = await _run(fixture, ['--skip-unchanged']);
+      expect(next.stdout, contains('=> all 4 tests pass'), reason: next.combined);
+      expect(fixture.runCounts(), isEmpty);
+    }, skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null);
+  }
 
   test('--watch starts with what is left, and saves its results', () async {
     final fixture = await _fixture();

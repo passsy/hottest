@@ -45,7 +45,9 @@ Future<void> runWatch(Options options) async {
       clearScreen();
       if (!isInteractiveTerminal()) {
         // Whoever waits for the end of the run in the log.
-        stdout.writeln('${_timeOfDay()}  stopped');
+        stdout.writeln('${_timeOfDay()}  ${_stopRun?.call() ?? 'stopped'}');
+      } else {
+        _stopRun?.call();
       }
       deleteOwnKernels(dill);
       await Worker.killAll();
@@ -87,6 +89,9 @@ Future<void> runWatch(Options options) async {
     }
   }
 }
+
+/// Saves what the current run got done and describes it, null between runs.
+String Function()? _stopRun;
 
 /// Deletes the kernels of this process, unless the next session starts from
 /// them, see [watchDill].
@@ -226,7 +231,7 @@ Future<({String? filter, bool restart})> _watchSession(
   var phase = Stopwatch()..start();
   final testFiles = selectTestFiles(options);
   final saved = SavedResults.load(sdk, options, packages, testFiles);
-  final unchanged = options.skipUnchanged ? saved.unchanged(testFiles, initialFilter) : const <String, int>{};
+  final unchanged = options.skipUnchanged ? saved.check(testFiles, initialFilter) : const UnchangedFiles();
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
   status.show('compiling ${testFiles.length} test files');
@@ -285,7 +290,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   readNewSources();
   final reads = fileReads = FileReads(saved.roots);
-  saved.restoreReads(unchanged.keys, reads);
+  saved.restoreReads(unchanged.skipped.keys, reads);
 
   phase = Stopwatch()..start();
   status.show('starting workers');
@@ -384,7 +389,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
   // The tests that have a result.
-  final testsWithResult = {for (final file in unchanged.keys) ...saved.passedOf(file)};
+  final testsWithResult = {for (final file in unchanged.skipped.keys) ...saved.passedOf(file)};
 
   // Tests can write the files they read. Whether they run now, and when their
   // last run started and ended.
@@ -609,13 +614,26 @@ Future<({String? filter, bool restart})> _watchSession(
       return '';
     }
     final files = {for (final name in matching) splitTestName(name).$1};
-    final failing = failedTests.intersection(matching).length + failedTearDowns.intersection(files).length;
-    final unloaded = {...broken.keys, ...pool.undeclarable.keys}.length;
-    final state = failing == 0 ? 'all ${matching.length} tests pass' : '$failing of ${matching.length} tests fail';
-    return [
-      '  => $state',
-      if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
-    ].join(', ');
+    return overallStateText(
+      tests: matching.length,
+      failing: failedTests.intersection(matching).length + failedTearDowns.intersection(files).length,
+      unloaded: {...broken.keys, ...pool.undeclarable.keys}.length,
+    );
+  }
+
+  void saveResults(Map<int, TestResult> results, Set<String> uncertain, {bool isStopped = false}) {
+    // After a failed compile the workers still have the code before.
+    if (pending.isNotEmpty) {
+      return;
+    }
+    final ran = {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome};
+    saved.record(
+      declared: testsByFile(names)..removeWhere((_, tests) => isStopped && !tests.any(ran.containsKey)),
+      results: ran,
+      uncertain: {...pool.undeclarable.keys, ...uncertain},
+      reads: reads,
+      runStart: runStart,
+    );
   }
 
   /// Runs the tests of [files], or all, that match the filter.
@@ -646,6 +664,10 @@ Future<({String? filter, bool restart})> _watchSession(
     )..start();
     final cancellation = RunCancellation();
     activeRun = cancellation;
+    _stopRun = () {
+      saveResults(pool.finishedResults, takeTearDownFailures().keys.toSet(), isStopped: true);
+      return pool.describeStopped();
+    };
     final Map<int, TestResult> results;
     try {
       results = await whileTestsRun(
@@ -662,6 +684,7 @@ Future<({String? filter, bool restart})> _watchSession(
             .whenComplete(monitor.stop),
       );
     } finally {
+      _stopRun = null;
       if (identical(activeRun, cancellation)) {
         activeRun = null;
       }
@@ -697,16 +720,7 @@ Future<({String? filter, bool restart})> _watchSession(
         failureLogs.clearTearDown(file);
       }
     }
-    // After a failed compile the workers still have the code before.
-    if (pending.isEmpty) {
-      saved.record(
-        declared: testsByFile(names),
-        results: {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome},
-        uncertain: {...pool.undeclarable.keys, ...tearDownFailures.keys, ...crashedTearDowns},
-        reads: reads,
-        runStart: runStart,
-      );
-    }
+    saveResults(results, {...tearDownFailures.keys, ...crashedTearDowns});
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;
@@ -1524,14 +1538,17 @@ Future<({String? filter, bool restart})> _watchSession(
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');
-    if (unchanged.isEmpty) {
+    if (options.skipUnchanged && unchanged.reasons.isNotEmpty) {
+      prompt.log(unchanged.describeRunning());
+    }
+    if (unchanged.skipped.isEmpty) {
       await runAndUpdateGraph();
     } else {
       bool isLeft(String name) =>
-          (filter == null || name.contains(filter!)) && !unchanged.containsKey(splitTestName(name).$1);
-      prompt.log('skipped ${describeSkipped(unchanged)}');
+          (filter == null || name.contains(filter!)) && !unchanged.skipped.containsKey(splitTestName(name).$1);
+      prompt.log(unchanged.describeSkipped());
       if (names.any(isLeft)) {
-        await runAffected(testFiles.where((it) => !unchanged.containsKey(it)).toSet());
+        await runAffected(testFiles.where((it) => !unchanged.skipped.containsKey(it)).toSet());
       } else {
         logNoRun('nothing to run  (filter: ${filter ?? 'all'})${overallState()}');
         watchReads();

@@ -27,6 +27,7 @@ import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/file_reads.dart';
+import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/saved_results.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
@@ -96,15 +97,20 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final saved = options.skipUnchanged || !Platform.environment.containsKey('CI')
       ? SavedResults.load(sdk, options, PackageConfig.load(), testFiles)
       : null;
-  final unchanged = options.skipUnchanged ? saved!.unchanged(testFiles, options.name) : const <String, int>{};
-  if (unchanged.length == testFiles.length) {
+  final unchanged = options.skipUnchanged ? saved!.check(testFiles, options.name) : const UnchangedFiles();
+  if (unchanged.skipped.length == testFiles.length) {
     status.clear();
     await assetsRebuilt;
     writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
-    stdout.writeln('✓ nothing to run  (skipped ${describeSkipped(unchanged)})');
+    final state = overallStateText(tests: unchanged.tests, failing: 0, unloaded: 0);
+    stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
     return 0;
   }
-  testFiles = testFiles.where((it) => !unchanged.containsKey(it)).toList();
+  if (options.skipUnchanged) {
+    status.clear();
+    stdout.writeln(unchanged.describeRunning());
+  }
+  testFiles = testFiles.where((it) => !unchanged.skipped.containsKey(it)).toList();
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
@@ -212,7 +218,35 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phase = Stopwatch()..start();
   // A watch session in this project has its logs there.
   final failureLogs = isInteractiveTerminal() && !isWatchRunning() ? (FailureLogs()..clearAll()) : null;
+  void save(Map<int, TestResult> results, Set<String> uncertain, {bool isStopped = false}) {
+    final ran = {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome};
+    saved?.record(
+      declared: testsByFile(names)..removeWhere((_, tests) => isStopped && !tests.any(ran.containsKey)),
+      results: ran,
+      uncertain: uncertain,
+      reads: reads!,
+      runStart: runStart,
+    );
+  }
+
+  final interrupts = [
+    for (final (signal, code) in [(ProcessSignal.sigint, 130), if (!Platform.isWindows) (ProcessSignal.sigterm, 143)])
+      signal.watch().listen((_) async {
+        try {
+          clearScreen();
+          save(pool.finishedResults, takeTearDownFailures().keys.toSet(), isStopped: true);
+          stdout.writeln(pool.describeStopped());
+          await Worker.killAll();
+          await stdout.flush();
+        } finally {
+          exit(code);
+        }
+      }),
+  ];
   final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor, failureLogs: failureLogs);
+  for (final it in interrupts) {
+    await it.cancel();
+  }
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');
   final coveragePath = options.coveragePath;
@@ -305,13 +339,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
   final tearDownCrashed = reportTearDownCrashes(failureLogs: failureLogs);
-  saved?.record(
-    declared: testsByFile(names),
-    results: {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome},
-    uncertain: {...broken.keys, ...tearDownFailures.keys, ...tearDownCrashed},
-    reads: reads!,
-    runStart: runStart,
-  );
+  save(results, {...broken.keys, ...tearDownFailures.keys, ...tearDownCrashed});
   writeFileReports(
     options,
     await pool.locatedDeclarations,
@@ -336,7 +364,17 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     workers: pool.workersUsed,
     color: isInteractive,
   );
-  stdout.writeln(unchanged.isEmpty ? summary : '$summary  (skipped ${describeSkipped(unchanged)})');
+  if (options.skipUnchanged) {
+    final skipped = unchanged.skipped.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
+    final state = overallStateText(
+      tests: results.length + unchanged.tests,
+      failing: failed - broken.length,
+      unloaded: broken.length,
+    );
+    stdout.writeln('$summary$skipped$state');
+  } else {
+    stdout.writeln(summary);
+  }
   if (options.isolatePerTest) {
     final hint = isolateFilesHint(
       ranTests: results.length - skipped,
