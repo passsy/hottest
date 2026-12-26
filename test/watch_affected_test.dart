@@ -175,8 +175,8 @@ void main() {
     expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
 
     fixture.write('lib/b.dart', 'int b() => 2;\n');
-    await watch.nextSummary(passed: 0, failed: 2);
     await watch.next('1 test failed before');
+    await watch.nextSummary(passed: 0, failed: 2);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
