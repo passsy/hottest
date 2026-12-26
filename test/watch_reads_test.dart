@@ -131,7 +131,7 @@ void main() {
     final fixture = await _fixture();
     fixture
       ..write('input.json', '0')
-      ..write('test/none_test.dart', _test('none'))
+      ..write('test/none_test.dart', Fixture.quietTest())
       ..write(
         'test/unique_test.dart',
         _test('unique', body: r"File('out_${DateTime.now().microsecondsSinceEpoch}').writeAsStringSync('');"),
@@ -149,16 +149,14 @@ void main() {
     // Once more, as a save during the run looks the same.
     await watch.nextSummary(passed: 2);
     await watch.next('did not rerun, though out');
-    await Future<void>.delayed(const Duration(seconds: 2));
-    expect(fixture.runCounts(), {'none': 1, 'unique': 2, 'writes': 2}, reason: watch.log);
+    expect(await watch.settle(), {'unique': 2, 'writes': 2}, reason: watch.log);
 
     // A save outside a run still counts.
     await _pause();
     fixture.write('input.json', '1');
     await watch.nextSummary(passed: 1);
     await watch.next('test/writes_test.dart did not rerun, though out.json changed while tests ran.');
-    await Future<void>.delayed(const Duration(seconds: 2));
-    expect(fixture.runCounts(), {'writes': 1}, reason: watch.log);
+    expect(await watch.settle(), {'writes': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -167,13 +165,8 @@ void main() {
     fixture
       ..write('slow.txt', '0')
       ..write('crash.txt', '0')
-      ..write(
-        'test/slow_test.dart',
-        _test(
-          'slow',
-          body: "File('slow.txt').readAsStringSync(); await Future<void>.delayed(const Duration(seconds: 2));",
-        ),
-      )
+      ..release()
+      ..write('test/slow_test.dart', _test('slow', body: "File('slow.txt').readAsStringSync(); await turn();"))
       ..write(
         'test/crash_test.dart',
         _test('crash', body: "if (File('crash.txt').readAsStringSync() == '0') exit(3);"),
@@ -190,11 +183,12 @@ void main() {
 
     await _pause();
     fixture.write('slow.txt', '1');
-    while (!fixture.runCounts().containsKey('slow')) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-    fixture.write('slow.txt', '2');
+    await fixture.waitForRun('slow');
+    fixture
+      ..write('slow.txt', '2')
+      ..release();
     await watch.nextSummary(passed: 1);
+    fixture.release();
     await watch.nextSummary(passed: 1);
     expect(fixture.runCounts(), {'slow': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
@@ -230,19 +224,18 @@ void main() {
     fixture
       ..write('one/data.txt', '1')
       ..write('two/data.txt', '2')
-      ..write('test/none_test.dart', _test('none'))
+      ..write('test/none_test.dart', Fixture.quietTest())
       ..write(
         'test/reads_test.dart',
         _test('reads', body: "recordRun(File('fixtures/link/data.txt').readAsStringSync());"),
       );
     Link('${fixture.root}/middle').createSync('one');
     Link('${fixture.root}/fixtures/link').createSync('../middle', recursive: true);
-    // macOS reports changes from shortly before the watch.
-    await Future<void>.delayed(const Duration(seconds: 3));
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 2);
     await watch.next('Watching ');
-    fixture.runCounts();
+    // macOS reports the new symlinks to a watch that starts right after.
+    await watch.settle();
     Future<void> expectRun(String content) async {
       await watch.nextSummary(passed: 1);
       expect(fixture.runCounts(), {'reads': 1, content: 1}, reason: watch.log);
@@ -272,19 +265,18 @@ void main() {
     final fixture = await _fixture();
     fixture
       ..write('one/data.txt', '1')
-      ..write('test/none_test.dart', _test('none'))
+      ..write('test/none_test.dart', Fixture.quietTest())
       ..write('test/dangling_test.dart', _test('dangling', body: "File('fixtures/dangling').existsSync();"))
       ..write('test/circle_test.dart', _test('circle', body: "File('fixtures/circle').existsSync();"))
       ..write('test/nested_test.dart', _test('nested', body: "File('fixtures/link/new/later.txt').existsSync();"));
     Link('${fixture.root}/fixtures/link').createSync('../one', recursive: true);
     Link('${fixture.root}/fixtures/dangling').createSync('../missing.txt');
     Link('${fixture.root}/fixtures/circle').createSync('circle');
-    // macOS reports the new symlinks to a watch that starts right after.
-    await Future<void>.delayed(const Duration(seconds: 3));
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 4);
     await watch.next('Watching ');
-    fixture.runCounts();
+    // macOS reports the new symlinks to a watch that starts right after.
+    await watch.settle();
 
     await _pause();
     fixture.write('missing.txt', '1');
@@ -391,7 +383,7 @@ Future<void> main() async {
   recordRun('declares \$name');
   // Until the save, however late it is.
   while (!File('build/saved').existsSync()) {
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   test(name, () => recordRun(name));
 }
@@ -400,7 +392,7 @@ Future<void> main() async {
     final waited = Stopwatch()..start();
     while (!fixture.runCounts().containsKey('declares A')) {
       expect(waited.elapsed, lessThan(const Duration(seconds: 90)), reason: watch.log);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     // Windows tells whole seconds only.
     await Future<void>.delayed(const Duration(milliseconds: 1100));
@@ -424,11 +416,14 @@ import 'package:test/test.dart';
 
 void main() => test('data', () => recordRun(File('fixtures/data.txt').readAsStringSync()));
 ''');
-    // Old enough for hottest to know the content that the tests ran with.
-    await Future<void>.delayed(const Duration(seconds: 2));
+    final written = Stopwatch()..start();
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 1);
     await watch.next('Watching ');
+    // Old enough for hottest to know the content that the tests ran with.
+    await Future<void>.delayed(const Duration(milliseconds: 2100) - written.elapsed);
+    watch.send('');
+    await watch.nextSummary(passed: 1);
     fixture.runCounts();
     await _pause();
     Directory('${fixture.root}/fixtures').renameSync('${fixture.root}/old');
@@ -459,20 +454,26 @@ void main() => test('data', () => recordRun(File('fixtures/data.txt').readAsStri
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 3, failed: 1);
     await watch.next('Watching ');
-    await Future<void>.delayed(const Duration(seconds: 2));
+    // Reruns what a change of before still causes.
+    fixture
+      ..runCounts()
+      ..write('.tool/read.txt', '2');
+    await watch.next('  (filter: ');
     fixture.runCounts();
-    for (final content in ['2', '3']) {
+    await _pause();
+    for (final content in ['3', '4']) {
       fixture
         ..write('.tool/state', content)
         ..write('.tool/.lock/owner', content)
         ..write('.lock/owner', content);
       Directory('${fixture.root}/.lock').deleteSync(recursive: true);
-      await Future<void>.delayed(const Duration(seconds: 1));
-      expect(fixture.runCounts(), isEmpty, reason: watch.log);
+      await _pause();
+      // Changes are handled in order, so this would rerun the others too.
+      fixture.write('.tool/read.txt', content);
+      await watch.nextSummary(passed: 1);
+      expect(fixture.runCounts(), {'hidden': 1}, reason: watch.log);
+      await _pause();
     }
-    fixture.write('.tool/read.txt', '2');
-    await watch.nextSummary(passed: 1);
-    expect(fixture.runCounts(), {'hidden': 1}, reason: watch.log);
     await _pause();
     // What a crashed test read is unknown, any other change can matter to it.
     fixture.write('input.txt', '2');
@@ -504,6 +505,7 @@ void main() => test('data', () => recordRun(File('fixtures/data.txt').readAsStri
     final fixture = await _fixture();
     fixture
       ..write('name.txt', 'A')
+      ..release()
       ..write('test/none_test.dart', _test('none'))
       ..write('test/name_test.dart', '''
 import 'dart:io';
@@ -515,7 +517,7 @@ final name = File('name.txt').readAsStringSync();
 void main() {
   test(name, () async {
     recordRun(name);
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await turn();
   });
 }
 ''');
@@ -524,20 +526,18 @@ void main() {
     await watch.next('Watching ');
     fixture.runCounts();
     Future<void> saveOnceRunning(String running, String name) async {
-      final waited = Stopwatch()..start();
-      while (!fixture.runCounts().containsKey(running)) {
-        expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: '$running: ${watch.log}');
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      fixture.write('name.txt', name);
+      await fixture.waitForRun(running);
+      fixture
+        ..write('name.txt', name)
+        ..release();
     }
 
-    // The first run has to be longer ago than what counts as its own change.
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await _pause();
     fixture.write('name.txt', 'B');
     await saveOnceRunning('B', 'C');
     await saveOnceRunning('C', 'D');
     await watch.next('test/name_test.dart did not rerun, though name.txt changed while tests ran.');
+    fixture.release();
     watch.send('');
     await watch.nextSummary(passed: 2);
     expect(fixture.runCounts(), {'D': 1, 'none': 1}, reason: watch.log);
@@ -549,23 +549,22 @@ void main() {
     String writes(String name, String from, String to) =>
         _test(name, body: "File('$from').existsSync(); File('$to').writeAsStringSync(DateTime.now().toString());");
     fixture
-      ..write('test/none_test.dart', _test('none'))
+      ..write('test/none_test.dart', Fixture.quietTest())
       ..write('test/a_test.dart', writes('a', 'b.txt', 'a.txt'))
       ..write('test/b_test.dart', writes('b', 'a.txt', 'b.txt'));
     final watch = await fixture.watch(['--workers=1']);
     await watch.next('did not rerun');
-    await Future<void>.delayed(const Duration(seconds: 3));
-    expect(fixture.runCounts(), {'none': 1, 'a': 2, 'b': 2}, reason: watch.log);
+    expect(await watch.settle(), {'a': 2, 'b': 2}, reason: watch.log);
     fixture.write('test/a_test.dart', writes('a', 'b.txt', 'a.txt').replaceFirst('void main', '\nvoid main'));
-    await Future<void>.delayed(const Duration(seconds: 5));
-    expect(fixture.runCounts(), {'a': 1}, reason: watch.log);
+    await watch.nextSummary(passed: 1);
+    expect(await watch.settle(), {'a': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
   test('stops when a file writes while it declares its tests', () async {
     final fixture = await _fixture();
     fixture
-      ..write('test/none_test.dart', _test('none'))
+      ..write('test/none_test.dart', Fixture.quietTest())
       ..write('lib/generated.dart', 'int generated() => 1;\n')
       ..write('test/generates_test.dart', '''
 import 'dart:io';
@@ -590,25 +589,23 @@ import 'package:test/test.dart';
 
 Future<void> main() async {
   await File('setup.json').writeAsString('$pid ${DateTime.now()}');
-  await Future<void>.delayed(const Duration(milliseconds: 1200));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   test('setup', () => recordRun('setup'));
 }
 ''');
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 3);
     await watch.next('did not rerun, though ');
-    fixture.runCounts();
-    await Future<void>.delayed(const Duration(seconds: 6));
-    expect(fixture.runCounts(), isEmpty, reason: watch.log);
+    await watch.settle();
     // Not after a change of its code or with Enter either.
     fixture.write('lib/generated.dart', 'int generated() => 1; // edited\n');
-    await Future<void>.delayed(const Duration(seconds: 8));
-    final runs = fixture.runCounts();
+    await watch.next('generated.dart: compiled');
+    final runs = await watch.settle();
     expect(runs['generates'], inInclusiveRange(1, 2), reason: watch.log);
     expect(runs['setup'] ?? 0, lessThan(2), reason: watch.log);
     watch.send('');
-    await Future<void>.delayed(const Duration(seconds: 8));
-    expect(fixture.runCounts()['setup'], inInclusiveRange(1, 2), reason: watch.log);
+    await watch.nextSummary(passed: 3);
+    expect((await watch.settle())['setup'], inInclusiveRange(1, 2), reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -706,6 +703,7 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
 }
 ''')
       ..write('input.txt', '1')
+      ..write('test/none_test.dart', Fixture.quietTest(package: 'flutter_test/flutter_test.dart'))
       ..write('test/golden_test.dart', '''
 import 'dart:io';
 import 'dart:typed_data';
@@ -721,23 +719,23 @@ void main() {
 }
 ''');
     final watch = await fixture.watch(['--workers=1']);
-    await watch.nextSummary(passed: 1);
+    await watch.nextSummary(passed: 2);
     await watch.next('Watching ');
-    await Future<void>.delayed(const Duration(seconds: 3));
-    expect(fixture.runCounts(), {'golden': 1}, reason: watch.log);
+
+    expect(await watch.settle(), {'golden': 1}, reason: watch.log);
     for (final content in ['2', '3']) {
       fixture.write('input.txt', content);
       await watch.nextSummary(passed: 1);
-      await Future<void>.delayed(const Duration(seconds: 3));
-      expect(fixture.runCounts(), {'golden': 1}, reason: watch.log);
+
+      expect(await watch.settle(), {'golden': 1}, reason: watch.log);
       expect(File('${fixture.root}/test/image.png').readAsStringSync(), content);
     }
     expect(watch.log, isNot(contains('did not rerun')));
     // No test deletes its golden. Writing it again reruns nothing.
     fixture.delete('test/image.png');
     await watch.nextSummary(passed: 1);
-    await Future<void>.delayed(const Duration(seconds: 3));
-    expect(fixture.runCounts(), {'golden': 1}, reason: watch.log);
+
+    expect(await watch.settle(), {'golden': 1}, reason: watch.log);
     expect(File('${fixture.root}/test/image.png').readAsStringSync(), '3');
     expect(await watch.quit(), 0, reason: watch.log);
   }, skip: skipWithoutFlutter);
@@ -766,12 +764,7 @@ void main() {
   });
 }
 ''')
-      ..write('test/none_test.dart', '''
-import 'package:fixture/runs.dart';
-import 'package:flutter_test/flutter_test.dart';
-
-void main() => test('none', () => recordRun('none'));
-''')
+      ..write('test/none_test.dart', Fixture.quietTest(package: 'flutter_test/flutter_test.dart'))
       ..write('test/fonts/flutter_test_config.dart', '''
 import 'dart:async';
 import 'dart:io';
@@ -802,8 +795,7 @@ void main() => test('font', () => recordRun('font \$pid'));
     // It writes the images of the failure next to it, which reruns nothing.
     writeBytes('test/image.png', [...image.sublist(0, image.length - 1), 131]);
     await watch.nextSummary(passed: 0, failed: 1);
-    await Future<void>.delayed(const Duration(seconds: 2));
-    expect(fixture.runCounts().keys, ['golden'], reason: watch.log);
+    expect((await watch.settle()).keys, ['golden'], reason: watch.log);
     writeBytes('test/image.png', image);
     await watch.nextSummary(passed: 1);
     expect(fixture.runCounts().keys, ['golden'], reason: watch.log);
