@@ -64,7 +64,7 @@ class SavedResults {
     ]);
   }
 
-  static const _version = 2;
+  static const _version = 3;
 
   /// How many states of its files a test file is kept with, to know it again
   /// when a change is taken back or another branch checked out.
@@ -140,6 +140,9 @@ class SavedResults {
 
   static bool _isCurrent(_Run run, String fingerprint, _ReadHashes reads) =>
       run.fingerprint == fingerprint && run.reads.every((it) => reads.of(it.kind, it.path) == it.hash);
+
+  /// Whether [testFile] ever loaded, also with other sources.
+  bool hasLoaded(String testFile) => _runs[testFile]?.isNotEmpty ?? false;
 
   /// The names of the tests of [testFile] that passed, when it is unchanged.
   Iterable<String> passedOf(String testFile) => _unchanged[testFile]?.passed ?? const [];
@@ -414,13 +417,20 @@ Map<String, Set<String>> testsByFile(Iterable<String> names) {
 }
 
 /// A Dart file: when it was read, the hash of its path and content, what it
-/// imports, and whether it starts another program.
+/// imports, which test files it names, and whether it starts another program.
 class _Source {
-  _Source({required this.stamp, required this.hash, required this.imports, required this.startsProgram});
+  _Source({
+    required this.stamp,
+    required this.hash,
+    this.imports = const [],
+    this.namedTests = const [],
+    this.startsProgram = false,
+  });
 
   final String stamp;
   final int hash;
   final List<String> imports;
+  final List<String> namedTests;
   final bool startsProgram;
 }
 
@@ -444,19 +454,20 @@ class SourceHashes {
 
   void restore(Map<String, dynamic> json) {
     json.forEach((path, value) {
-      final [stamp, hash, startsProgram, ...imports] = value as List<dynamic>;
+      final [stamp, hash, startsProgram, namedTests, ...imports] = value as List<dynamic>;
       _saved[path] = _Source(
         stamp: stamp as String,
         hash: int.parse(hash as String),
         startsProgram: startsProgram as bool,
         imports: imports.cast(),
+        namedTests: (namedTests as List).cast(),
       );
     });
   }
 
   Map<String, Object> toJson() => {
     for (final MapEntry(key: path, value: it) in {..._saved, ..._sources}.entries)
-      path: [it.stamp, '${it.hash}', it.startsProgram, ...it.imports],
+      path: [it.stamp, '${it.hash}', it.startsProgram, it.namedTests, ...it.imports],
   };
 
   /// Reads [paths] again, and what they import for the first time.
@@ -466,7 +477,16 @@ class SourceHashes {
     if (_sources.values.any((it) => it.startsProgram)) {
       final all = _dartFiles();
       _readAll(all);
-      _programs = all.fold(0, (sum, path) => sum + _sources[path]!.hash);
+      // A test that nothing names is no part of another program.
+      final namedBy = <String, Set<String>>{};
+      _sources.forEach((path, source) {
+        for (final name in source.namedTests) {
+          (namedBy[name] ??= {}).add(path);
+        }
+      });
+      bool isUsed(String path) =>
+          !path.endsWith('_test.dart') || (namedBy[baseName(path)]?.any((it) => it != path) ?? false);
+      _programs = all.where(isUsed).fold(0, (sum, path) => sum + _sources[path]!.hash);
     }
   }
 
@@ -495,13 +515,14 @@ class SourceHashes {
     try {
       bytes = File(path).readAsBytesSync();
     } on FileSystemException {
-      return _Source(stamp: stamp, hash: _hash(utf8.encode('$path missing')), imports: const [], startsProgram: false);
+      return _Source(stamp: stamp, hash: _hash(utf8.encode('$path missing')));
     }
     final source = utf8.decode(bytes, allowMalformed: true);
     return _Source(
       stamp: stamp,
       hash: _hash(bytes, _hash(utf8.encode(path))),
       imports: _importsOf(path, source),
+      namedTests: {for (final it in _testName.allMatches(source)) it[0]!}.toList(),
       startsProgram: startsDartProgram(source),
     );
   }
@@ -510,6 +531,8 @@ class SourceHashes {
 
   /// Consumes only the first quote, an apostrophe in a comment hides nothing.
   static final _string = RegExp(r'''(['"])(?=([^'"\n]+)\1)''');
+
+  static final _testName = RegExp(r'[\w.-]+_test\.dart\b');
 
   List<String> _importsOf(String path, String source) {
     final base = File(path).uri;

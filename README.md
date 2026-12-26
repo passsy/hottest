@@ -457,12 +457,13 @@ running 4 test files: 3 changed, 1 failed before
 ✓ 67 passed  in 3.1s on 8 workers  (skipped 27 unchanged test files with 180 passed tests)  => all 247 tests pass
 ```
 
-- What a test file uses is what it imports, the project files its tests read, the packages, the assets, the SDK, `PATH`, and options like `--isolation`. When a test starts another Dart program, all Dart files of the project count.
+- What a test file uses is what it imports, the project files its tests read, the packages, the assets, the SDK, `PATH`, and options like `--isolation`. When a test starts another Dart program, all Dart files of the project count, but no test file that nothing else names.
 - Failed and flaky tests always run again, so exit code 0 means that all selected tests passed. With nothing to run, hottest says so and returns 0.
 - It works with paths, `--name` and `--watch`, whose first run then only covers what is left. A run that is stopped, as with Ctrl+C, keeps the results of the test files that ended.
 - Hottest knows the last five states of a test file, so nothing runs again when you take a change back or return to a branch.
 - When a source changes during a run, the last line says so.
 - Hottest can't see the network, other environment variables, files outside the project and its path dependencies, or what a started program reads. Leave the option out for tests that depend on them, or to run everything once more.
+- When a test file no longer compiles, hottest says so and stops before the tests, as the change is not finished.
 
 The results are in `build/hottest/results.json`. On CI, hottest only saves them when the option is set.
 

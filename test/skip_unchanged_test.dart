@@ -83,6 +83,65 @@ void main() {
     expect(fixture.runCounts(), {'alone': 1, 'alone two': 1});
   });
 
+  test('stops when a test file no longer compiles, but not for one that never did', () async {
+    final fixture = await _fixture();
+    fixture.write('test/never_test.dart', 'void main() => missing();');
+    final first = await _run(fixture, ['--skip-unchanged']);
+    expect(first.exitCode, 1, reason: first.combined);
+    expect(first.stdout, contains('=> 1 test file does not load, all 4 other tests pass'));
+    expect(first.stdout.indexOf('never_test.dart does not compile'), lessThan(first.stdout.indexOf('passed')));
+    fixture
+      ..runCounts()
+      ..delete('test/never_test.dart')
+      ..write('test/imports_test.dart', 'void main() => missing();')
+      ..write('data.txt', 'b');
+    final stopped = await _run(fixture, ['--skip-unchanged']);
+    expect(stopped.exitCode, 1, reason: stopped.combined);
+    expect(stopped.stdout, contains('✗ test/imports_test.dart does not compile'));
+    expect(stopped.stdout, contains('✗ 1 test file does not compile, no test ran'));
+    expect(fixture.runCounts(), isEmpty);
+    final all = await _run(fixture, []);
+    expect(all.exitCode, 1, reason: all.combined);
+    expect(fixture.runCounts(), hasLength(3));
+
+    fixture.write('lib/runs.dart', 'void recordRun(String name) => missing();');
+    final library = await _run(fixture, ['--skip-unchanged']);
+    expect(library.exitCode, 1, reason: library.combined);
+    expect(
+      library.stderr,
+      allOf(contains('lib/runs.dart:1:'), contains('compile failed, no test ran'), isNot(contains('#0'))),
+    );
+  });
+
+  test('a test that starts a program needs no test file that nothing names', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('bin/tool.dart', 'void main() {}')
+      ..write('test/starts_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('starts', () {
+  recordRun('starts');
+  Process.runSync(Platform.resolvedExecutable, ['bin/tool.dart', 'reads_test.dart']);
+});
+''');
+    await _run(fixture, ['--skip-unchanged']);
+    fixture.runCounts();
+    void append(String path) => File('${fixture.root}/$path').writeAsStringSync('\n// new', mode: FileMode.append);
+    append('test/alone_test.dart');
+    final unnamed = await _run(fixture, ['--skip-unchanged']);
+    expect(unnamed.exitCode, 0, reason: unnamed.combined);
+    expect(fixture.runCounts().keys, unorderedEquals(['alone', 'alone two']));
+    append('test/reads_test.dart');
+    await _run(fixture, ['--skip-unchanged']);
+    expect(fixture.runCounts().keys, unorderedEquals(['reads a', 'starts']));
+    append('bin/tool.dart');
+    await _run(fixture, ['--skip-unchanged']);
+    expect(fixture.runCounts().keys, ['starts']);
+  });
+
   test('says when a source changed during the run', () async {
     final fixture = await _fixture();
     fixture.write('test/alone_test.dart', '''
