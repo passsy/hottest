@@ -330,7 +330,7 @@ hottest test/widgets test/a_test.dart # specific paths
 hottest e2e                           # tests in another folder
 ```
 
-In an interactive terminal, exited workers disappear from the table and count towards **off** in the summary. Remaining workers keep their IDs. **TESTS** and the bar show completed tests in the current file. **LEFT** includes the running test and the rest of the file. With `--isolation=test`, workers can share a file, so **LEFT** counts only that worker's current batch. An **idle** worker can take work. A **parked** worker is paused by automatic scaling.
+In an interactive terminal, exited workers disappear from the table and count towards **off** in the summary. Remaining workers keep their IDs. **TESTS** and the bar show completed tests in the current file. **LEFT** includes the running test and the rest of the file. With `--isolation=test`, workers can share a file. Each then shows the tests it completed itself and an even share of those left, as they take them one by one. An **idle** worker can take work. A **parked** worker is paused by automatic scaling.
 
 **LATEST** shows the latest tests of each worker beside its file bar, `--live=workers` hides it. `•` is a test below 100 ms, `╸` one below a second, and each further second adds a `━`. Green passed, yellow was skipped, red failed, and the running test has no color yet. A test that runs longer than 5 s turns yellow with the note `(slow test)`. **T/s** counts the tests of the last second. The **DONE** bar still tracks the file. The view falls back to the worker view below 55 columns (and to a compact running list on very small terminals). Add `--timeline` separately to save the HTML report.
 
