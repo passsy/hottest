@@ -237,10 +237,13 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  // A watch session in this project has its logs there.
-  final failureLogs = (isInteractiveTerminal() || printsShortLog) && !isWatchRunning()
+  // A watch session or another run in this project has its logs there.
+  final failureLogs = (isInteractiveTerminal() || printsShortLog) && !isWatchRunning() && lockFailureLogs()
       ? (FailureLogs()..clearAll())
       : null;
+  if (failureLogs == null && printsShortLog) {
+    printsLog = true;
+  }
   void save(Map<int, TestResult> results, Set<String> uncertain, {bool isStopped = false}) {
     final ran = {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome};
     saved?.record(

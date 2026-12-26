@@ -141,7 +141,8 @@ final hotReloads = <String>[];
 /// them in every run, a restart for each would never end.
 final assetsChangedByRuns = <String>{};
 
-/// Locks this process holds while it runs, see [watchDill].
+/// Locks this process holds while it runs, see [watchDill] and
+/// [lockFailureLogs].
 final heldLocks = <RandomAccessFile>[];
 
 /// The kernel of this watch session: `watch.dill`, which a session in this
@@ -177,6 +178,23 @@ bool isWatchRunning() {
   } finally {
     file.closeSync();
   }
+}
+
+/// Reserves the failure logs for this run until its process ends, unless
+/// another run has them. It would delete the logs that run already linked.
+///
+/// shortcut: a watch that starts during a run still clears them, give it a
+/// folder of its own when that happens.
+bool lockFailureLogs() {
+  final file = File('$outDir/failures.lock').openSync(mode: FileMode.append);
+  try {
+    file.lockSync();
+  } on FileSystemException {
+    file.closeSync();
+    return false;
+  }
+  heldLocks.add(file);
+  return true;
 }
 
 Future<({String? filter, bool restart})> watchSession(

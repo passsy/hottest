@@ -236,6 +236,59 @@ void main() {
     }
   });
 
+  test('in a pipe, a run next to another one keeps its logs and prints the errors', () async {
+    final fixture = await Fixture.dart('hottest_overlap_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/fail_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  test('breaks', () => expect(1, 2));
+  test('waits', () async {
+    while (!File('go').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  });
+}
+''');
+    Future<Process> start(List<String> args) => Process.start(
+      Platform.resolvedExecutable,
+      [
+        '--packages=${File('.dart_tool/package_config.json').absolute.path}',
+        fixture.hottest,
+        '--workers=1',
+        '--isolation=test',
+        ...args,
+      ],
+      workingDirectory: fixture.root,
+      environment: {...fixture.environment}..remove('CI'),
+      includeParentEnvironment: false,
+    );
+
+    final first = await start([]);
+    addTearDown(first.kill);
+    unawaited(first.stderr.drain<void>());
+    final path = Completer<String>();
+    final firstEnded = first.stdout.transform(utf8.decoder).transform(const LineSplitter()).forEach((line) {
+      if (line.startsWith('  build/hottest/failures/')) {
+        path.complete(line.trim());
+      }
+    });
+    final log = File('${fixture.root}/${await path.future}');
+
+    final second = await start(['--name=breaks']);
+    addTearDown(second.kill);
+    unawaited(second.stderr.drain<void>());
+    final output = await second.stdout.transform(utf8.decoder).join();
+    expect(output, allOf(contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))));
+    expect(log.readAsStringSync(), contains('Expected: <2>'));
+
+    fixture.write('go', '');
+    await firstEnded;
+    expect(await first.exitCode, 1);
+    expect(log.existsSync(), isTrue);
+  });
+
   group('Interactive TTY end-to-end', () {
     test('writes failure + recheck logs, skips post-run dump, and empties folder on fix in --watch', () async {
       final fixture = await Fixture.dart('hottest_tty_failures_');
