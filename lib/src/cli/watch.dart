@@ -1436,8 +1436,8 @@ String _closestDirectory(String path) {
   return it;
 }
 
-/// The directories below [path] that are [isInScope], without those behind
-/// symlinks.
+/// The directories below [path] that are [isInScope], without hidden ones, see
+/// [isVisibleBelow], and those behind symlinks.
 Iterable<String> _directoriesBelow(String path, bool Function(String path) isInScope) sync* {
   final List<FileSystemEntity> entities;
   try {
@@ -1447,7 +1447,7 @@ Iterable<String> _directoriesBelow(String path, bool Function(String path) isInS
     return;
   }
   for (final directory in entities.whereType<Directory>()) {
-    if (isInScope(directory.path)) {
+    if (isInScope(directory.path) && !baseName(directory.path).startsWith('.')) {
       yield directory.path;
       yield* _directoriesBelow(directory.path, isInScope);
     }

@@ -279,6 +279,8 @@ void main() {
     Link('${fixture.root}/fixtures/link').createSync('../one', recursive: true);
     Link('${fixture.root}/fixtures/dangling').createSync('../missing.txt');
     Link('${fixture.root}/fixtures/circle').createSync('circle');
+    // macOS reports the new symlinks to a watch that starts right after.
+    await Future<void>.delayed(const Duration(seconds: 3));
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 4);
     await watch.next('Watching ');

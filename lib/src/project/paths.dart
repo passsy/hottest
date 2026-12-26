@@ -107,6 +107,13 @@ String? _targetOf(String path) {
     return withoutSlash(link.uri.resolveUri(Uri.file(link.targetSync())).toFilePath());
   } on FileSystemException {
     return null;
+    // Windows has targets that Uri does not take, like a volume without a letter.
+    // ignore: avoid_catching_errors
+  } on ArgumentError {
+    return null;
+    // ignore: avoid_catching_errors
+  } on UnsupportedError {
+    return null;
   }
 }
 

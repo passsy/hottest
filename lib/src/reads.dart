@@ -90,8 +90,8 @@ final class ReadRecorder extends IOOverrides {
     final inScope = {
       for (final (kind, path) in reads)
         for (final directory in _workingDirectories)
-          if (_normalized(directory, path) case final normalized? when isReadInScope(normalized, _roots))
-            (kind, normalized),
+          for (final it in {_normalized(directory, path), _behindSymlink(directory, path)})
+            if (it != null && isReadInScope(it, _roots)) (kind, it),
     };
     resetDirectory();
     if (reads.length <= _rawLimit && inScope.length <= _limit) {
@@ -117,6 +117,23 @@ final class ReadRecorder extends IOOverrides {
     final hasSlash = normalized.length > 1 && normalized.endsWith(Platform.pathSeparator);
     return hasSlash ? normalized.substring(0, normalized.length - 1) : normalized;
   }
+
+  /// Where [path] leads when a symlink is before a `..` in it. The OS follows
+  /// that symlink first, except on Windows, while [_normalized] drops it.
+  String? _behindSymlink(String directory, String path) {
+    final up = Platform.isWindows ? null : _upToLastParent.stringMatch(path);
+    if (up == null) {
+      return null;
+    }
+    try {
+      final parent = super.createDirectory(up.startsWith('/') ? up : '$directory/$up').resolveSymbolicLinksSync();
+      return _normalized(directory, '$parent${path.substring(up.length)}');
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static final _upToLastParent = RegExp(r'^(.*/)?\.\.(?=/|$)');
 
   Directory _recording(Directory directory) => _RecordedDirectory(directory, this);
 
@@ -257,10 +274,16 @@ class _RecordedDirectory implements Directory {
   Directory renameSync(String newPath) => Directory(_directory.renameSync(newPath).path);
 
   @override
-  Future<String> resolveSymbolicLinks() => _directory.resolveSymbolicLinks();
+  Future<String> resolveSymbolicLinks() {
+    _recorder.note(ReadKind.path, path);
+    return _directory.resolveSymbolicLinks();
+  }
 
   @override
-  String resolveSymbolicLinksSync() => _directory.resolveSymbolicLinksSync();
+  String resolveSymbolicLinksSync() {
+    _recorder.note(ReadKind.path, path);
+    return _directory.resolveSymbolicLinksSync();
+  }
 
   @override
   Stream<FileSystemEvent> watch({int events = FileSystemEvent.all, bool recursive = false}) =>
