@@ -41,6 +41,7 @@ const flagOptions = {
   'watch',
   'allow-network',
   'force-compile',
+  'skip-unchanged',
   'verbose',
   'coverage',
   'timeline',
@@ -88,6 +89,7 @@ class Options {
     this.tags = const [],
     this.excludeTags = const [],
     required this.forceCompile,
+    this.skipUnchanged = false,
     required this.watch,
     required this.excludes,
     required this.paths,
@@ -134,6 +136,14 @@ class Options {
     if (shardIndex < 0 || shardIndex >= totalShards) {
       throw UsageException('--shard-index must be between 0 and ${totalShards - 1}');
     }
+    final coveragePath = value('coverage-path') ?? (args.flag('coverage') ? 'coverage/lcov.info' : null);
+    final skipUnchanged = args.flag('skip-unchanged');
+    if (skipUnchanged && coveragePath != null) {
+      throw UsageException('--coverage needs all tests to run, leave out --skip-unchanged');
+    }
+    if (skipUnchanged && totalShards > 1) {
+      throw UsageException('--skip-unchanged does not work with --total-shards, as the shards would not fit together');
+    }
     final seed = switch (value('test-randomize-ordering-seed')) {
       null || '0' => null,
       'random' => Random().nextInt(1 << 32),
@@ -165,6 +175,7 @@ class Options {
       tags: args.all('tags'),
       excludeTags: args.all('exclude-tags'),
       forceCompile: args.flag('force-compile'),
+      skipUnchanged: skipUnchanged,
       watch: watch,
       isolation: isolation,
       isolateFonts: args.flag('isolate-fonts'),
@@ -174,7 +185,7 @@ class Options {
       shardIndex: shardIndex,
       seed: seed,
       fileReporters: fileReporters,
-      coveragePath: value('coverage-path') ?? (args.flag('coverage') ? 'coverage/lcov.info' : null),
+      coveragePath: coveragePath,
       liveTimeline: switch (value('live')) {
         null || 'timeline' => true,
         'workers' || 'log' => false,
@@ -234,6 +245,10 @@ class Options {
   /// `--exclude-tags` selectors, a test whose tags match any is left out.
   final List<String> excludeTags;
   final bool forceCompile;
+
+  /// Leaves out the test files whose tests all passed before, with the same
+  /// sources and files, see `SavedResults`.
+  final bool skipUnchanged;
   final bool watch;
 
   /// Test files that can't share a worker with the others, like a file that

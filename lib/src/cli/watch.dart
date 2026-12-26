@@ -23,6 +23,7 @@ import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/saved_results.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -156,6 +157,23 @@ File watchDill() {
   }
 }
 
+/// Whether another hottest watches this project, see [watchDill].
+bool isWatchRunning() {
+  final lock = File('$outDir/watch.lock');
+  if (!lock.existsSync()) {
+    return false;
+  }
+  final file = lock.openSync(mode: FileMode.append);
+  try {
+    file.lockSync();
+    return false;
+  } on FileSystemException {
+    return true;
+  } finally {
+    file.closeSync();
+  }
+}
+
 Future<({String? filter, bool restart})> watchSession(
   Options options,
   StreamSubscription<String> input,
@@ -207,6 +225,8 @@ Future<({String? filter, bool restart})> _watchSession(
 
   var phase = Stopwatch()..start();
   final testFiles = selectTestFiles(options);
+  final saved = SavedResults.load(sdk, options, packages, testFiles);
+  final unchanged = options.skipUnchanged ? saved.unchanged(testFiles, initialFilter) : const <String, int>{};
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
   status.show('compiling ${testFiles.length} test files');
@@ -222,9 +242,6 @@ Future<({String? filter, bool restart})> _watchSession(
   // included, to see what a change does to variables hot reload keeps.
   // The pub cache and the SDK would cost too much memory.
   final project = '${Directory.current.path}${Platform.pathSeparator}';
-  final hosted = '${Platform.pathSeparator}hosted${Platform.pathSeparator}';
-  bool isPinned(String path) =>
-      path.contains(hosted) || (sdk.flutterRoot != null && path.startsWith(withSeparator(sdk.flutterRoot!)));
   final compiled = <String, String>{};
   // Those that start another Dart program.
   final starters = <String>{};
@@ -257,7 +274,7 @@ Future<({String? filter, bool restart})> _watchSession(
     compiled.removeWhere((path, _) => !sources.contains(path));
     starters.removeWhere((path) => !sources.contains(path));
     for (final path in sources.difference(compiled.keys.toSet())) {
-      final isOwn = path.startsWith(project) || !isPinned(path);
+      final isOwn = path.startsWith(project) || !isPinnedPath(path, sdk);
       if (isOwn && !path.startsWith(generatedDirectory)) {
         if (_contentOf(path) case final source?) {
           remember(path, source);
@@ -267,11 +284,8 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   readNewSources();
-  final reads = fileReads = FileReads([
-    Directory.current.path,
-    for (final package in packages.packages)
-      if (!isPinned(withSeparator(package.root))) package.root,
-  ]);
+  final reads = fileReads = FileReads(saved.roots);
+  saved.restoreReads(unchanged.keys, reads);
 
   phase = Stopwatch()..start();
   status.show('starting workers');
@@ -370,7 +384,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
   // The tests that have a result.
-  final testsWithResult = <String>{};
+  final testsWithResult = {for (final file in unchanged.keys) ...saved.passedOf(file)};
 
   // Tests can write the files they read. Whether they run now, and when their
   // last run started and ended.
@@ -682,6 +696,16 @@ Future<({String? filter, bool restart})> _watchSession(
       if (!tearDownFailures.containsKey(file) && !crashedTearDowns.contains(file)) {
         failureLogs.clearTearDown(file);
       }
+    }
+    // After a failed compile the workers still have the code before.
+    if (pending.isEmpty) {
+      saved.record(
+        declared: testsByFile(names),
+        results: {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome},
+        uncertain: {...pool.undeclarable.keys, ...tearDownFailures.keys, ...crashedTearDowns},
+        reads: reads,
+        runStart: runStart,
+      );
     }
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
@@ -1130,6 +1154,7 @@ Future<({String? filter, bool restart})> _watchSession(
             ..addAll(sourcesOfFile[realPath(path)] ?? const {});
         }
         changed.clear();
+        saved.refresh(pending.where((it) => it.endsWith('.dart')));
         final gone = goneTests();
         findOtherTestFiles(pending, gone);
         // The compiler still has the gone ones, but can't read them again.
@@ -1499,7 +1524,22 @@ Future<({String? filter, bool restart})> _watchSession(
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');
-    await runAndUpdateGraph();
+    if (unchanged.isEmpty) {
+      await runAndUpdateGraph();
+    } else {
+      bool isLeft(String name) =>
+          (filter == null || name.contains(filter!)) && !unchanged.containsKey(splitTestName(name).$1);
+      prompt.log('skipped ${describeSkipped(unchanged)}');
+      if (names.any(isLeft)) {
+        await runAffected(testFiles.where((it) => !unchanged.containsKey(it)).toSet());
+      } else {
+        logNoRun('nothing to run  (filter: ${filter ?? 'all'})${overallState()}');
+        watchReads();
+      }
+      if (!done.isCompleted) {
+        await updateGraph(null, const {});
+      }
+    }
     // macOS also reports changes from shortly before the watch.
     changed.removeWhere((it) => compiled.containsKey(it) && _contentOf(it) == compiled[it]);
   });

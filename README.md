@@ -382,6 +382,9 @@ Select tests
   --shard-index=<i>             and run shard i, from 0.
   --test-randomize-ordering-seed=<n|random>
                                 Shuffle the tests with this seed.
+  --skip-unchanged              Leave out test files whose tests all passed in an
+                                earlier run and that use no file that changed
+                                since. Failed tests always run again.
 
 Run
   --watch                       Keep running: hot reload saved files and rerun.

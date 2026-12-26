@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
@@ -15,6 +16,7 @@ import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
@@ -24,6 +26,9 @@ import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/run/file_reads.dart';
+import 'package:hottest/src/run/saved_results.dart';
+import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -80,13 +85,26 @@ Future<int> _runOnce(Options options, StatusLine status) async {
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
-  final testFiles = selectTestFiles(options);
+  var testFiles = selectTestFiles(options);
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
+  // CI starts from a fresh checkout, where nothing would read them.
+  final saved = options.skipUnchanged || !Platform.environment.containsKey('CI')
+      ? SavedResults.load(sdk, options, PackageConfig.load(), testFiles)
+      : null;
+  final unchanged = options.skipUnchanged ? saved!.unchanged(testFiles, options.name) : const <String, int>{};
+  if (unchanged.length == testFiles.length) {
+    status.clear();
+    await assetsRebuilt;
+    writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
+    stdout.writeln('✓ nothing to run  (skipped ${describeSkipped(unchanged)})');
+    return 0;
+  }
+  testFiles = testFiles.where((it) => !unchanged.containsKey(it)).toList();
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
@@ -183,6 +201,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     liveWorkers: () => pool.liveWorkerPids,
     interval: recordTimeline ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
   )..start();
+  final reads = fileReads = saved == null ? null : FileReads(saved.roots);
+  final runStart = DateTime.now();
   final names = await pool.start();
   status.clear();
   broken = {...broken, ...pool.undeclarable};
@@ -190,7 +210,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
+  // A watch session in this project has its logs there.
+  final failureLogs = isInteractiveTerminal() && !isWatchRunning() ? (FailureLogs()..clearAll()) : null;
   final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor, failureLogs: failureLogs);
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');
@@ -283,7 +304,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
-  reportTearDownCrashes(failureLogs: failureLogs);
+  final tearDownCrashed = reportTearDownCrashes(failureLogs: failureLogs);
+  saved?.record(
+    declared: testsByFile(names),
+    results: {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome},
+    uncertain: {...broken.keys, ...tearDownFailures.keys, ...tearDownCrashed},
+    reads: reads!,
+    runStart: runStart,
+  );
   writeFileReports(
     options,
     await pool.locatedDeclarations,
@@ -298,18 +326,17 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
   final isInteractive = isInteractiveTerminal();
-  stdout.writeln(
-    summaryLine(
-      // A broken file counts as one failed test, not as one of the results.
-      passed: results.length + broken.length + tearDownFailures.length - failed - flaky - skipped,
-      failed: failed,
-      skipped: skipped,
-      flaky: flaky,
-      took: total.elapsed,
-      workers: pool.workersUsed,
-      color: isInteractive,
-    ),
+  final summary = summaryLine(
+    // A broken file counts as one failed test, not as one of the results.
+    passed: results.length + broken.length + tearDownFailures.length - failed - flaky - skipped,
+    failed: failed,
+    skipped: skipped,
+    flaky: flaky,
+    took: total.elapsed,
+    workers: pool.workersUsed,
+    color: isInteractive,
   );
+  stdout.writeln(unchanged.isEmpty ? summary : '$summary  (skipped ${describeSkipped(unchanged)})');
   if (options.isolatePerTest) {
     final hint = isolateFilesHint(
       ranTests: results.length - skipped,
@@ -359,6 +386,12 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     // A hook that runs every time, like for a changed environment variable.
     for (final reason in hookReruns) {
       stdout.writeln('  $reason');
+    }
+  }
+  if (options.skipUnchanged) {
+    final changed = saved!.sources.changed();
+    if (changed.isNotEmpty) {
+      stdout.writeln('${formatChangedNames(changed.map(baseName))} changed during the run, run again to test it.');
     }
   }
   return failed == 0 ? 0 : 1;
