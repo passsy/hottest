@@ -26,6 +26,10 @@ may name test files or folders anywhere in the project, like e2e/.
 Options take their value as --name=<value> or --name <value>, a flag turns
 off as --no-<flag>, and -- ends the options.
 
+Each failure is printed the moment it happens, with a log file that has its
+errors and output. For fast feedback, read the output while the tests run and
+start on the first failure, long before the slowest test ends.
+
 Select tests
   -n, --name=<text>             Only tests whose name contains the text.
   --exclude=<file>[,<file>]     Leave out these test files.
