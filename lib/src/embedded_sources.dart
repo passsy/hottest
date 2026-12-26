@@ -2017,9 +2017,12 @@ final class ReadRecorder extends IOOverrides {
 
   /// The next file starts in the working directory of now.
   void resetDirectory() {
-    _workingDirectories
-      ..clear()
-      ..add(super.getCurrentDirectory().path);
+    _workingDirectories.clear();
+    try {
+      _workingDirectories.add(super.getCurrentDirectory().path);
+    } on FileSystemException {
+      // The test deleted it, no relative path leads anywhere.
+    }
   }
 
   /// What was read since the last call, as absolute paths. When that is too

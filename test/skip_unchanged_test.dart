@@ -16,35 +16,35 @@ void main() {
   test('runs only the test files that a change can affect, and failed ones again', () async {
     final fixture = await _fixture();
     // CI saves no results without the option.
-    final first = await fixture.run([if (Platform.environment.containsKey('CI')) '--skip-unchanged']);
+    final first = await _run(fixture, [if (Platform.environment.containsKey('CI')) '--skip-unchanged']);
     expect(first.exitCode, 0, reason: first.combined);
     expect(fixture.runCounts(), {'imports 1': 1, 'reads a': 1, 'alone': 1, 'alone two': 1});
 
-    final nothing = await fixture.run(['--skip-unchanged']);
+    final nothing = await _run(fixture, ['--skip-unchanged']);
     expect(nothing.exitCode, 0, reason: nothing.combined);
     expect(nothing.stdout, contains('✓ nothing to run  (skipped 3 unchanged test files with 4 passed tests)'));
     expect(fixture.runCounts(), isEmpty);
 
     // What the import of the test imports.
     fixture.write('lib/number.dart', 'const number = 2;\n');
-    final imported = await fixture.run(['--skip-unchanged']);
+    final imported = await _run(fixture, ['--skip-unchanged']);
     expect(imported.exitCode, 1, reason: imported.combined);
     expect(imported.stdout, contains('(skipped 2 unchanged test files with 3 passed tests)'));
     expect(fixture.runCounts().keys, ['imports 2']);
 
-    final again = await fixture.run(['--skip-unchanged']);
+    final again = await _run(fixture, ['--skip-unchanged']);
     expect(again.exitCode, 1, reason: again.combined);
     expect(fixture.runCounts().keys, ['imports 2']);
 
     // As it was when it passed, but the last result failed.
     fixture.write('lib/number.dart', 'const number = 1;\n');
-    final fixed = await fixture.run(['--skip-unchanged']);
+    final fixed = await _run(fixture, ['--skip-unchanged']);
     expect(fixed.exitCode, 0, reason: fixed.combined);
     expect(fixture.runCounts().keys, ['imports 1']);
 
     fixture.write('data.txt', 'b');
     await _pause();
-    final read = await fixture.run(['--skip-unchanged']);
+    final read = await _run(fixture, ['--skip-unchanged']);
     expect(read.exitCode, 0, reason: read.combined);
     expect(fixture.runCounts().keys, ['reads b']);
 
@@ -52,28 +52,28 @@ void main() {
     fixture.write('lib/number.dart', 'const number = 1;\n');
     fixture.write('data.txt', 'b');
     await _pause();
-    final same = await fixture.run(['--skip-unchanged']);
+    final same = await _run(fixture, ['--skip-unchanged']);
     expect(same.stdout, contains('nothing to run'), reason: same.combined);
 
-    final everything = await fixture.run([]);
+    final everything = await _run(fixture, []);
     expect(everything.exitCode, 0, reason: everything.combined);
     expect(fixture.runCounts(), hasLength(4));
   });
 
   test('--name only counts what it selects, other options run anew', () async {
     final fixture = await _fixture();
-    final one = await fixture.run(['--skip-unchanged', '--name=alone two']);
+    final one = await _run(fixture, ['--skip-unchanged', '--name=alone two']);
     expect(one.exitCode, 0, reason: one.combined);
     expect(fixture.runCounts().keys, ['alone two']);
-    final same = await fixture.run(['--skip-unchanged', '--name=alone two']);
+    final same = await _run(fixture, ['--skip-unchanged', '--name=alone two']);
     expect(same.stdout, contains('nothing to run'), reason: same.combined);
 
     // Its other test has no result yet.
-    final file = await fixture.run(['--skip-unchanged', 'test/alone_test.dart']);
+    final file = await _run(fixture, ['--skip-unchanged', 'test/alone_test.dart']);
     expect(file.exitCode, 0, reason: file.combined);
     expect(fixture.runCounts(), {'alone': 1, 'alone two': 1});
 
-    final isolated = await fixture.run(['--skip-unchanged', '--isolation=test', 'test/alone_test.dart']);
+    final isolated = await _run(fixture, ['--skip-unchanged', '--isolation=test', 'test/alone_test.dart']);
     expect(isolated.exitCode, 0, reason: isolated.combined);
     expect(fixture.runCounts(), {'alone': 1, 'alone two': 1});
   });
@@ -91,22 +91,22 @@ void main() => test('saves', () {
   }
 });
 ''');
-    final run = await fixture.run(['--skip-unchanged']);
+    final run = await _run(fixture, ['--skip-unchanged']);
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.stdout, contains('number.dart changed during the run, run again to test it.'));
     fixture.runCounts();
-    final next = await fixture.run(['--skip-unchanged']);
+    final next = await _run(fixture, ['--skip-unchanged']);
     expect(next.exitCode, 0, reason: next.combined);
     expect(fixture.runCounts().keys, ['imports 1']);
   });
 
   test('--watch starts with what is left, and saves its results', () async {
     final fixture = await _fixture();
-    final before = await fixture.run(['--skip-unchanged', 'test/alone_test.dart', 'test/reads_test.dart']);
+    final before = await _run(fixture, ['--skip-unchanged', 'test/alone_test.dart', 'test/reads_test.dart']);
     expect(before.exitCode, 0, reason: before.combined);
     fixture.runCounts();
 
-    final watch = await fixture.watch(['--skip-unchanged']);
+    final watch = await fixture.watch(['--workers=1', '--skip-unchanged']);
     expect(await watch.nextSummary(passed: 1), contains('=> all 4 tests pass'), reason: watch.log);
     await watch.next('Watching ');
     expect(watch.log, contains('skipped 2 unchanged test files with 3 passed tests'));
@@ -122,7 +122,7 @@ void main() => test('saves', () {
     fixture.runCounts();
 
     // Next to the session, and without its failure.
-    final next = await fixture.run(['--skip-unchanged', 'test/imports_test.dart', 'test/alone_test.dart']);
+    final next = await _run(fixture, ['--skip-unchanged', 'test/imports_test.dart', 'test/alone_test.dart']);
     expect(next.exitCode, 1, reason: next.combined);
     expect(fixture.runCounts().keys, ['imports 2']);
     fixture.write('lib/number.dart', 'const number = 1;\n');
@@ -130,7 +130,7 @@ void main() => test('saves', () {
     expect(await watch.quit(), 0, reason: watch.log);
     fixture.runCounts();
 
-    final after = await fixture.watch(['--skip-unchanged']);
+    final after = await fixture.watch(['--workers=1', '--skip-unchanged']);
     // On Windows, data.txt can have changed after its test started, see _pause.
     await after.next(Platform.isWindows ? 'done: ' : 'done: nothing to run');
     expect(fixture.runCounts().keys, isNot(contains('imports 1')), reason: after.log);
@@ -214,6 +214,9 @@ void main() => test('saves', () {
 /// Windows tells whole seconds only, and a test that reads a file runs again
 /// when that changed after the start.
 Future<void> _pause() => Future<void>.delayed(Duration(milliseconds: Platform.isWindows ? 2000 : 0));
+
+/// With one worker, as two can overwrite each other's lines in runs.log.
+Future<RunOutcome> _run(Fixture fixture, List<String> args) => fixture.run(['--workers=1', ...args]);
 
 Future<Fixture> _fixture() async {
   final fixture = await Fixture.dart('hottest_skip_unchanged_');
