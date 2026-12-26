@@ -91,7 +91,7 @@ void main() => test('b', () => recordRun('b'));
     await watch.next('(interrupted: value.dart changed)');
     await watch.next('value.dart changed (compiled');
     // Killed for the change, it did not fail.
-    await watch.next(RegExp(r'^✓ \d passed  '));
+    await watch.next(RegExp(r'  done: ✓ \d passed  '));
     expect(sinceSave.elapsed, lessThan(const Duration(seconds: 15)), reason: watch.log);
     expect(fixture.runCounts(), {'blocks 1': 1, 'blocks 2': 1, 'b': 1}, reason: watch.log);
     expect(watch.log, isNot(contains('✗')));
@@ -166,7 +166,7 @@ void main() => test('t$i', () async {
     }
     fixture.write('solo.txt', '1');
     await watch.next('(interrupted: solo.txt changed)');
-    await watch.next(RegExp('^✗ .*3 failed'));
+    await watch.next(RegExp('  done: ✗ .*3 failed'));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

@@ -52,7 +52,7 @@ void main() {
     // Before Dart 3.14, the VM does not know a part without declarations, and
     // all tests run.
     fixture.write('lib/b_part.dart', "part of 'b.dart';\nint c() => 1;\n");
-    await watch.next(RegExp('^✓ [13] passed  in '));
+    await watch.next(RegExp('  done: ✓ [13] passed  in '));
     expect(fixture.runCounts(), containsPair('b', 1), reason: watch.log);
     fixture.write('lib/b_part.dart', "part of 'b.dart';\nint c() => 2;\n");
     await expectRuns({'b'});
@@ -76,16 +76,14 @@ void main() {
     expect(watch.log, isNot(contains('failed before')));
 
     fixture.write('lib/a.dart', 'int a() => 2;\n');
-    await watch.nextSummary(passed: 1);
     await watch.next('1 test failed before and did not run again');
+    await watch.nextSummary(passed: 1);
 
     // Only what matches the filter runs.
     watch.send('b runs');
     await watch.nextSummary(passed: 0, failed: 1, filter: 'b runs');
     fixture.write('lib/a.dart', 'int a() => 3;\n');
-    await watch.next(
-      'The change affects no test that matches the filter "b runs". Enter runs all matching tests, a runs all tests.',
-    );
+    await watch.next('The change affects no test that matches the filter "b runs".');
 
     fixture.write('test/b_test.dart', _test('b'));
     await watch.nextSummary(passed: 1, filter: 'b runs');
@@ -117,7 +115,7 @@ void main() {
     await watch.next('Watching ');
 
     fixture.write('test/old_test.dart', 'void main() {}\n');
-    await watch.next('The change affects no test. Enter runs all tests.');
+    await watch.next('The change affects no test.');
     fixture.runCounts();
     fixture.write('test/leaf_test.dart', _test('leaf', body: '// edited'));
     await watch.nextSummary(passed: 1);
@@ -513,7 +511,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
       );
     final watch = await fixture.watch(['--workers=1']);
     await watch.next(RegExp(r'\.txt changed, restarting\.'));
-    await watch.next('changed again while tests ran, not restarting. Enter restarts with it.');
+    await watch.next('changed again while tests ran, not restarting.');
     fixture.runCounts();
     // Longer than a restart takes.
     await Future<void>.delayed(const Duration(seconds: 4));

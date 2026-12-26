@@ -68,9 +68,9 @@ abstract interface class Progress {
 
 /// The live view when stdout is a terminal that understands ANSI escapes and
 /// no CI runs, the log otherwise.
-Progress createProgress({required int workers, bool timeline = false}) {
+Progress createProgress({required int workers, bool timeline = false, bool watch = false}) {
   if (!isInteractiveTerminal()) {
-    return LogProgress(stdout);
+    return watch ? WatchLogProgress(stdout) : LogProgress(stdout);
   }
   final progress = LiveProgress(stdout, workers: workers);
   if (timeline) progress.state.timeline = LiveTimeline();
@@ -122,9 +122,10 @@ class LogProgress implements Progress {
     this.now = DateTime.now,
     this.slowAfter = const Duration(seconds: 20),
     this.slowEvery = const Duration(seconds: 10),
+    Duration interval = const Duration(seconds: 1),
   }) : _waiting = StatusLine(_out, live: false) {
     _start = now();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => tick());
+    _timer = Timer.periodic(interval, (_) => tick());
   }
 
   final IOSink _out;
@@ -237,10 +238,14 @@ class LogProgress implements Progress {
     _state.finish(outcome);
     _state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed || outcome == TestOutcome.flaky) {
-      message('✗ $file ${quoteTestName(name)} (${formatDuration(took)})');
-      for (final error in errors) {
-        message(error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n'));
-      }
+      reportFailure(file, name, took, errors, failureLog);
+    }
+  }
+
+  void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
+    message('✗ $file ${quoteTestName(name)} (${formatDuration(took)})');
+    for (final error in errors) {
+      message(error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n'));
     }
   }
 
@@ -281,6 +286,78 @@ class LogProgress implements Progress {
     _waiting.clear();
     reportCounts();
   }
+}
+
+/// The log of `--watch`, which scripts and agents read while they edit.
+///
+/// A failure is a few lines, its log file has the rest. Counts come only every
+/// ten seconds. The end of a run is up to `--watch`, which says `done:`.
+class WatchLogProgress extends LogProgress {
+  WatchLogProgress(super._out, {super.now}) : super(interval: const Duration(seconds: 10));
+
+  @override
+  void reportCounts() {
+    if (_state.total == 0 || _state.done == _state.total && _running.isEmpty) {
+      return;
+    }
+    final left = _remaining(_state);
+    message(
+      '${_state.done}/${_state.total} done, ${_state.failed} failed, ${_running.length} running'
+      '${left == null ? '' : '  ~${formatDuration(left)} left'}  (${formatDuration(now().difference(_start))})',
+    );
+  }
+
+  @override
+  void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
+    final line = lineInFile(file, errors);
+    message('✗ $file${line == null ? '' : ':$line'} ${quoteTestName(name)} (${formatDuration(took)})');
+    for (final text in shortErrors(errors)) {
+      message(text.isEmpty ? '' : '  $text');
+    }
+    if (failureLog != null) {
+      message('  $failureLog');
+    }
+  }
+
+  @override
+  void rechecked(
+    String file,
+    String name, {
+    required String status,
+    required Duration took,
+    required bool flaky,
+    String? failureLog,
+  }) {
+    // That it failed again is no news.
+    if (status != 'recheck failed') {
+      message('⚠ $file ${quoteTestName(name)} $status${failureLog == null ? '' : '\n  $failureLog'}');
+    }
+  }
+
+  @override
+  void scaled(int from, int to, String why) {}
+
+  @override
+  void done() {
+    _timer.cancel();
+    _waiting.clear();
+  }
+}
+
+/// The line of [file] closest to where [errors] happened, from their stack
+/// traces.
+String? lineInFile(String file, List<String> errors) =>
+    RegExp('${RegExp.escape(file.replaceAll(r'\', '/'))}[ :]+(\\d+)').firstMatch(errors.join('\n'))?[1];
+
+final _stackFrame = RegExp(r'^\s*#\d+\s');
+
+/// The lines of [errors] without their stack traces, at most [max].
+List<String> shortErrors(List<String> errors, {int max = 12}) {
+  final lines = [
+    for (final error in errors)
+      ...error.trimRight().split('\n').takeWhile((it) => !_stackFrame.hasMatch(it)).join('\n').trimRight().split('\n'),
+  ];
+  return lines.length <= max ? lines : [...lines.take(max - 1), '…'];
 }
 
 /// What hottest does before the first test runs, like compiling.

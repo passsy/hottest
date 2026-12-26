@@ -128,6 +128,10 @@ final hotReloads = <String>[];
 /// them in every run, a restart for each would never end.
 final assetsChangedByRuns = <String>{};
 
+/// The tests that failed at the end of the last run, also of the session
+/// before a restart. Null before the first one.
+Set<String>? failedAtLastEnd;
+
 /// Locks this process holds while it runs, see [watchDill].
 final heldLocks = <RandomAccessFile>[];
 
@@ -342,19 +346,28 @@ Future<({String? filter, bool restart})> _watchSession(
   final prompt = WatchPrompt(stdout);
 
   /// Starts the log of a run with the time and what caused it.
-  void logRun(String cause) {
-    String two(int it) => '$it'.padLeft(2, '0');
-    final now = DateTime.now();
-    prompt.log('${two(now.hour)}:${two(now.minute)}:${two(now.second)}  $cause');
-  }
+  void logRun(String cause) => prompt.log('${_timeOfDay()}  $cause');
+
+  // Scripts and agents read the log of a pipe or file. It says at the end of
+  // each run that nothing else comes until the next change.
+  final isLog = !isInteractiveTerminal();
+
+  /// Logs why no test runs for a change.
+  void logNoRun(String text) => prompt.log(isLog ? '${_timeOfDay()}  done: $text' : text);
 
   var filter = initialFilter;
-  String enterRunsAll() =>
-      filter == null ? 'Enter runs all tests.' : 'Enter runs all matching tests, a runs all tests.';
+  String enterRunsAll() => switch (filter) {
+    // Nobody is there to press it.
+    _ when !stdout.hasTerminal => '',
+    null => ' Enter runs all tests.',
+    _ => ' Enter runs all matching tests, a runs all tests.',
+  };
   // Names of tests, and files for their tearDownAll, that failed in the last
   // run they were part of.
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
+  // Those that ran since the last run that was not interrupted.
+  final ranSinceEnd = <String>{};
 
   // Tests can write the files they read. Whether they run now, and when their
   // last run started and ended.
@@ -364,9 +377,9 @@ Future<({String? filter, bool restart})> _watchSession(
   DateTime? runEnd;
   // Set once the initial run completes, from when on the prompt is shown.
   var isWatching = false;
-  // Interactive terminal runs write per-test failure logs here instead of
-  // dumping stack traces after each run. Empty folder == no current failures.
-  final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
+  // Runs write per-test failure logs here instead of dumping stack traces.
+  // Empty folder == no current failures.
+  final failureLogs = FailureLogs()..clearAll();
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
   // Files left unrun when a run was soft-cancelled.
@@ -381,7 +394,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (isWatching && !done.isCompleted) {
       prompt.show(
         'Watching ${packageName()} (${watchedRoots.length} package roots). '
-        'Enter reruns, a + Enter runs all tests, q + Enter or Ctrl+C quits, any other text filters by name.',
+        '${stdout.hasTerminal ? 'Enter reruns, a + Enter runs all tests, q + Enter or Ctrl+C quits, any other text filters by name.' : 'Each run ends with a line that says done.'}',
       );
     }
   }
@@ -638,17 +651,12 @@ Future<({String? filter, bool restart})> _watchSession(
     }
     final ran = {for (final index in results.keys) names[index]};
     final ranFiles = {for (final name in ran) splitTestName(name).$1};
-    if (failureLogs == null) {
-      reportFailures(names, results, flutter: sdk.isFlutter);
-    }
     final tearDownFailures = takeTearDownFailures();
     reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
     final crashedTearDowns = reportTearDownCrashes(failureLogs: failureLogs);
-    if (failureLogs != null) {
-      for (final file in ranFiles) {
-        if (!tearDownFailures.containsKey(file) && !crashedTearDowns.contains(file)) {
-          failureLogs.clearTearDown(file);
-        }
+    for (final file in ranFiles) {
+      if (!tearDownFailures.containsKey(file) && !crashedTearDowns.contains(file)) {
+        failureLogs.clearTearDown(file);
       }
     }
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
@@ -695,7 +703,10 @@ Future<({String? filter, bool restart})> _watchSession(
       (false, _, true) => '  (outdated: ${formatChangedNames(outdated)} changed during run)',
       _ => '',
     };
-    prompt.log('$summary$scope$note  (filter: ${filter ?? 'all'})');
+    final end = '$summary$scope$note  (filter: ${filter ?? 'all'})';
+    if (!isLog) {
+      prompt.log(end);
+    }
 
     failedTests
       ..removeAll(ran)
@@ -720,9 +731,31 @@ Future<({String? filter, bool restart})> _watchSession(
       if (notRun.isNotEmpty) {
         prompt.log(
           '${notRun.length} ${notRun.length == 1 ? 'test' : 'tests'} failed before and did not run again, '
-          'as the change does not affect them. ${enterRunsAll()}',
+          'as the change does not affect them.${enterRunsAll()}',
         );
       }
+    }
+    if (isLog) {
+      ranSinceEnd.addAll(ran);
+      if (!isInterrupted) {
+        if (failedAtLastEnd case final before?) {
+          final failedNow = ranSinceEnd.intersection(failedTests);
+          failureChanges(
+            before: before,
+            failed: failedNow,
+            passed: ranSinceEnd.difference(failedNow),
+          ).forEach(prompt.log);
+        }
+        failedAtLastEnd = {...failedTests};
+        ranSinceEnd.clear();
+      }
+      // After interrupted and outdated another run follows.
+      final state = isInterrupted
+          ? 'interrupted'
+          : outdated.isNotEmpty
+          ? 'outdated'
+          : 'done';
+      prompt.log('${_timeOfDay()}  $state: $end');
     }
     prompt.log('');
     return (incompleteFiles: incompleteFiles, cancelled: cancellation.isCancelled);
@@ -818,7 +851,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (skipped.isNotEmpty) {
       final MapEntry(key: file, value: path) = skipped.entries.first;
       final more = skipped.length == 1 ? '' : ' and ${skipped.length - 1} more';
-      prompt.log('$file$more did not rerun, though ${_relative(path)} changed while tests ran. ${enterRunsAll()}');
+      prompt.log('$file$more did not rerun, though ${_relative(path)} changed while tests ran.${enterRunsAll()}');
     }
     if (files.isNotEmpty || skipped.isNotEmpty) {
       pool.replaceFontsOf({...files, ...skipped.keys, ...configs});
@@ -835,7 +868,7 @@ Future<({String? filter, bool restart})> _watchSession(
         needsNewWorkers = false;
         reads.forgetUnknownDeclaring();
         names = await pool.renew();
-        failureLogs?.retainTests(names);
+        failureLogs.retainTests(names);
         reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
         return true;
       }
@@ -846,7 +879,7 @@ Future<({String? filter, bool restart})> _watchSession(
         return false;
       }
       names = redeclared;
-      failureLogs?.retainTests(names);
+      failureLogs.retainTests(names);
       return true;
     } finally {
       runWindows.endDeclaring();
@@ -874,7 +907,7 @@ Future<({String? filter, bool restart})> _watchSession(
       watchReads();
     } else {
       final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
-      prompt.log('The change affects no test$matching. ${enterRunsAll()}');
+      logNoRun('The change affects no test$matching.${enterRunsAll()}');
       // The change can be a new directory of a file that a test reads.
       watchReads();
     }
@@ -941,7 +974,10 @@ Future<({String? filter, bool restart})> _watchSession(
     } else if (assetsChangedByRuns.contains(path) ||
         (!assetFiles.contains(path) && assetsChangedByRuns.contains(directory))) {
       if (!hasOldAssets) {
-        prompt.log('${baseName(path)} changed again while tests ran, not restarting. Enter restarts with it.');
+        prompt.log(
+          '${baseName(path)} changed again while tests ran, not restarting.'
+          '${stdout.hasTerminal ? ' Enter restarts with it.' : ''}',
+        );
       }
       hasOldAssets = true;
       return;
@@ -1151,9 +1187,9 @@ Future<({String? filter, bool restart})> _watchSession(
           // pubspec save.
           try {
             checkPackageConfigCurrent(packageConfig: packageConfigPath, package: Directory.current.path);
-            prompt.log('compile failed, fix the error and save again');
+            logNoRun('compile failed, fix the error and save again');
           } on UsageException catch (error) {
-            prompt.log(error.message);
+            logNoRun(error.message);
           }
           return;
         }
@@ -1475,6 +1511,13 @@ Future<({String? filter, bool restart})> _watchSession(
   await pool.exit();
   await compiler.quit();
   return (filter: filter, restart: restart && !quits);
+}
+
+/// Like `12:16:42`.
+String _timeOfDay() {
+  String two(int it) => '$it'.padLeft(2, '0');
+  final now = DateTime.now();
+  return '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
 }
 
 /// How a file changed that tests can read: with everything below it, when the

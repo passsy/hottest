@@ -60,6 +60,28 @@ void reportFailures(List<String> names, Map<int, TestResult> results, {bool flut
   }
 }
 
+/// What changed since a run in which the tests [before] failed, of the tests
+/// that [failed] and [passed] now: `fixed: 13 in test/a_test.dart`.
+List<String> failureChanges({required Set<String> before, required Set<String> failed, required Set<String> passed}) {
+  String byFile(Set<String> names) {
+    final counts = <String, int>{};
+    for (final name in names) {
+      counts.update(splitTestName(name).$1, (it) => it + 1, ifAbsent: () => 1);
+    }
+    final more = counts.length > 5 ? ' and ${counts.length - 5} more files' : '';
+    return '${counts.entries.take(5).map((it) => '${it.value} in ${it.key}').join(', ')}$more';
+  }
+
+  return [
+    for (final (what, names) in [
+      ('fixed', before.intersection(passed)),
+      ('still failing', before.intersection(failed)),
+      ('new failures', failed.difference(before)),
+    ])
+      if (names.isNotEmpty) '$what: ${byFile(names)}',
+  ];
+}
+
 /// Prints why the [broken] test files don't compile, or for those of
 /// [undeclarable], why their main threw.
 void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const {}}) {
@@ -70,16 +92,20 @@ void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const 
   }
 }
 
+/// Prints [text], without its colors where nothing shows them.
+void _writeLink(String text) =>
+    stdout.writeln(isInteractiveTerminal() ? text : text.replaceAll(RegExp(r'\x1B\[[0-9;]*m'), ''));
+
 /// Prints the errors of the tearDownAlls that threw, by file.
 ///
-/// When [failureLogs] is provided (interactive terminal), writes each failure
+/// When [failureLogs] is provided (interactive terminal or `--watch`), writes each failure
 /// to its own log file and prints only the compact link instead of dumping
 /// errors after the run.
 void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? failureLogs}) {
   for (final MapEntry(key: file, value: errors) in failures.entries) {
     if (failureLogs != null) {
       final path = failureLogs.writeTearDownFailure(testFile: file, errors: errors);
-      stdout.writeln('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"\n  \x1B[2m$path\x1B[0m');
+      _writeLink('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"\n  \x1B[2m$path\x1B[0m');
       continue;
     }
     stdout
@@ -106,7 +132,7 @@ Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
     final times = crashes.length > 1 ? ', ${crashes.length} times' : '';
     if (failureLogs != null) {
       final path = failureLogs.writeTearDownCrash(testFile: file, crashes: crashes);
-      stdout.writeln(
+      _writeLink(
         '\x1B[33m⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)\x1B[0m\n  \x1B[2m$path\x1B[0m',
       );
       continue;
