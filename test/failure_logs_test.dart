@@ -186,12 +186,15 @@ void main() {
   test('breaks', () => expect(1, 2));
 }
 ''');
-    Future<ProcessResult> run(List<String> args) => Process.run(
+    Future<ProcessResult> run(List<String> args, {Map<String, String> ci = const {}}) => Process.run(
       Platform.resolvedExecutable,
       ['--packages=${File('.dart_tool/package_config.json').absolute.path}', fixture.hottest, ...args],
       workingDirectory: fixture.root,
       // The parent can have CI, which gets the long log.
-      environment: {...fixture.environment}..remove('CI'),
+      environment: {
+        ...{...fixture.environment}..remove('CI'),
+        ...ci,
+      },
       includeParentEnvironment: false,
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
@@ -202,6 +205,7 @@ void main() {
     final lines = '${result.stdout}'.trimRight().split('\n').map((it) => it.trimRight()).toList();
     // Steps and counts only when they take long, as on a busy machine.
     final failure = lines.indexWhere((it) => it.startsWith('✗ test/'));
+    expect(failure, isNot(-1), reason: '${result.stdout}');
     expect(lines.skip(failure), [
       matches(r'^✗ test/fail_test\.dart:4 "breaks" \(.+\)$'),
       startsWith('  build/hottest/failures/test_fail_test__breaks_'),
@@ -209,8 +213,27 @@ void main() {
     ]);
     expect(File('${fixture.root}/${lines[failure + 1].trim()}').readAsStringSync(), contains('Expected: <2>'));
 
-    final long = await run(['--live=log']);
-    expect(long.stdout, contains('sum of test time'));
+    for (final long in [
+      await run(['--live=log']),
+      await run([], ci: {'CI': 'true'}),
+    ]) {
+      expect(long.stdout, allOf(contains('sum of test time'), contains('Expected: <2>')));
+    }
+
+    // They would share a log file, which the passing one deletes.
+    fixture.write('test/fail_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  test('same', () => fail('the first'));
+  test('same', () => fail('the second'));
+  test('same', () {});
+}
+''');
+    for (final isolation in ['file', 'test']) {
+      final same = await run(['--isolation=$isolation']);
+      expect(same.stdout, allOf(contains('  the first'), contains('  the second')));
+      expect(same.stdout, isNot(contains(RegExp(r'^  build/hottest/failures/\S+(?<!recheck)\.log', multiLine: true))));
+    }
   });
 
   group('Interactive TTY end-to-end', () {

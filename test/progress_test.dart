@@ -251,6 +251,14 @@ void main() {
       ]);
     });
 
+    test('in a pipe, it prints the errors of a failure without a log file', () async {
+      ShortLogProgress(
+        sink,
+        now: () => clock,
+      ).reportFailure('a_test.dart', 'breaks', const Duration(seconds: 1), ['Expected: 1\n  Actual: 2\n'], null);
+      expect(await output(), ['✗ a_test.dart "breaks" (1.0s)', '  Expected: 1', '    Actual: 2']);
+    });
+
     test('in a pipe, it names only a test that runs longer than usual', () async {
       final log = ShortLogProgress(sink, now: () => clock)
         ..started(const WorkerId(3), 'a_test.dart', 'slow', expected: const Duration(seconds: 50))
@@ -581,6 +589,21 @@ void main() {
         text.replaceAll(RegExp(r'\d+ms'), '0ms'),
         'compiling 3 test files…\na note\ncompiling 3 test files, from ~/.cache: 0ms\nstarting workers…\nstarting workers: 0ms\n',
       );
+    });
+
+    test('in the short log, only a slow step gets a line, also one that blocks the timer', () async {
+      final controller = StreamController<List<int>>();
+      final text = controller.stream.transform(utf8.decoder).join();
+      final sink = IOSink(controller.sink);
+      final status = StatusLine(sink, live: false, onlySlow: true, quietFor: const Duration(milliseconds: 200))
+        ..show('finding the test files');
+      sleep(const Duration(milliseconds: 250));
+      status
+        ..note('a note')
+        ..show('starting workers')
+        ..clear();
+      await sink.close();
+      expect(await text, matches(r'^finding the test files: \d+ms\n$'));
     });
 
     test('in a terminal, the line redraws in place and disappears', () async {

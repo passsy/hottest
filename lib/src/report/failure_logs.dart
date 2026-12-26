@@ -8,10 +8,9 @@ import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 
-/// Writes per-test failure and recheck logs into `build/hottest/failures/` for
-/// interactive terminal runs so failures appear as compact, clickable links
-/// above the live view instead of dumping stack traces after the run, and for
-/// `--watch`, where the log stays short.
+/// Writes per-test failure and recheck logs into `build/hottest/failures/` so
+/// failures appear as compact, clickable links above the live view and in the
+/// short log, instead of dumping stack traces. The long log of CI has none.
 ///
 /// Keeps the directory tidy: an empty directory means zero failing tests.
 class FailureLogs {

@@ -532,6 +532,13 @@ class WorkerPool {
     Duration expected(int index) => Duration(milliseconds: _historyTimingMs(names, index) ?? 0);
     progress.queued(_id, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
     final results = _results = <int, TestResult>{};
+    // Tests with the same name share one log file, which the last one writes
+    // or deletes.
+    final seen = <String>{};
+    final sharedNames = {
+      for (final name in names)
+        if (!seen.add(name)) name,
+    };
     _total = queue.length;
     _workersBefore = _allWorkers.length;
     final drives = <Future<void>>[];
@@ -965,7 +972,8 @@ class WorkerPool {
                 pool: _id,
                 expected: expected(index),
                 errors: result.errors,
-                failureLog: failureLog,
+                // The live view has no room for errors.
+                failureLog: live == null && sharedNames.contains(names[index]) ? null : failureLog,
               );
               engineEnded = _isolateFonts && result.infraFailure && !hung;
               if (hung || engineEnded || worker.hasExited) {

@@ -24,8 +24,8 @@ abstract interface class Progress {
   void busy(WorkerId worker, String file, String what);
 
   /// [expected] is what earlier runs took, zero when unknown. [errors] say
-  /// why a failed test failed. [failureLog] is the path to the written log
-  /// file in interactive mode, null in log/CI mode.
+  /// why a failed test failed. [failureLog] is the path of the log file with
+  /// them, null when there is none, as in the log of CI.
   void finished(
     WorkerId worker,
     String file,
@@ -70,7 +70,10 @@ abstract interface class Progress {
 /// no CI runs, a log otherwise.
 Progress createProgress({required int workers, bool timeline = false, bool watch = false}) {
   if (!isInteractiveTerminal()) {
-    return watch || printsShortLog ? ShortLogProgress(stdout) : LogProgress(stdout);
+    if (watch || printsShortLog) {
+      return ShortLogProgress(stdout, known: watch ? knownFailures : null);
+    }
+    return LogProgress(stdout);
   }
   final progress = LiveProgress(stdout, workers: workers);
   if (timeline) progress.state.timeline = LiveTimeline();
@@ -256,6 +259,10 @@ class LogProgress implements Progress {
 
   void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
     message('✗ $file ${quoteTestName(name)} (${formatDuration(took)})');
+    printErrors(errors);
+  }
+
+  void printErrors(List<String> errors) {
     for (final error in errors) {
       message(error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n'));
     }
@@ -302,11 +309,12 @@ class LogProgress implements Progress {
 
 /// The log in a pipe or file, which scripts and coding agents read.
 ///
-/// A failure is its name and its log file, which has the errors and output. Counts come only every
-/// thirty seconds. The end of a run is up to the caller, `--watch` says `done:`.
+/// A failure is its name and its log file, which has the errors and output, or
+/// its errors when it has no log file. Counts come only every thirty seconds.
+/// The end of a run is up to the caller, `--watch` says `done:`.
 class ShortLogProgress extends LogProgress {
   ShortLogProgress(super._out, {super.now, KnownFailures? known})
-    : _known = known ?? knownFailures,
+    : _known = known ?? KnownFailures(),
       super(
         interval: const Duration(seconds: 30),
         slowAfter: const Duration(seconds: 30),
@@ -393,6 +401,8 @@ class ShortLogProgress extends LogProgress {
     message('✗ $file${line == null ? '' : ':$line'} ${quoteTestName(name)} (${formatDuration(took)})');
     if (failureLog != null) {
       message('  $failureLog');
+    } else {
+      printErrors(errors);
     }
   }
 
@@ -502,7 +512,7 @@ class StatusLine {
   /// In a log, what the step took.
   void _ended() {
     final what = _what;
-    if (!_live && what != null && (_printed || !onlySlow)) {
+    if (!_live && what != null && (!onlySlow || _printed || _took.elapsed >= quietFor)) {
       _out.writeln('$what: ${formatDuration(_took.elapsed)}');
     }
   }
