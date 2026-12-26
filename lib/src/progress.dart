@@ -294,7 +294,7 @@ class LogProgress implements Progress {
 
 /// The log in a pipe or file, which scripts and coding agents read.
 ///
-/// A failure is a few lines, its log file has the rest. Counts come only every
+/// A failure is its name and its log file, which has the errors and output. Counts come only every
 /// ten seconds. The end of a run is up to the caller, `--watch` says `done:`.
 class ShortLogProgress extends LogProgress {
   ShortLogProgress(super._out, {super.now, KnownFailures? known})
@@ -375,9 +375,6 @@ class ShortLogProgress extends LogProgress {
   void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
     final line = lineInFile(file, errors);
     message('✗ $file${line == null ? '' : ':$line'} ${quoteTestName(name)} (${formatDuration(took)})');
-    for (final text in shortErrors(errors)) {
-      message(text.isEmpty ? '' : '  $text');
-    }
     if (failureLog != null) {
       message('  $failureLog');
     }
@@ -436,17 +433,6 @@ final knownFailures = KnownFailures();
 /// traces.
 String? lineInFile(String file, List<String> errors) =>
     RegExp('${RegExp.escape(file.replaceAll(r'\', '/'))}[ :]+(\\d+)').firstMatch(errors.join('\n'))?[1];
-
-final _stackFrame = RegExp(r'^\s*#\d+\s');
-
-/// The lines of [errors] without their stack traces, at most [max].
-List<String> shortErrors(List<String> errors, {int max = 12}) {
-  final lines = [
-    for (final error in errors)
-      ...error.trimRight().split('\n').takeWhile((it) => !_stackFrame.hasMatch(it)).join('\n').trimRight().split('\n'),
-  ];
-  return lines.length <= max ? lines : [...lines.take(max - 1), '…'];
-}
 
 /// What hottest does before the first test runs, like compiling.
 ///

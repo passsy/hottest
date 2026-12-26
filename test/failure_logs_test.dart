@@ -204,12 +204,10 @@ void main() {
     final failure = lines.indexWhere((it) => it.startsWith('✗ test/'));
     expect(lines.skip(failure), [
       matches(r'^✗ test/fail_test\.dart:4 "breaks" \(.+\)$'),
-      '  Expected: <2>',
-      '    Actual: <1>',
       startsWith('  build/hottest/failures/test_fail_test__breaks_'),
       matches('^✗ 1 failed  ✓ 1 passed  in .+ on 1 workers\$'),
     ]);
-    expect(File('${fixture.root}/${lines[failure + 3].trim()}').readAsStringSync(), contains('Expected: <2>'));
+    expect(File('${fixture.root}/${lines[failure + 1].trim()}').readAsStringSync(), contains('Expected: <2>'));
 
     final long = await run(['--live=log']);
     expect(long.stdout, contains('sum of test time'));

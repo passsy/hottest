@@ -30,12 +30,10 @@ void main() {
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 1, failed: 2);
     expect(watch.log, contains('✗ test/a_test.dart:5 "a"'));
-    expect(watch.log, contains('  Expected: <2>\n    Actual: <1>\n'));
     final path = RegExp(r'build/hottest/failures/\S+__a_\w+\.log').firstMatch(watch.log)![0]!;
-    expect(File('${fixture.root}/$path').readAsStringSync(), contains('#0'));
-    // Once, without stack traces and hints for a keyboard.
-    expect('Expected: <2>'.allMatches(watch.log), hasLength(2), reason: watch.log);
-    for (final noise in ['#0', 'Enter', 'cores', 'fixed', '\x1B']) {
+    expect(File('${fixture.root}/$path').readAsStringSync(), allOf(contains('Expected: <2>'), contains('#0')));
+    // Without the errors and hints for a keyboard.
+    for (final noise in ['Expected', '#0', 'Enter', 'cores', 'fixed', '\x1B']) {
       expect(watch.log.split('Watch started').last, isNot(contains(noise)));
     }
     await watch.next('Watching ');

@@ -239,7 +239,7 @@ void main() {
           pool: const PoolId(0),
           expected: Duration.zero,
           errors: [
-            '${[for (var i = 0; i < 20; i++) 'line $i'].join('\n')}\n\n#0 fail (package:matcher/a.dart:1:2)\n#1 main (file:///p/test/a_test.dart:7:3)',
+            'Expected: 1\n  Actual: 2\n\n#0 fail (package:matcher/a.dart:1:2)\n#1 main (file:///p/test/a_test.dart:7:3)',
           ],
           failureLog: 'build/a.log',
         )
@@ -247,8 +247,6 @@ void main() {
       expect(await output(), [
         '0/2 done, 0 failed, 1 running  (10.0s)',
         '✗ test/a_test.dart:7 "breaks" (1.2s)',
-        for (var i = 0; i < 11; i++) '  line $i',
-        '  …',
         '  build/a.log',
       ]);
     });

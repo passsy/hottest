@@ -339,12 +339,10 @@ In an interactive terminal, exited workers disappear from the table and count to
 
 Each failure shows up above the live view as one line with a link to its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. The recheck of a failed test gets its own `.recheck.log`. A new run empties the folder, and `--watch` removes the logs of a test once it passes.
 
-When the output is redirected, hottest prints a short log for scripts and coding agents, unless `CI` is set. A failure is its line in the test, the error and the log file with the rest. Startup steps get a line when they take 2 s or more, and longer runs one every 10 s with how far they are:
+When the output is redirected, hottest prints a short log for scripts and coding agents, unless `CI` is set. A failure is the test and its log file, which has the errors, the output and a command to rerun it. Startup steps get a line when they take 2 s or more, and longer runs one every 10 s with how far they are:
 
 ```
 ✗ test/cart_test.dart:14 "total adds the shipping" (8ms)
-  Expected: <12>
-    Actual: <10>
   build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
 ✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
 ```
@@ -354,8 +352,6 @@ With `--watch`, it also says when a run starts and ends, and what is fixed. Save
 ```
 12:16:12  cart.dart changed (compiled in 7ms, reloaded in 151ms)
 ✗ test/cart_test.dart:14 "total adds the shipping" (8ms)
-  Expected: <12>
-    Actual: <10>
   build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
 fixed: 3 in test/cart_test.dart
 still failing: 1 in test/cart_test.dart
