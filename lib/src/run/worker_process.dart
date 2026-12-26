@@ -46,6 +46,10 @@ class Worker {
   Worker._(this.id, this._process, Set<String>? files, {bool customProfilePeriod = false})
     : _hasCustomProfilePeriod = customProfilePeriod {
     _running.add(this);
+    if (_quitting) {
+      // Started while killAll looked for the others.
+      _process.kill(ProcessSignal.sigkill);
+    }
     // A worker that exits on its own before its exit code arrives closes the
     // pipe under the next command, like EXIT at the end of a run. Its exit
     // code tells, the write error would crash hottest after all tests passed.
@@ -69,6 +73,10 @@ class Worker {
         stdoutDone.future,
         stderrDone.future,
       ]).timeout(const Duration(seconds: 2), onTimeout: () => []);
+      if (_quitting) {
+        // No crash to report or to replace, hottest ends.
+        return;
+      }
       // Exited in the tearDownAll of a file, after the results of its
       // tests: they stand. The tests still waiting never started.
       final tearingDown = _killed ? null : _tearingDown;
@@ -647,9 +655,18 @@ class Worker {
   /// The workers whose process runs, of all pools.
   static final _running = <Worker>{};
 
+  /// Since [killAll], a worker that exits is not reported or replaced.
+  static bool _quitting = false;
+
   /// Kills all workers and what their tests started, before hottest ends in
   /// the middle of a run. A blocked worker would not notice that it is gone.
-  static Future<void> killAll() => killTrees([for (final worker in _running) worker._process.pid]);
+  ///
+  /// Ctrl+C in a terminal interrupts the workers too. When one exits before
+  /// this looks, what its tests started and ignores the interrupt runs on.
+  static Future<void> killAll() {
+    _quitting = true;
+    return killTrees([for (final worker in _running) worker._process.pid]);
+  }
 
   /// Kills the worker and what its tests started.
   Future<void> kill() async {
