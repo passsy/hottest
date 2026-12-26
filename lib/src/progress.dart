@@ -393,6 +393,17 @@ void warn(String line) {
   prompt?.show(prompt._text);
 }
 
+/// The progress of the tests on screen.
+LiveProgress? _liveProgress;
+
+/// Removes what is only on screen for now, before the process ends in the
+/// middle of it.
+void clearScreen() {
+  _active?.clear();
+  _visiblePrompt?.hide();
+  _liveProgress?.done();
+}
+
 /// The prompt on screen, which [warn] steps around.
 WatchPrompt? _visiblePrompt;
 
@@ -462,6 +473,7 @@ class WatchPrompt {
 /// place. Failures are printed above it as they happen.
 class LiveProgress implements Progress {
   LiveProgress(this._out, {required this.workers}) : _start = DateTime.now() {
+    _liveProgress = this;
     _out.write(_hideCursor);
     _timer = Timer.periodic(const Duration(milliseconds: 200), (_) => _render());
   }
@@ -565,6 +577,9 @@ class LiveProgress implements Progress {
       return;
     }
     _isDone = true;
+    if (identical(_liveProgress, this)) {
+      _liveProgress = null;
+    }
     _timer?.cancel();
     _clear();
     _out.write(_showCursor);

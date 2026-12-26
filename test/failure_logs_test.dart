@@ -286,7 +286,9 @@ void main() => test('breaks', () => expect(2, 2));
       // The prompt of the first round was erased before the second one.
       expect(watch.raw, matches(RegExp(r'Watching fixture[^\n]*\r?\n\r\x1B\[2A\x1B\[J')));
 
-      await watch.quit();
+      await watch.waitFor('Watching fixture (');
+      expect(await watch.interrupt(), 130, reason: watch.plain);
+      expect(watch.raw, endsWith('A\x1B[J'), reason: 'the prompt is gone');
     }, testOn: 'posix');
   });
 }
@@ -298,7 +300,11 @@ import fcntl, os, pty, select, struct, subprocess, sys, termios
 
 m, s = pty.openpty()
 fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True)
+def control():
+    # Ctrl+C only interrupts the processes of a controlling terminal.
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True, preexec_fn=control)
 os.close(s)
 stdin_fd = sys.stdin.fileno()
 stdin_open = True
@@ -424,9 +430,10 @@ class _PtySession {
     }
   }
 
-  Future<void> quit() async {
-    _process.stdin.writeln('q');
-    await _process.exitCode.timeout(const Duration(seconds: 20));
+  /// Presses Ctrl+C once.
+  Future<int> interrupt() {
+    _process.stdin.write('\x03');
+    return _process.exitCode.timeout(const Duration(seconds: 20));
   }
 
   Future<void> kill() async {

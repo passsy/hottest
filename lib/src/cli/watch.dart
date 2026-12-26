@@ -38,6 +38,17 @@ Future<void> runWatch(Options options) async {
   final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen(null)..pause();
   var filter = options.name;
   final dill = watchDill();
+  // Without waiting for the running tests, the terminal interrupts their
+  // workers too.
+  final interrupts = ProcessSignal.sigint.watch().listen((_) async {
+    try {
+      clearScreen();
+      deleteOwnKernels(dill);
+      await stdout.flush();
+    } finally {
+      exit(130);
+    }
+  });
   var isRestart = false;
   while (true) {
     ({String? filter, bool restart}) session;
@@ -45,6 +56,7 @@ Future<void> runWatch(Options options) async {
       session = await watchSession(options, input, filter, dill);
     } on CompileError catch (error) {
       if (!isRestart) {
+        await interrupts.cancel();
         rethrow;
       }
       stdout.writeln('$error\ncompile failed, fix the error and press Enter. q quits.');
@@ -54,18 +66,25 @@ Future<void> runWatch(Options options) async {
     isRestart = true;
     filter = session.filter;
     if (!session.restart) {
-      if (dill.path != '$outDir/watch.dill') {
-        for (final file in dill.parent.listSync().whereType<File>()) {
-          if (file.path.startsWith(dill.path)) {
-            try {
-              file.deleteSync();
-            } on FileSystemException {
-              // A worker still maps it, the next session of this pid reuses it.
-            }
-          }
-        }
-      }
+      deleteOwnKernels(dill);
       exit(0);
+    }
+  }
+}
+
+/// Deletes the kernels of this process, unless the next session starts from
+/// them, see [watchDill].
+void deleteOwnKernels(File dill) {
+  if (dill.path == '$outDir/watch.dill') {
+    return;
+  }
+  for (final file in dill.parent.listSync().whereType<File>()) {
+    if (file.path.startsWith(dill.path)) {
+      try {
+        file.deleteSync();
+      } on FileSystemException {
+        // A worker still maps it, the next session of this pid reuses it.
+      }
     }
   }
 }
@@ -354,7 +373,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (isWatching && !done.isCompleted) {
       prompt.show(
         'Watching ${packageName()} (${watchedRoots.length} package roots). '
-        'Enter reruns, a + Enter runs all tests, q + Enter quits, any other text filters by name.',
+        'Enter reruns, a + Enter runs all tests, q + Enter or Ctrl+C quits, any other text filters by name.',
       );
     }
   }
