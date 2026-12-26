@@ -111,6 +111,8 @@ class SavedResults {
   final _unchanged = <String, _Run>{};
 
   void _load() {
+    // Also when another hottest deleted or damaged them.
+    _runs = {};
     try {
       final json = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
       if (json['version'] != _version) {
@@ -210,6 +212,7 @@ class SavedResults {
     }
     final outcomes = {for (final MapEntry(:key, :value) in results.entries) names[key]: value.outcome};
     final seen = <String>{};
+    final now = _ReadHashes(roots, notAfter: runStart.subtract(fileTimeLag));
     final lock = _lock();
     try {
       _record(
@@ -222,8 +225,8 @@ class SavedResults {
             if (!seen.add(name)) splitTestName(name).$1,
         },
         reads: reads,
-        now: _ReadHashes(roots, notAfter: runStart.subtract(_timeLag)),
-        nowDeclared: _ReadHashes(roots, notAfter: declareStart.subtract(_timeLag)),
+        now: now,
+        nowDeclared: declareStart == runStart ? now : _ReadHashes(roots, notAfter: declareStart.subtract(fileTimeLag)),
       );
     } finally {
       lock?.closeSync();
@@ -238,7 +241,7 @@ class SavedResults {
     required _ReadHashes now,
     required _ReadHashes nowDeclared,
   }) {
-    final before = _ReadHashes(roots);
+    final before = _ReadHashes(roots, known: now);
     final hasChanged = sources.changed().isNotEmpty;
     // Another hottest can have saved other files meanwhile.
     _load();
@@ -370,10 +373,6 @@ class UnchangedFiles {
   static String _count(int count, String what) => '$count $what${count == 1 ? '' : 's'}';
 }
 
-/// How much the time of a changed file can lag behind the clock. Windows tells
-/// whole seconds only.
-final _timeLag = Duration(milliseconds: Platform.isWindows ? 1000 : 20);
-
 /// The libraries that the build hooks built, see `buildNativeAssets`.
 List<String> _nativeLibraries() {
   final file = nativeAssetsFile;
@@ -460,16 +459,22 @@ class _Run {
 
 /// The state of what tests read, each looked at once.
 class _ReadHashes {
-  _ReadHashes(this._roots, {this.notAfter});
+  _ReadHashes(this._roots, {this.notAfter, this.known});
 
   final List<String> _roots;
 
   /// What changed from then on has no hash, nobody knows which state the test
   /// saw.
   final DateTime? notAfter;
+
+  /// Looked at files right now too, so what it has a hash of needs no second look.
+  final _ReadHashes? known;
   final _hashes = <(ReadKind, String), String?>{};
 
   String? of(ReadKind kind, String path) => _hashes.putIfAbsent((kind, path), () {
+    if (known?._hashes[(kind, path)] case final hash?) {
+      return hash;
+    }
     try {
       return switch (kind) {
         ReadKind.path => _file(path),
@@ -512,16 +517,22 @@ class _ReadHashes {
   }
 
   /// The names of the files and what is in them, as a test can read a file that
-  /// it got from a list without a read of its own.
+  /// it got from a list without a read of its own. Null when that includes
+  /// something outside the project, which can be any number of files.
   String? _entries(String path, {required bool isRecursive}) {
     final directory = Directory(path);
     if (!directory.existsSync()) {
       return _file(path);
     }
+    bool isElsewhere(String real) => !_roots.any((it) => real == it || real.startsWith(withSeparator(it)));
+    final realDirectory = realPath(path);
+    if (isElsewhere(realDirectory)) {
+      return null;
+    }
     final entries = <String>[];
     final open = [directory];
     // Symlinks can lead to a directory above.
-    final visited = {realPath(path)};
+    final visited = {realDirectory};
     while (open.isNotEmpty) {
       final it = open.removeLast();
       if (_isTooNew(it.statSync())) {
@@ -532,12 +543,20 @@ class _ReadHashes {
         if (!isVisibleBelow(path, entity.path, isDirectory: isDirectory) || !isReadInScope(entity.path, _roots)) {
           continue;
         }
-        final state = isDirectory ? '/' : of(ReadKind.path, entity.path);
+        final real = realPath(entity.path);
+        if (isElsewhere(real)) {
+          return null;
+        }
+        if (!isReadInScope(real, _roots)) {
+          // An output, through a symlink.
+          continue;
+        }
+        final state = isDirectory ? '$real/' : of(ReadKind.path, entity.path);
         if (state == null) {
           return null;
         }
         entries.add('${entity.path} $state');
-        if (isDirectory && isRecursive && visited.add(realPath(entity.path))) {
+        if (isDirectory && isRecursive && visited.add(real)) {
           open.add(Directory(entity.path));
         }
       }
@@ -676,7 +695,7 @@ class SourceHashes {
     if (_saved[path] case final saved? when saved.stamp == stamp) {
       return saved;
     }
-    final isRecent = !File(path).statSync().modified.isBefore(DateTime.now().subtract(_timeLag));
+    final isRecent = !File(path).statSync().modified.isBefore(DateTime.now().subtract(fileTimeLag));
     final Uint8List bytes;
     try {
       bytes = File(path).readAsBytesSync();
@@ -695,7 +714,9 @@ class SourceHashes {
   }
 
   /// Up to the first semicolon that is not in a comment.
-  static final _directive = RegExp(r'\b(?:import|export|part)\b(?:/\*[\s\S]*?\*/|//[^\n]*\n|/(?![/*])|[^;/])*;');
+  static final _directive = RegExp(
+    r'\b(?:import|export|part)\b(?:/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n|/(?![/*])|[^;/])*;',
+  );
 
   /// Consumes only the first quote, an apostrophe in a comment hides nothing.
   static final _string = RegExp(r'''(['"])(?=([^'"\n]+)\1)''');

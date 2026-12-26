@@ -22,6 +22,20 @@ String? compileFingerprint(File sourcesFile, List<String> compileFlags) {
   return inputs.join('\n');
 }
 
+/// How much the time of a changed file can lag behind the clock. Windows tells
+/// whole seconds only.
+final fileTimeLag = Duration(milliseconds: Platform.isWindows ? 1000 : 20);
+
+/// Whether a source changed since the compile started at [compileStart]. The
+/// compiler can have read it before, which its stamp does not show.
+bool changedWhileCompiling(File sourcesFile, DateTime compileStart) {
+  final generated = Directory(outDir).absolute.path;
+  return sourcesFile
+      .readAsLinesSync()
+      .where((it) => it.isNotEmpty && !it.startsWith(generated))
+      .any((it) => !File(it).statSync().modified.isBefore(compileStart.subtract(fileTimeLag)));
+}
+
 /// Size and modification time, or `missing` for a deleted file.
 String fileStamp(File file) {
   final stat = file.statSync();

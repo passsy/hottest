@@ -220,6 +220,69 @@ void main() => test('it', () {
       skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null,
     );
 
+    test(
+      'for a listed symlink that leads to another directory',
+      () async {
+        final fixture = await _fixture();
+        fixture
+          ..write('data/a/it.txt', '1')
+          ..write('data/b/it.txt', '2');
+        final link = Link('${fixture.root}/data/link')..createSync('a');
+        await expectNoticed(fixture, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('it', () {
+  final files = Directory('data').listSync(recursive: true).whereType<File>();
+  final linked = files.singleWhere((it) => it.path.contains('link'));
+  expect(linked.readAsStringSync(), '1');
+});
+''', () => link.updateSync('b'));
+      },
+      skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null,
+    );
+
+    test(
+      'that listed a directory with a symlink out of the project',
+      () async {
+        final fixture = await _fixture();
+        final outside = Directory('${fixture.temp.path}/outside')..createSync();
+        Directory('${fixture.root}/data').createSync();
+        Link('${fixture.root}/data/link').createSync(outside.path);
+        fixture.write('test/it_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('lists', () {
+  recordRun('lists');
+  Directory('data').listSync(recursive: true);
+});
+''');
+        for (var i = 0; i < 2; i++) {
+          final run = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+          expect(run.exitCode, 0, reason: run.combined);
+          expect(fixture.runCounts().keys, ['lists']);
+        }
+      },
+      skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null,
+    );
+
+    test('with a new compile for a source that changed while the last one compiled', () async {
+      final fixture = await _fixture();
+      final number = File('${fixture.root}/lib/number.dart');
+      // Both writes have the same time and size, like two within one tick.
+      final time = DateTime.now().add(const Duration(hours: 1));
+      number.setLastModifiedSync(time);
+      final first = await _run(fixture, ['--skip-unchanged', 'test/imports_test.dart']);
+      expect(first.exitCode, 0, reason: first.combined);
+      number
+        ..writeAsStringSync('const number = 2;\n')
+        ..setLastModifiedSync(time);
+      final next = await _run(fixture, ['--skip-unchanged', 'test/imports_test.dart']);
+      expect(next.exitCode, 1, reason: next.combined);
+    });
+
     test('for another order of the tests', () async {
       await expectNoticed(
         await _fixture(),
@@ -642,6 +705,13 @@ void main() => test('slow', () async {
         expect(hash(), before);
       });
     }
+
+    test('finds imports fast next to many comments', () {
+      write('a_test.dart', "import 'used.dart';\n// import\n${'/* a * b */ /' * 20000}");
+      final watch = Stopwatch()..start();
+      sources.refresh([path('a_test.dart')]);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
 
     test('covers a file that is missing first', () {
       write('a_test.dart', "import 'later.dart';");

@@ -165,12 +165,18 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
+    final compileStart = DateTime.now();
     final compiled = await compileTestFiles(sdk, dill, options, testFiles);
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
-    fingerprintFile.writeAsStringSync(compileFingerprint(sourcesFile, compileFlags(sdk, options))!);
+    // Only the flags make the next run compile again.
+    fingerprintFile.writeAsStringSync(
+      changedWhileCompiling(sourcesFile, compileStart)
+          ? flags
+          : compileFingerprint(sourcesFile, compileFlags(sdk, options))!,
+    );
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
