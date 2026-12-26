@@ -40,7 +40,12 @@ Future<void> runWatch(Options options) async {
   var filter = options.name;
   final dill = watchDill();
   // Without waiting for the running tests.
+  var isQuitting = false;
   Future<void> quitNow(int code) async {
+    if (isQuitting) {
+      return;
+    }
+    isQuitting = true;
     try {
       clearScreen();
       if (!isInteractiveTerminal()) {
@@ -168,14 +173,14 @@ bool isWatchRunning() {
   if (!lock.existsSync()) {
     return false;
   }
-  final file = lock.openSync(mode: FileMode.append);
+  RandomAccessFile? file;
   try {
-    file.lockSync();
+    (file = lock.openSync(mode: FileMode.append)).lockSync();
     return false;
   } on FileSystemException {
     return true;
   } finally {
-    file.closeSync();
+    file?.closeSync();
   }
 }
 
@@ -236,6 +241,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final analysis = analysisFor(sdk)..warmUp();
   status.show('compiling ${testFiles.length} test files');
   final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
+  saved.sources.settle();
   status.clear();
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
   reportBroken(broken);
@@ -246,7 +252,6 @@ Future<({String? filter, bool restart})> _watchSession(
   // The compiled content of the project's files, path dependencies
   // included, to see what a change does to variables hot reload keeps.
   // The pub cache and the SDK would cost too much memory.
-  final project = '${Directory.current.path}${Platform.pathSeparator}';
   final compiled = <String, String>{};
   // Those that start another Dart program.
   final starters = <String>{};
@@ -279,7 +284,7 @@ Future<({String? filter, bool restart})> _watchSession(
     compiled.removeWhere((path, _) => !sources.contains(path));
     starters.removeWhere((path) => !sources.contains(path));
     for (final path in sources.difference(compiled.keys.toSet())) {
-      final isOwn = path.startsWith(project) || !isPinnedPath(path, sdk);
+      final isOwn = !isPinnedPath(path, sdk);
       if (isOwn && !path.startsWith(generatedDirectory)) {
         if (_contentOf(path) case final source?) {
           remember(path, source);
@@ -304,6 +309,7 @@ Future<({String? filter, bool restart})> _watchSession(
     timelineClock: options.timelinePath == null ? null : stopwatch,
   );
   runWindows.startDeclaring();
+  var declareStart = DateTime.now();
   var names = await pool.start().whenComplete(runWindows.endDeclaring);
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
@@ -621,18 +627,20 @@ Future<({String? filter, bool restart})> _watchSession(
     );
   }
 
-  void saveResults(Map<int, TestResult> results, Set<String> uncertain, {bool isStopped = false}) {
+  var isStopped = false;
+  void saveResults(Map<int, TestResult> results, Set<String> uncertain) {
     // After a failed compile the workers still have the code before.
     if (pending.isNotEmpty) {
       return;
     }
-    final ran = {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome};
     saved.record(
-      declared: testsByFile(names)..removeWhere((_, tests) => isStopped && !tests.any(ran.containsKey)),
-      results: ran,
+      names: names,
+      results: results,
       uncertain: {...pool.undeclarable.keys, ...uncertain},
       reads: reads,
       runStart: runStart,
+      declareStart: declareStart,
+      isStopped: isStopped,
     );
   }
 
@@ -665,7 +673,8 @@ Future<({String? filter, bool restart})> _watchSession(
     final cancellation = RunCancellation();
     activeRun = cancellation;
     _stopRun = () {
-      saveResults(pool.finishedResults, takeTearDownFailures().keys.toSet(), isStopped: true);
+      isStopped = true;
+      saveResults(pool.finishedResults, {...takeTearDownFailures().keys, ...tearDownCrashes.map((it) => it.file)});
       return pool.describeStopped();
     };
     final Map<int, TestResult> results;
@@ -720,7 +729,9 @@ Future<({String? filter, bool restart})> _watchSession(
         failureLogs.clearTearDown(file);
       }
     }
-    saveResults(results, {...tearDownFailures.keys, ...crashedTearDowns});
+    if (!isStopped) {
+      saveResults(results, {...tearDownFailures.keys, ...crashedTearDowns});
+    }
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;
@@ -919,6 +930,7 @@ Future<({String? filter, bool restart})> _watchSession(
   /// changed. False when the session needs to restart for it.
   Future<bool> redeclare() async {
     runWindows.startDeclaring();
+    declareStart = DateTime.now();
     try {
       if (needsNewWorkers) {
         needsNewWorkers = false;
@@ -1233,6 +1245,7 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         final stopwatch = Stopwatch()..start();
         final delta = await compiler.recompile(entry, [for (final path in paths) ...urisOf(path)]);
+        saved.sources.settle();
         if (delta == null) {
           // The program still imports it when it imports a change.
           if (gone.isNotEmpty && hasOtherTestFiles) {

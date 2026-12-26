@@ -100,7 +100,7 @@ class WorkerPool {
   /// the files that still run, or whose tearDownAll might.
   Map<int, TestResult> get finishedResults {
     final open = {
-      for (final worker in {..._workers, ..._allWorkers.skip(_workersBefore)}) ?worker.openFile,
+      for (final worker in {..._workers, ..._allWorkers.skip(_workersBefore)}) ...worker.openFiles,
     };
     return {
       for (final MapEntry(key: index, value: result) in _results.entries)
@@ -867,6 +867,9 @@ class WorkerPool {
             rampUp();
           }
           worker.enginesSpawned += isolation == Isolation.test ? batch.length : (worker.lastFile == batchFile ? 0 : 1);
+          if (worker.lastFile != batchFile) {
+            worker.previousFile = worker.lastFile;
+          }
           worker.lastFile = batchFile;
           final pending = worker.runBatch(batch.map(_address).toList());
           var hung = false;

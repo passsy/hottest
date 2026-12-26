@@ -44,6 +44,14 @@ String assetFingerprint() {
   ].join('\n');
 }
 
+/// The [assetFingerprint] of the last bundle, empty without one.
+String bundledFingerprint() {
+  final file = File(_bundledFingerprintPath);
+  return file.existsSync() ? file.readAsStringSync() : '';
+}
+
+const _bundledFingerprintPath = '$outDir/assets.fingerprint';
+
 /// Bundles the assets into [testAssetsDirectory] when they changed since the last
 /// bundle. True when it bundled.
 ///
@@ -53,8 +61,8 @@ Future<bool> ensureTestAssets(Sdk sdk) async {
   if (!sdk.isFlutter) {
     return false;
   }
-  final fingerprintFile = File('$outDir/assets.fingerprint');
-  final isUpToDate = fingerprintFile.existsSync() && fingerprintFile.readAsStringSync() == assetFingerprint();
+  final fingerprintFile = File(_bundledFingerprintPath);
+  final isUpToDate = bundledFingerprint() == assetFingerprint();
   if (isUpToDate) {
     return false;
   }
