@@ -226,7 +226,10 @@ void main() {
     expect(lines.skip(failure), [
       matches(r'^✗ test/fail_test\.dart:4 "breaks" \(.+\)$'),
       startsWith('  build/hottest/failures/test_fail_test__breaks_'),
-      matches(r'^Result: ✗ 1 failed  ✓ 1 passed  in .+, now running the failed test alone to see if it is flaky$'),
+      matches(
+        '^Result: ✗ 1 failed  ✓ 1 passed  in .+, '
+        r'now running the failed test alone to see if it is flaky \(--isolation=test skips this\)$',
+      ),
       matches(r'^✗ test/fail_test\.dart:4 "breaks" failed again \(.+\)$'),
       lines[failure + 1],
       matches('^✗ 1 failed  ✓ 1 passed  in .+ on 1 workers\$'),

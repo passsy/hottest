@@ -123,7 +123,7 @@ String resultBeforeReruns({
   final next = failed == 1
       ? 'now running the failed test alone to see if it is flaky'
       : 'now running the $failed failed tests alone to find flaky ones';
-  return 'Result: $counts, $next';
+  return 'Result: $counts, $next (--isolation=test skips this)';
 }
 
 /// A test name in quotes, to tell it from the text around it.
@@ -394,7 +394,8 @@ class ShortLogProgress extends LogProgress {
 
   @override
   void reportCounts() {
-    if (_state.total == 0 || _state.done == _state.total && _running.isEmpty) {
+    // Once all are done only failed tests run again, which the result says.
+    if (_state.done == _state.total) {
       return;
     }
     final left = _remaining(_state);

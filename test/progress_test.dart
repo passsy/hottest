@@ -243,11 +243,25 @@ void main() {
           ],
           failureLog: 'build/a.log',
         )
+        ..tick()
+        ..finished(
+          const WorkerId(3),
+          'test/a_test.dart',
+          'passes',
+          TestOutcome.passed,
+          Duration.zero,
+          pool: const PoolId(0),
+          expected: Duration.zero,
+        )
+        // All are done, only the failed one runs again.
+        ..busy(const WorkerId(3), 'test/a_test.dart', 'recheck')
+        ..tick()
         ..done();
       expect(await output(), [
         '0/2 done, 0 failed, 1 running  (10.0s)',
         '✗ test/a_test.dart:7 "breaks" (1.2s)',
         '  build/a.log',
+        '1/2 done, 1 failed, 0 running  ~1.2s left  (10.0s)',
       ]);
     });
 

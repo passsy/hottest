@@ -344,7 +344,7 @@ When the output is redirected, hottest prints a short log for scripts and coding
 ```
 ✗ test/cart_test.dart:14 "total adds the shipping" (8ms)
   build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
-Result: ✗ 1 failed  ✓ 95 passed  in 1.8s, now running the failed test alone to see if it is flaky
+Result: ✗ 1 failed  ✓ 95 passed  in 1.8s, now running the failed test alone to see if it is flaky (--isolation=test skips this)
 ✗ test/cart_test.dart:14 "total adds the shipping" failed again (9ms)
   build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
 ✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
