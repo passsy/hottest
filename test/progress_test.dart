@@ -251,6 +251,22 @@ void main() {
       ]);
     });
 
+    test('in a pipe, it names only a test that runs longer than usual', () async {
+      final log = ShortLogProgress(sink, now: () => clock)
+        ..started(const WorkerId(3), 'a_test.dart', 'slow', expected: const Duration(seconds: 50))
+        ..started(const WorkerId(4), 'a_test.dart', 'hangs');
+      for (var i = 0; i < 4; i++) {
+        clock = clock.add(const Duration(seconds: 30));
+        log.reportSlow();
+      }
+      log.done();
+      expect(await output(), [
+        for (final it in ['30.0s', '1m00s', '1m30s']) '⏳ still running after $it: a_test.dart "hangs" (worker 4)',
+        '⏳ still running after 2m00s: a_test.dart "slow" (worker 3)',
+        '⏳ still running after 2m00s: a_test.dart "hangs" (worker 4)',
+      ]);
+    });
+
     test('in a pipe, it says what is fixed as soon as it is, also after an interrupted run', () async {
       final known = KnownFailures();
       Future<void> run(Map<String, TestOutcome> outcomes) async {

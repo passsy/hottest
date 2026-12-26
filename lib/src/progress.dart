@@ -18,7 +18,7 @@ abstract interface class Progress {
   void queued(PoolId pool, int count, Duration expected, int workers);
 
   /// [worker] started the test [name] of [file].
-  void started(WorkerId worker, String file, String name);
+  void started(WorkerId worker, String file, String name, {Duration expected = Duration.zero});
 
   /// [worker] does [what] with [file], which is no test.
   void busy(WorkerId worker, String file, String what);
@@ -166,7 +166,12 @@ class LogProgress implements Progress {
   }
 
   @override
-  void started(WorkerId worker, String file, String name) => busy(worker, file, quoteTestName(name));
+  void started(WorkerId worker, String file, String name, {Duration expected = Duration.zero}) {
+    _running[worker] = _SlowTest(
+      RunningTest(file: file, name: quoteTestName(name), since: now()),
+      expected: expected,
+    );
+  }
 
   @override
   void busy(WorkerId worker, String file, String what) {
@@ -211,17 +216,20 @@ class LogProgress implements Progress {
     );
   }
 
-  /// Prints the tests that run longer than [slowAfter], again each
+  /// When a test that should take [expected] runs long.
+  Duration slowFrom(Duration expected) => slowAfter;
+
+  /// Prints the tests that run longer than [slowFrom], again each
   /// [slowEvery].
   void reportSlow() {
     final at = now();
     for (final MapEntry(key: worker, value: slow) in _running.entries.toList()) {
       final test = slow.test;
       final took = at.difference(test.since);
-      if (took < slowAfter + slowEvery * slow.lines) {
+      if (took < slowFrom(slow.expected) + slowEvery * slow.lines) {
         continue;
       }
-      _running[worker] = _SlowTest(test, lines: slow.lines + 1);
+      _running[worker] = _SlowTest(test, expected: slow.expected, lines: slow.lines + 1);
       message('⏳ still running after ${formatDuration(took)}: ${test.file} ${test.name} (worker $worker)');
     }
   }
@@ -295,11 +303,19 @@ class LogProgress implements Progress {
 /// The log in a pipe or file, which scripts and coding agents read.
 ///
 /// A failure is its name and its log file, which has the errors and output. Counts come only every
-/// ten seconds. The end of a run is up to the caller, `--watch` says `done:`.
+/// thirty seconds. The end of a run is up to the caller, `--watch` says `done:`.
 class ShortLogProgress extends LogProgress {
   ShortLogProgress(super._out, {super.now, KnownFailures? known})
     : _known = known ?? knownFailures,
-      super(interval: const Duration(seconds: 10));
+      super(
+        interval: const Duration(seconds: 30),
+        slowAfter: const Duration(seconds: 30),
+        slowEvery: const Duration(seconds: 30),
+      );
+
+  /// A test that always takes long is no news.
+  @override
+  Duration slowFrom(Duration expected) => expected * 2 > slowAfter ? expected * 2 : slowAfter;
 
   final KnownFailures _known;
 
@@ -649,7 +665,7 @@ class LiveProgress implements Progress {
   }
 
   @override
-  void started(WorkerId worker, String file, String name) {
+  void started(WorkerId worker, String file, String name, {Duration expected = Duration.zero}) {
     state.running[worker.value] = RunningTest(file: file, name: quoteTestName(name), since: DateTime.now());
   }
 
@@ -865,9 +881,12 @@ class RunningTest {
 
 /// A test [LogProgress] names while it runs too long.
 class _SlowTest {
-  const _SlowTest(this.test, {this.lines = 0});
+  const _SlowTest(this.test, {this.expected = Duration.zero, this.lines = 0});
 
   final RunningTest test;
+
+  /// How long it took before, zero when unknown.
+  final Duration expected;
 
   /// How many lines said that it still runs.
   final int lines;

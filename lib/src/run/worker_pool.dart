@@ -880,7 +880,7 @@ class WorkerPool {
               final index = batch[i];
               final (file, name) = splitTestName(names[index]);
               live?.timeline?.start(slot);
-              progress.started(worker.id, file, name);
+              progress.started(worker.id, file, name, expected: expected(index));
               final spanStartUs = timelineClock?.elapsedMicroseconds;
               final roundTrip = Stopwatch()..start();
               TestResult onHung(Duration limit) {
