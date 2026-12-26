@@ -39,13 +39,14 @@ abstract interface class Progress {
   });
 
   /// Records the outcome of a file-isolation recheck above the live view,
-  /// linking to its separate [failureLog].
+  /// linking to its [failureLog]. [errors] say why it failed again.
   void rechecked(
     String file,
     String name, {
     required String status,
     required Duration took,
     required bool flaky,
+    List<String> errors = const [],
     String? failureLog,
   });
 
@@ -97,7 +98,7 @@ String summaryLine({
   required int skipped,
   required Duration took,
   int flaky = 0,
-  required int workers,
+  int? workers,
   required bool color,
 }) {
   String paint(String code, String text) => color ? '$code$text$_reset' : text;
@@ -106,8 +107,23 @@ String summaryLine({
     paint(_green, '✓ $passed passed'),
     if (skipped > 0) paint(_yellow, '○ $skipped skipped'),
     if (flaky > 0) paint(_yellow, '⚠ $flaky flaky'),
-    paint(_dim, 'in ${formatDuration(took)} on $workers workers'),
+    paint(_dim, 'in ${formatDuration(took)}${workers == null ? '' : ' on $workers workers'}'),
   ].join('  ');
+}
+
+/// What is known once all tests ran, before the [failed] ones run again alone.
+String resultBeforeReruns({
+  required int passed,
+  required int failed,
+  required int skipped,
+  required Duration took,
+  required bool color,
+}) {
+  final counts = summaryLine(passed: passed, failed: failed, skipped: skipped, took: took, color: color);
+  final next = failed == 1
+      ? 'now running the failed test alone to see if it is flaky'
+      : 'now running the $failed failed tests alone to find flaky ones';
+  return 'Result: $counts, $next';
 }
 
 /// A test name in quotes, to tell it from the text around it.
@@ -268,6 +284,7 @@ class LogProgress implements Progress {
     required String status,
     required Duration took,
     required bool flaky,
+    List<String> errors = const [],
     String? failureLog,
   }) {}
 
@@ -403,14 +420,17 @@ class ShortLogProgress extends LogProgress {
     required String status,
     required Duration took,
     required bool flaky,
+    List<String> errors = const [],
     String? failureLog,
   }) {
     if (flaky) {
       _known.byFile[file]?.remove(name);
     }
-    // That it failed again is no news.
-    if (status != 'recheck failed') {
-      message('⚠ $file ${quoteTestName(name)} $status${failureLog == null ? '' : '\n  $failureLog'}');
+    final line = lineInFile(file, errors);
+    final test = '$file${line == null ? '' : ':$line'} ${quoteTestName(name)}';
+    message('${status == 'failed again' ? '✗' : '⚠'} $test $status (${formatDuration(took)})');
+    if (failureLog != null) {
+      message('  $failureLog');
     }
   }
 
@@ -705,6 +725,7 @@ class LiveProgress implements Progress {
     required String status,
     required Duration took,
     required bool flaky,
+    List<String> errors = const [],
     String? failureLog,
   }) {
     final badge = flaky ? '$_yellow⚠ $status$_reset' : '$_red✗$_reset';

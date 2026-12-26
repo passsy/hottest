@@ -32,6 +32,27 @@ void main() {
       }
     });
 
+    test('a recheck with other errors gets its own log', () {
+      final dir = Directory.systemTemp.createTempSync('hottest_recheck_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final logs = FailureLogs(directory: dir.path);
+      const test = 'test/a_test.dart breaks';
+      final original = TestResult(1, const ['first'], null);
+      final log = logs.writeFailure(fullName: test, result: original, isolation: Isolation.file, flutter: false);
+      String recheck(List<String> errors) => logs.writeRecheck(
+        fullName: test,
+        retry: TestResult(1, errors, null),
+        flutter: false,
+        becameFlaky: false,
+        passedAlone: false,
+        original: original,
+      );
+      expect(recheck(['other']), endsWith('.recheck.log'));
+      expect(File(log).readAsStringSync(), isNot(contains('failed again')));
+      expect(recheck(['first']), log);
+      expect(File(log).readAsStringSync(), contains('failed again'));
+    });
+
     test('writes failure and separate recheck file, and clears both on pass', () {
       logs.clearAll();
       final dir = Directory('${temp.path}/failures');
@@ -205,9 +226,15 @@ void main() {
     expect(lines.skip(failure), [
       matches(r'^✗ test/fail_test\.dart:4 "breaks" \(.+\)$'),
       startsWith('  build/hottest/failures/test_fail_test__breaks_'),
+      matches(r'^Result: ✗ 1 failed  ✓ 1 passed  in .+, now running the failed test alone to see if it is flaky$'),
+      matches(r'^✗ test/fail_test\.dart:4 "breaks" failed again \(.+\)$'),
+      lines[failure + 1],
       matches('^✗ 1 failed  ✓ 1 passed  in .+ on 1 workers\$'),
     ]);
-    expect(File('${fixture.root}/${lines[failure + 1].trim()}').readAsStringSync(), contains('Expected: <2>'));
+    expect(
+      File('${fixture.root}/${lines[failure + 1].trim()}').readAsStringSync(),
+      allOf(contains('Expected: <2>'), contains('FAILED, and failed again when run alone')),
+    );
 
     final long = await run(['--live=log']);
     expect(long.stdout, contains('sum of test time'));
@@ -269,21 +296,17 @@ void main() => test('breaks', () {
       final failuresDir = Directory('${fixture.root}/build/hottest/failures');
       expect(failuresDir.existsSync(), isTrue);
       final logFiles = failuresDir.listSync().whereType<File>().toList();
-      // Both fail_test and flaky_test have a primary .log AND a .recheck.log.
+      // Only the recheck of flaky_test tells something new.
       expect(
         logFiles.where((f) => f.path.endsWith('.recheck.log')),
-        hasLength(2),
+        hasLength(1),
         reason: '${logFiles.map((f) => f.path)}',
       );
       expect(logFiles.where((f) => f.path.endsWith('.log') && !f.path.endsWith('.recheck.log')), hasLength(2));
 
       final failLog = logFiles.singleWhere((f) => f.path.contains('fail_test') && !f.path.endsWith('.recheck.log'));
       expect(failLog.readAsStringSync(), allOf(contains('FAIL_ERROR_MARKER'), contains('FAIL_STDOUT_MARKER')));
-      final failRecheck = logFiles.singleWhere((f) => f.path.contains('fail_test') && f.path.endsWith('.recheck.log'));
-      expect(
-        failRecheck.readAsStringSync(),
-        allOf(contains('FAILED ON RECHECK'), contains('FAIL_ERROR_MARKER'), contains('FAIL_STDOUT_MARKER')),
-      );
+      expect(failLog.readAsStringSync(), contains('FAILED, and failed again when run alone'));
       final flakyRecheck = logFiles.singleWhere(
         (f) => f.path.contains('flaky_test') && f.path.endsWith('.recheck.log'),
       );

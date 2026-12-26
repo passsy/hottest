@@ -337,15 +337,20 @@ In an interactive terminal, exited workers disappear from the table and count to
 
 **CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. It counts hottest and its workers. `machine 78%` next to it is the whole machine, with other apps and the processes your tests start, or the container when it has a CPU limit. Scaling goes by that number. When the worker count changes, the view shows the reason for 10 seconds. Memory is shown in GB—physical footprint on macOS (including compressed pages, like Activity Monitor), the larger of working set and private commit on Windows, and resident memory (RSS) on Linux. The total includes the coordinator and all sampled workers, so shared pages can count more than once. **AGE** is the time spent on the current test (shown on wider terminals).
 
-Each failure shows up above the live view as one line with a link to its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. The recheck of a failed test gets its own `.recheck.log`. A new run empties the folder, and `--watch` removes the logs of a test once it passes.
+Each failure shows up above the live view as one line with a link to its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. In `--isolation=file`, a failed test then runs again alone. Its log says when it failed again the same way, otherwise that run gets its own `.recheck.log`. A new run empties the folder, and `--watch` removes the logs of a test once it passes.
 
 When the output is redirected, hottest prints a short log for scripts and coding agents, unless `CI` is set. A failure is the test and its log file, which has the errors, the output and a command to rerun it. Startup steps get a line when they take 2 s or more, and longer runs one every 30 s with how far they are. A test gets one when it runs for more than 30 s and twice as long as usual:
 
 ```
 ✗ test/cart_test.dart:14 "total adds the shipping" (8ms)
   build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
+Result: ✗ 1 failed  ✓ 95 passed  in 1.8s, now running the failed test alone to see if it is flaky
+✗ test/cart_test.dart:14 "total adds the shipping" failed again (9ms)
+  build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
 ✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
 ```
+
+The `Result:` line comes once every test ran, before the failed ones run again alone. All failures are known by then, so there is no need to wait for the end.
 
 Coding agents should use `hottest --skip-unchanged --isolation=test` while they work on the code or run only some tests. It runs the tests of a file in parallel and does not run failed tests a second time. At the end, one `hottest --skip-unchanged` runs the tests of a file in order, like `flutter test`. Results of the two modes are kept apart.
 

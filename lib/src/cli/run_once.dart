@@ -266,7 +266,13 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         }
       }),
   ];
-  final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor, failureLogs: failureLogs);
+  final results = await pool.runAll(
+    names,
+    options.name,
+    resourceMonitor: resourceMonitor,
+    failureLogs: failureLogs,
+    clock: total,
+  );
   for (final it in interrupts) {
     await it.cancel();
   }

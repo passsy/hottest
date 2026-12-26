@@ -341,7 +341,8 @@ class WorkerPool {
   Set<String> _replacementShard(int slot) => _isolateFonts ? const {} : _shards[slot];
 
   /// Runs the tests of [names] that contain [filter], only those in [files]
-  /// when given.
+  /// when given. The [clock] of the whole run tells how long it took until the
+  /// failed tests run again.
   Future<Map<int, TestResult>> runAll(
     List<String> names,
     String? filter, {
@@ -350,7 +351,9 @@ class WorkerPool {
     RunCancellation? cancel,
     FileRunWindows? windows,
     FailureLogs? failureLogs,
+    Stopwatch? clock,
   }) async {
+    final total = clock ?? (Stopwatch()..start());
     final seed = _options.seed;
     if (seed != null) {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
@@ -394,6 +397,7 @@ class WorkerPool {
         cancel: cancel,
         windows: windows,
         failureLogs: failureLogs,
+        total: total,
       );
     } finally {
       progress.done();
@@ -412,6 +416,7 @@ class WorkerPool {
     RunCancellation? cancel,
     FileRunWindows? windows,
     FailureLogs? failureLogs,
+    required Stopwatch total,
   }) async {
     bool isCancelled() => cancel?.isCancelled ?? false;
     final selected = [
@@ -1121,6 +1126,16 @@ class WorkerPool {
       // retry's hits cannot hide hits from a later passing Phase-1 retry.
       final phase2Workers = <Worker>[];
       if (failedByFile.isNotEmpty && !isCancelled()) {
+        final skipped = results.values.where((it) => it.skipped).length;
+        progress.message(
+          resultBeforeReruns(
+            passed: results.length - failed.length - skipped,
+            failed: failed.length,
+            skipped: skipped,
+            took: total.elapsed,
+            color: isInteractiveTerminal(),
+          ),
+        );
         Future<void> withRetryWorker(
           String file,
           Future<bool> Function(Worker worker, int index) action,
@@ -1251,14 +1266,16 @@ class WorkerPool {
                         flutter: _sdk.isFlutter,
                         becameFlaky: false,
                         passedAlone: false,
+                        original: results[i],
                       );
                       if (recheckLog != null) {
                         progress.rechecked(
                           file,
                           testName,
-                          status: 'recheck failed',
+                          status: 'failed again',
                           took: Duration(milliseconds: retry.ms),
                           flaky: false,
+                          errors: retry.errors,
                           failureLog: recheckLog,
                         );
                       }
@@ -1340,14 +1357,16 @@ class WorkerPool {
                         flutter: _sdk.isFlutter,
                         becameFlaky: false,
                         passedAlone: false,
+                        original: results[i],
                       );
                       if (recheckLog != null) {
                         progress.rechecked(
                           file,
                           testName,
-                          status: 'recheck failed',
+                          status: 'failed again',
                           took: Duration(milliseconds: retry.ms),
                           flaky: false,
+                          errors: retry.errors,
                           failureLog: recheckLog,
                         );
                       }

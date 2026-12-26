@@ -680,6 +680,7 @@ Future<({String? filter, bool restart})> _watchSession(
               cancel: cancellation,
               windows: runWindows,
               failureLogs: failureLogs,
+              clock: stopwatch,
             )
             .whenComplete(monitor.stop),
       );
