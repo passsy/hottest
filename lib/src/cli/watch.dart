@@ -38,17 +38,23 @@ Future<void> runWatch(Options options) async {
   final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen(null)..pause();
   var filter = options.name;
   final dill = watchDill();
-  // Without waiting for the running tests, the terminal interrupts their
-  // workers too.
-  final interrupts = ProcessSignal.sigint.watch().listen((_) async {
+  // Without waiting for the running tests.
+  Future<void> quitNow(int code) async {
     try {
       clearScreen();
       deleteOwnKernels(dill);
+      await Worker.killAll();
       await stdout.flush();
     } finally {
-      exit(130);
+      exit(code);
     }
-  });
+  }
+
+  final interrupts = [
+    ProcessSignal.sigint.watch().listen((_) => quitNow(130)),
+    // Windows has none.
+    if (!Platform.isWindows) ProcessSignal.sigterm.watch().listen((_) => quitNow(143)),
+  ];
   var isRestart = false;
   while (true) {
     ({String? filter, bool restart}) session;
@@ -56,7 +62,9 @@ Future<void> runWatch(Options options) async {
       session = await watchSession(options, input, filter, dill);
     } on CompileError catch (error) {
       if (!isRestart) {
-        await interrupts.cancel();
+        for (final it in interrupts) {
+          await it.cancel();
+        }
         rethrow;
       }
       stdout.writeln('$error\ncompile failed, fix the error and press Enter. q quits.');
