@@ -60,7 +60,7 @@ class Fixture {
   static Future<String> _compileHottest() async {
     final directory = Directory('$_hottestRoot/build/e2e')..createSync(recursive: true);
     // Nothing tells when the last test is done, so the next run cleans up.
-    for (final kernel in directory.listSync().whereType<File>()) {
+    for (final kernel in directory.listSync().whereType<File>().where((it) => it.path.endsWith('.dill'))) {
       try {
         if (DateTime.now().difference(kernel.lastModifiedSync()) > const Duration(hours: 1)) {
           kernel.deleteSync();
@@ -272,7 +272,10 @@ void main() => test('none', () {
   void runFast() => delete('build/slow');
 
   /// Lets one `turn()` of the tests go on.
-  void release() => write('build/turn', '');
+  void release() {
+    // In one step, a test can delete it before a write.
+    File('$root/build/turn').createSync(recursive: true);
+  }
 
   /// Until a test recorded [name], returns all that ran since the last [runCounts].
   Future<Map<String, int>> waitForRun(String name) async {
@@ -511,8 +514,12 @@ class WatchSession {
       final reruns = await _fixture.waitForRun('none');
       _cursor = before;
       await next('  (filter: ');
+      // Another change can be part of the same run, with tests after this one,
+      // or the summary is that of a run before.
+      Fixture._addRuns(reruns, _fixture.runCounts());
+      final isOnlyChange = _lines.sublist(before, _cursor).contains('quiet.txt changed');
       Fixture._addRuns(runs, reruns);
-      if (reruns.length == 1) {
+      if (isOnlyChange && reruns.length == 1) {
         return runs..remove('none');
       }
     }

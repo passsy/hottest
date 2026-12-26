@@ -596,7 +596,8 @@ Future<void> main() async {
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 3);
     await watch.next('did not rerun, though ');
-    await watch.settle();
+    fixture.runCounts();
+    expect(await watch.settle(), isEmpty, reason: watch.log);
     // Not after a change of its code or with Enter either.
     fixture.write('lib/generated.dart', 'int generated() => 1; // edited\n');
     await watch.next('generated.dart: compiled');

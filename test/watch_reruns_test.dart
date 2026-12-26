@@ -162,7 +162,7 @@ void main() => test('t$i', () async {
   test('keeps the interrupted tests until the code compiles again', () async {
     final fixture = await _fixture();
     fixture
-      ..write('notes.txt', '1')
+      ..write('lib/notes.txt', '1')
       ..write('lib/value.dart', 'int value() => 1;\n');
     for (int i = 0; i < 3; i++) {
       fixture.write('test/t${i}_test.dart', '''
@@ -192,7 +192,7 @@ void main() => test('t$i', () async {
     fixture
       ..runCounts()
       ..runFast()
-      ..write('notes.txt', '2');
+      ..write('lib/notes.txt', '2');
     // Nothing tells that hottest noticed it.
     await Future<void>.delayed(const Duration(milliseconds: 500));
     expect(fixture.runCounts(), isEmpty, reason: watch.log);
