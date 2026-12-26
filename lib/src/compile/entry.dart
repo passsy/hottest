@@ -18,7 +18,7 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   // Both files sit in the project and would get its language version,
   // which can predate records. The SDK's own one evaluates constants the
   // way the SDK's libraries expect.
-  final languageVersion = '// @dart=${sdk.languageVersion}';
+  final languageVersion = '// @dart=${sdk.languageVersion}\n// ignore_for_file: type=lint, unused_import';
   Directory(outDir).createSync(recursive: true);
   // The worker compiles with the project's packages, so the project needs no
   // dependency on this package.

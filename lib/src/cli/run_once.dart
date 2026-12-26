@@ -36,7 +36,11 @@ import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
   // Until the first test runs, which can take a while on a cold start.
-  final status = StatusLine(stdout);
+  if (!isInteractiveTerminal() && isWatchRunning()) {
+    // The short log links the failure logs, which are those of the watch.
+    printsLog = true;
+  }
+  final status = StatusLine(stdout, onlySlow: printsShortLog);
   try {
     return await _runOnce(options, status);
   } finally {
@@ -217,7 +221,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
 
   phase = Stopwatch()..start();
   // A watch session in this project has its logs there.
-  final failureLogs = isInteractiveTerminal() && !isWatchRunning() ? (FailureLogs()..clearAll()) : null;
+  final failureLogs = (isInteractiveTerminal() || printsShortLog) && !isWatchRunning()
+      ? (FailureLogs()..clearAll())
+      : null;
   void save(Map<int, TestResult> results, Set<String> uncertain, {bool isStopped = false}) {
     final ran = {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome};
     saved?.record(
@@ -398,7 +404,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     }
   }
   // Where the time went, for logs and for --verbose.
-  if (!isInteractive || options.verbose) {
+  if (options.verbose || !isInteractive && !printsShortLog) {
     for (final e in phases.entries) {
       stdout.writeln('  ${e.key.padRight(18)} ${e.value}ms');
     }

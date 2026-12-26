@@ -230,12 +230,12 @@ void recordRun(String name) {
   }
 
   /// Runs hottest once with a JSON file reporter and parses every test
-  /// outcome by name.
+  /// outcome by name. Prints the log of CI, also where no CI runs.
   Future<RunOutcome> run(List<String> args, {Map<String, String> extraEnvironment = const {}}) async {
     final report = File('$root/report_${DateTime.now().microsecondsSinceEpoch}.json');
     final result = await Process.run(
       Platform.resolvedExecutable,
-      ['--packages=$_hottestPackages', hottest, '--file-reporter=json:${report.path}', ...args],
+      ['--packages=$_hottestPackages', hottest, '--live=log', '--file-reporter=json:${report.path}', ...args],
       workingDirectory: root,
       environment: {...environment, ...extraEnvironment},
       // hottest prints UTF-8, like ⚠, which the code page of Windows garbles.
