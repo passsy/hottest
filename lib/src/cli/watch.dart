@@ -38,12 +38,18 @@ Future<void> runWatch(Options options) async {
   final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen(null)..pause();
   var filter = options.name;
   final dill = watchDill();
+  var isQuitting = false;
   // Without waiting for the running tests.
   Future<void> quitNow(int code) async {
+    if (isQuitting) {
+      return;
+    }
+    isQuitting = true;
     try {
+      // First, the others can fail.
+      await Worker.killAll();
       clearScreen();
       deleteOwnKernels(dill);
-      await Worker.killAll();
       await stdout.flush();
     } finally {
       exit(code);
