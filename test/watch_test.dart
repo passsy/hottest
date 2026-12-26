@@ -44,7 +44,7 @@ void main() {
   });
 }
 ''');
-    await watch.next(RegExp(r'^flow_test\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+    await watch.next(RegExp(r'^\d\d:\d\d:\d\d  flow_test\.dart changed \(compiled in \d+ms, reloaded in \d+ms\)$'));
     await watch.nextSummary(passed: 1);
     expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
     expect(await watch.quit(), 0, reason: watch.log);
@@ -162,7 +162,7 @@ void main() {
   // Each edit hot reloads into the running workers, a restart of the watch
   // session would run the new code too, without any reload.
   fixture.write('lib/answer.dart', 'int answer() {\n  return 2;\n}\n');
-  await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+  await watch.next(RegExp(r'^\d\d:\d\d:\d\d  answer\.dart changed \(compiled in \d+ms, reloaded in \d+ms\)$'));
   await watch.nextSummary(passed: 2);
 
   // A name filter typed in reruns, in fresh engines or isolates that see the
@@ -176,7 +176,7 @@ void main() {
   expect(timeline.readAsStringSync(), contains('answers 2'));
 
   fixture.write('lib/answer.dart', 'int answer() {\n  return 3;\n}\n');
-  await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+  await watch.next(RegExp(r'^\d\d:\d\d:\d\d  answer\.dart changed \(compiled in \d+ms, reloaded in \d+ms\)$'));
   await watch.nextSummary(failed: 1, passed: 0, filter: 'answers');
   // Back to all tests.
   watch.send('a');

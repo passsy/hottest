@@ -38,6 +38,17 @@ Future<void> runWatch(Options options) async {
   final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen(null)..pause();
   var filter = options.name;
   final dill = watchDill();
+  // Without waiting for the running tests, the terminal interrupts their
+  // workers too.
+  final interrupts = ProcessSignal.sigint.watch().listen((_) async {
+    try {
+      clearScreen();
+      deleteOwnKernels(dill);
+      await stdout.flush();
+    } finally {
+      exit(130);
+    }
+  });
   var isRestart = false;
   while (true) {
     ({String? filter, bool restart}) session;
@@ -45,6 +56,7 @@ Future<void> runWatch(Options options) async {
       session = await watchSession(options, input, filter, dill);
     } on CompileError catch (error) {
       if (!isRestart) {
+        await interrupts.cancel();
         rethrow;
       }
       stdout.writeln('$error\ncompile failed, fix the error and press Enter. q quits.');
@@ -54,18 +66,25 @@ Future<void> runWatch(Options options) async {
     isRestart = true;
     filter = session.filter;
     if (!session.restart) {
-      if (dill.path != '$outDir/watch.dill') {
-        for (final file in dill.parent.listSync().whereType<File>()) {
-          if (file.path.startsWith(dill.path)) {
-            try {
-              file.deleteSync();
-            } on FileSystemException {
-              // A worker still maps it, the next session of this pid reuses it.
-            }
-          }
-        }
-      }
+      deleteOwnKernels(dill);
       exit(0);
+    }
+  }
+}
+
+/// Deletes the kernels of this process, unless the next session starts from
+/// them, see [watchDill].
+void deleteOwnKernels(File dill) {
+  if (dill.path == '$outDir/watch.dill') {
+    return;
+  }
+  for (final file in dill.parent.listSync().whereType<File>()) {
+    if (file.path.startsWith(dill.path)) {
+      try {
+        file.deleteSync();
+      } on FileSystemException {
+        // A worker still maps it, the next session of this pid reuses it.
+      }
     }
   }
 }
@@ -312,6 +331,15 @@ Future<({String? filter, bool restart})> _watchSession(
     return startingTests == null ? null : {...affected, ...startingTests};
   }
 
+  final prompt = WatchPrompt(stdout);
+
+  /// Starts the log of a run with the time and what caused it.
+  void logRun(String cause) {
+    String two(int it) => '$it'.padLeft(2, '0');
+    final now = DateTime.now();
+    prompt.log('${two(now.hour)}:${two(now.minute)}:${two(now.second)}  $cause');
+  }
+
   var filter = initialFilter;
   String enterRunsAll() =>
       filter == null ? 'Enter runs all tests.' : 'Enter runs all matching tests, a runs all tests.';
@@ -340,14 +368,30 @@ Future<({String? filter, bool restart})> _watchSession(
 
   final done = Completer<bool>();
   var busy = Future<void>.value();
+  final watchedRoots = <String>{};
+  void showPrompt() {
+    if (isWatching && !done.isCompleted) {
+      prompt.show(
+        'Watching ${packageName()} (${watchedRoots.length} package roots). '
+        'Enter reruns, a + Enter runs all tests, q + Enter or Ctrl+C quits, any other text filters by name.',
+      );
+    }
+  }
+
+  var queued = 0;
   void serialize(Future<void> Function() action) {
-    busy = busy.then((_) => done.isCompleted ? null : action()).catchError((Object e, StackTrace s) {
-      stderr.writeln('$e\n$s');
-    });
+    queued++;
+    busy = busy
+        .then((_) => done.isCompleted ? null : action())
+        .catchError((Object e, StackTrace s) => warn('$e\n$s'))
+        .whenComplete(() {
+          if (--queued == 0) {
+            showPrompt();
+          }
+        });
   }
 
   final subscriptions = <StreamSubscription<Object?>>[];
-  final watchedRoots = <String>{};
   // The paths that changed since the last reload started.
   final changed = <String>{};
   // Those that only changed while tests ran.
@@ -464,6 +508,15 @@ Future<({String? filter, bool restart})> _watchSession(
       FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound &&
       isChangeOfRun(path, change, readers);
 
+  /// The names of the changed files that tests read, but for those at [except].
+  Set<String> changedReadNames({Set<String> except = const {}}) => {
+    for (final MapEntry(key: path, value: change) in readChanges.entries)
+      if (!except.contains(path) && !isUnchangedRead(path, change))
+        if (expandedReadersOf(path, change) case final readers
+            when readers.isNotEmpty && !isGoldenUpdate(path, change, readers))
+          nameOfRead(path),
+  };
+
   Set<WriterKey> writerKeys(String source, String path, _ReadChange change) {
     bool isNew(_ReadChange? change) => change != null && change.isStructural && !change.wasExisting;
     // A new name in every run, also of the directories above it.
@@ -494,6 +547,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (isRunning) {
       return body();
     }
+    prompt.hide();
     isRunning = true;
     runStart = DateTime.now();
     runWindows.beginRun();
@@ -630,7 +684,7 @@ Future<({String? filter, bool restart})> _watchSession(
       (false, _, true) => '  (outdated: ${formatChangedNames(outdated)} changed during run)',
       _ => '',
     };
-    stdout.writeln('$summary$scope$note  (filter: ${filter ?? 'all'})');
+    prompt.log('$summary$scope$note  (filter: ${filter ?? 'all'})');
 
     failedTests
       ..removeAll(ran)
@@ -653,12 +707,13 @@ Future<({String? filter, bool restart})> _watchSession(
         ...failedTearDowns.where((it) => matchingFiles.contains(it) && !ranFiles.contains(it)),
       ];
       if (notRun.isNotEmpty) {
-        stdout.writeln(
+        prompt.log(
           '${notRun.length} ${notRun.length == 1 ? 'test' : 'tests'} failed before and did not run again, '
           'as the change does not affect them. ${enterRunsAll()}',
         );
       }
     }
+    prompt.log('');
     return (incompleteFiles: incompleteFiles, cancelled: cancellation.isCancelled);
   }
 
@@ -752,7 +807,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (skipped.isNotEmpty) {
       final MapEntry(key: file, value: path) = skipped.entries.first;
       final more = skipped.length == 1 ? '' : ' and ${skipped.length - 1} more';
-      stdout.writeln('$file$more did not rerun, though ${_relative(path)} changed while tests ran. ${enterRunsAll()}');
+      prompt.log('$file$more did not rerun, though ${_relative(path)} changed while tests ran. ${enterRunsAll()}');
     }
     if (files.isNotEmpty || skipped.isNotEmpty) {
       pool.replaceFontsOf({...files, ...skipped.keys, ...configs});
@@ -775,7 +830,7 @@ Future<({String? filter, bool restart})> _watchSession(
       }
       final redeclared = await pool.redeclare();
       if (redeclared == null) {
-        stdout.writeln('A test file no longer declares its tests, restarting workers.');
+        prompt.log('A test file no longer declares its tests, restarting workers.');
         restartWorkers();
         return false;
       }
@@ -808,7 +863,7 @@ Future<({String? filter, bool restart})> _watchSession(
       watchReads();
     } else {
       final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
-      stdout.writeln('The change affects no test$matching. ${enterRunsAll()}');
+      prompt.log('The change affects no test$matching. ${enterRunsAll()}');
       // The change can be a new directory of a file that a test reads.
       watchReads();
     }
@@ -878,14 +933,14 @@ Future<({String? filter, bool restart})> _watchSession(
     } else if (assetsChangedByRuns.contains(path) ||
         (!assetFiles.contains(path) && assetsChangedByRuns.contains(directory))) {
       if (!hasOldAssets) {
-        stdout.writeln('${baseName(path)} changed again while tests ran, not restarting. Enter restarts with it.');
+        prompt.log('${baseName(path)} changed again while tests ran, not restarting. Enter restarts with it.');
       }
       hasOldAssets = true;
       return;
     } else {
       assetsChangedByRuns.addAll([path, directory]);
     }
-    stdout.writeln('${baseName(path)} changed, restarting.');
+    prompt.log('${baseName(path)} changed, restarting.');
     restartWorkers();
   }
 
@@ -924,7 +979,7 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   void restartForTestFiles() {
-    stdout.writeln('Test files were added, removed or fixed, restarting.');
+    prompt.log('Test files were added, removed or fixed, restarting.');
     restartWorkers();
   }
 
@@ -945,7 +1000,7 @@ Future<({String? filter, bool restart})> _watchSession(
     }
     final target = links[inRealDirectory(path)];
     if (target != null && target != realPath(path)) {
-      stdout.writeln('${baseName(path)} links to another place, restarting.');
+      prompt.log('${baseName(path)} links to another place, restarting.');
       restartWorkers();
       return;
     }
@@ -1000,7 +1055,10 @@ Future<({String? filter, bool restart})> _watchSession(
           if (carriedFiles.isNotEmpty) {
             final resume = {...carriedFiles};
             carriedFiles.clear();
-            await whileTestsRun(() => runAffected(options.totalShards > 1 ? null : resume));
+            await whileTestsRun(() {
+              logRun('Continuing the interrupted run');
+              return runAffected(options.totalShards > 1 ? null : resume);
+            });
           }
           return;
         }
@@ -1028,19 +1086,16 @@ Future<({String? filter, bool restart})> _watchSession(
             restartForTestFiles();
             return;
           }
-          final changedNames = {
-            for (final MapEntry(key: path, value: change) in readChanges.entries)
-              if (!isUnchangedRead(path, change))
-                if (expandedReadersOf(path, change) case final readers
-                    when readers.isNotEmpty && !isGoldenUpdate(path, change, readers))
-                  nameOfRead(path),
-          };
+          final changedNames = changedReadNames();
           final files = takeReaders(const {});
           if (files.isEmpty) {
             if (carriedFiles.isNotEmpty) {
               final resume = {...carriedFiles};
               carriedFiles.clear();
-              await whileTestsRun(() => runAffected(options.totalShards > 1 ? null : resume));
+              await whileTestsRun(() {
+                logRun('Continuing the interrupted run');
+                return runAffected(options.totalShards > 1 ? null : resume);
+              });
             }
             return;
           }
@@ -1052,14 +1107,13 @@ Future<({String? filter, bool restart})> _watchSession(
             if (needsNewWorkers) {
               await redeclare();
             }
-            final more = changedNames.length > 3 ? ' and ${changedNames.length - 3} more' : '';
-            final line = '${changedNames.take(3).join(', ')}$more changed';
-            stdout.writeln(line.replaceFirst(RegExp('^file in '), 'File in '));
+            logRun('${formatChangedNames(changedNames)} changed'.replaceFirst(RegExp('^file in '), 'File in '));
             // As in affectedBy, a new test can move others into this shard.
             await runAffected(options.totalShards > 1 ? null : files);
           });
           return;
         }
+        prompt.hide();
         final paths = {...pending};
         final contents = {for (final path in paths) path: ?_contentOf(path)};
         final retained = <String>[];
@@ -1089,22 +1143,22 @@ Future<({String? filter, bool restart})> _watchSession(
           // pubspec save.
           try {
             checkPackageConfigCurrent(packageConfig: packageConfigPath, package: Directory.current.path);
-            stdout.writeln('compile failed, fix the error and save again');
+            prompt.log('compile failed, fix the error and save again');
           } on UsageException catch (error) {
-            stdout.writeln(error.message);
+            prompt.log(error.message);
           }
           return;
         }
         // Not before it compiles, a new session ends on an error.
         if (retained.isNotEmpty) {
-          stdout.writeln('${retained.join(', ')} changed its initializer, restarting workers.');
+          prompt.log('${retained.join(', ')} changed its initializer, restarting workers.');
           compiler.reject();
           restartWorkers();
           return;
         }
         if (unread.isNotEmpty) {
           final by = analysis.analyzer ?? 'No analyzer';
-          stdout.writeln("$by can't read ${unread.join(', ')}, restarting workers in case an initializer changed.");
+          prompt.log("$by can't read ${unread.join(', ')}, restarting workers in case an initializer changed.");
           compiler.reject();
           restartWorkers();
           return;
@@ -1129,7 +1183,7 @@ Future<({String? filter, bool restart})> _watchSession(
         );
         if (!reloaded) {
           compiler.reject();
-          stdout.writeln('Restarting workers.');
+          prompt.log('Restarting workers.');
           restartWorkers();
           return;
         }
@@ -1153,6 +1207,7 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         carriedFiles.clear();
         // Before the new content counts as the one that tests ran with.
+        final changedNames = {...paths.map(baseName), ...changedReadNames(except: paths)};
         final readers = takeReaders(files);
         contents.forEach(remember);
         readNewSources();
@@ -1162,9 +1217,9 @@ Future<({String? filter, bool restart})> _watchSession(
           }
           files?.addAll(readers);
           watchNewRoots();
-          stdout.writeln(
-            '${paths.map(baseName).join(', ')}: '
-            'compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms',
+          logRun(
+            '${formatChangedNames(changedNames)} changed '
+            '(compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms)',
           );
           await runAffected(files);
         });
@@ -1270,7 +1325,7 @@ Future<({String? filter, bool restart})> _watchSession(
               onError: (Object error) {
                 if (!isWatchErrorReported) {
                   isWatchErrorReported = true;
-                  stdout.writeln('Can not watch ${_relative(directory)} and maybe more: $error');
+                  prompt.log('Can not watch ${_relative(directory)} and maybe more: $error');
                 }
               },
               // Deleted, it can come back.
@@ -1320,7 +1375,7 @@ Future<({String? filter, bool restart})> _watchSession(
         pubGetHint = null;
       } on UsageException catch (error) {
         if (error.message != pubGetHint) {
-          stdout.writeln(error.message);
+          prompt.log(error.message);
         }
         pubGetHint = error.message;
       }
@@ -1328,7 +1383,7 @@ Future<({String? filter, bool restart})> _watchSession(
     }
     if (name == 'pubspec.lock' || name == 'package_config.json') {
       if (!done.isCompleted) {
-        stdout.writeln('$name changed, restarting.');
+        prompt.log('$name changed, restarting.');
         done.complete(true);
       }
     }
@@ -1337,6 +1392,9 @@ Future<({String? filter, bool restart})> _watchSession(
   var quits = false;
   input
     ..onData((line) {
+      if (stdin.hasTerminal && stdin.echoMode) {
+        prompt.typed(line);
+      }
       if (line == 'q') {
         // Also while the last run before a restart goes on.
         quits = true;
@@ -1366,6 +1424,11 @@ Future<({String? filter, bool restart})> _watchSession(
           if (needsNewWorkers) {
             await redeclare();
           }
+          logRun(switch (line) {
+            '' => 'Rerun requested',
+            'a' => 'All tests requested',
+            _ => 'Filter "$line" requested',
+          });
           await runAndUpdateGraph();
         });
       });
@@ -1373,6 +1436,7 @@ Future<({String? filter, bool restart})> _watchSession(
     ..resume();
   // After the watches and the keys, to notice both during it.
   serialize(() async {
+    logRun('Watch started');
     await runAndUpdateGraph();
     // macOS also reports changes from shortly before the watch.
     changed.removeWhere((it) => compiled.containsKey(it) && _contentOf(it) == compiled[it]);
@@ -1387,14 +1451,13 @@ Future<({String? filter, bool restart})> _watchSession(
   subscriptions
     ..add(File(lockfilePath).parent.watch().listen(onDependencies))
     ..add(File(packageConfigPath).parent.watch().listen(onDependencies));
-  if (!done.isCompleted) {
-    stdout.writeln(
-      'Watching ${packageName()} (${watchedRoots.length} package roots). '
-      'Enter reruns, a + Enter runs all tests, q + Enter quits, any other text filters by name.',
-    );
+  // A log gets it right after the first run.
+  if (queued == 0 || !isInteractiveTerminal()) {
+    showPrompt();
   }
 
   final restart = await done.future;
+  prompt.hide();
   input.pause();
   debounce?.cancel();
   for (final subscription in subscriptions) {

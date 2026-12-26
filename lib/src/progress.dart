@@ -388,13 +388,92 @@ StatusLine? _active;
 /// is drawn.
 void warn(String line) {
   _active?._interrupt();
+  final prompt = _visiblePrompt?..hide();
   stderr.writeln(line);
+  prompt?.show(prompt._text);
+}
+
+/// The progress of the tests on screen.
+LiveProgress? _liveProgress;
+
+/// Removes what is only on screen for now, before the process ends in the
+/// middle of it.
+void clearScreen() {
+  _active?.clear();
+  _visiblePrompt?.hide();
+  _liveProgress?.done();
+}
+
+/// The prompt on screen, which [warn] steps around.
+WatchPrompt? _visiblePrompt;
+
+/// What `--watch` shows while it waits for changes. In a terminal it is gone
+/// once something happens, a log gets it once.
+class WatchPrompt {
+  WatchPrompt(this._out, {bool? live, int Function()? columns})
+    : _live = live ?? isInteractiveTerminal(),
+      _columns = columns ?? (() => stdout.terminalColumns);
+
+  final IOSink _out;
+  final bool _live;
+  final int Function() _columns;
+  String _text = '';
+  bool _isPrinted = false;
+
+  // What Enter ended below the prompt, the terminal echoes it.
+  final List<String> _typed = [];
+
+  bool get _isVisible => identical(_visiblePrompt, this);
+
+  void show(String text) {
+    if (_live ? _isVisible : _isPrinted) {
+      return;
+    }
+    _isPrinted = true;
+    _text = text;
+    if (_live) {
+      _visiblePrompt = this;
+      // What the user typed so far may be on this line.
+      _out.write('\r\x1B[2K');
+    }
+    _out.writeln(text);
+  }
+
+  /// Notes a [line] that the terminal echoed.
+  void typed(String line) {
+    if (_isVisible) {
+      _typed.add(line);
+    }
+  }
+
+  /// Removes the prompt and what was typed below it.
+  void hide() {
+    if (!_isVisible) {
+      return;
+    }
+    _visiblePrompt = null;
+    final columns = max(1, _columns());
+    final rows = [_text, ..._typed].fold(0, (sum, it) => sum + max(1, (it.length / columns).ceil()));
+    _typed.clear();
+    _out.write('\r\x1B[${rows}A\x1B[J');
+  }
+
+  /// Writes [line] above the prompt.
+  void log(String line) {
+    final wasVisible = _isVisible;
+    hide();
+    _out.writeln(line);
+    if (wasVisible) {
+      show(_text);
+    }
+  }
 }
 
 /// A progress bar and one line per worker with the test it runs, redrawn in
 /// place. Failures are printed above it as they happen.
 class LiveProgress implements Progress {
   LiveProgress(this._out, {required this.workers}) : _start = DateTime.now() {
+    _liveProgress = this;
     _out.write(_hideCursor);
     _timer = Timer.periodic(const Duration(milliseconds: 200), (_) => _render());
   }
@@ -498,6 +577,9 @@ class LiveProgress implements Progress {
       return;
     }
     _isDone = true;
+    if (identical(_liveProgress, this)) {
+      _liveProgress = null;
+    }
     _timer?.cancel();
     _clear();
     _out.write(_showCursor);

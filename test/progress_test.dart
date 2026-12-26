@@ -401,6 +401,52 @@ void main() {
     });
   });
 
+  group('WatchPrompt', () {
+    Future<String> output(void Function(WatchPrompt prompt) use, {required bool live}) async {
+      final controller = StreamController<List<int>>();
+      final text = controller.stream.transform(utf8.decoder).join();
+      final sink = IOSink(controller.sink);
+      final prompt = WatchPrompt(sink, live: live, columns: () => 10);
+      use(prompt);
+      prompt.hide();
+      await sink.close();
+      return text;
+    }
+
+    test('in a terminal, it disappears with all its rows and what was typed below', () async {
+      final text = await output((prompt) {
+        prompt
+          ..typed('typed before, elsewhere')
+          ..show('a prompt of 3 rows here')
+          ..typed('')
+          ..typed('two rows, eh')
+          ..hide()
+          ..log('a run');
+      }, live: true);
+      expect(text, '\r\x1B[2Ka prompt of 3 rows here\n\r\x1B[6A\x1B[Ja run\n');
+    });
+
+    test('in a terminal, a line in between goes above it', () async {
+      final text = await output((prompt) {
+        prompt
+          ..show('prompt')
+          ..log('hint');
+      }, live: true);
+      expect(text, '\r\x1B[2Kprompt\n\r\x1B[1A\x1B[Jhint\n\r\x1B[2Kprompt\n\r\x1B[1A\x1B[J');
+    });
+
+    test('in a log, it is there once', () async {
+      final text = await output((prompt) {
+        prompt
+          ..show('prompt')
+          ..hide()
+          ..log('a run')
+          ..show('prompt');
+      }, live: false);
+      expect(text, 'prompt\na run\n');
+    });
+  });
+
   group('StatusLine', () {
     Future<String> output(void Function(StatusLine status) use, {required bool live}) async {
       final controller = StreamController<List<int>>();
