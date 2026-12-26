@@ -238,19 +238,6 @@ Future<void> slow() async {
     await Future<void>.delayed(const Duration(milliseconds: 600));
   }
 }
-
-/// Waits until the test lets one run go on, see [Fixture.release].
-Future<void> turn() async {
-  final turn = File('build/turn');
-  while (true) {
-    try {
-      turn.deleteSync();
-      return;
-    } on FileSystemException {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-  }
-}
 ''';
 
   /// A test that the other tests of [WatchSession.settle] are compared with.
@@ -270,12 +257,6 @@ void main() => test('none', () {
   void runSlow() => write('build/slow', '');
 
   void runFast() => delete('build/slow');
-
-  /// Lets one `turn()` of the tests go on.
-  void release() {
-    // In one step, a test can delete it before a write.
-    File('$root/build/turn').createSync(recursive: true);
-  }
 
   /// Until a test recorded [name], returns all that ran since the last [runCounts].
   Future<Map<String, int>> waitForRun(String name) async {
