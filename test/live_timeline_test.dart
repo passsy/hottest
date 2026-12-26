@@ -24,7 +24,7 @@ void main() {
     run(0, 999);
     run(0, 1000);
     run(0, 2500);
-    expect(row(0, width: 10), '•╸╸━╸━━╸  ');
+    expect(row(0, width: 16), '╴─╴─╴──╴───╴    ');
   });
 
   test('the color tells the result, a running test has none', () {
@@ -32,20 +32,20 @@ void main() {
     run(0, 1, TestOutcome.skipped);
     run(0, 1, TestOutcome.failed);
     timeline.start(0);
-    expect(timeline.render(0, 4), '\x1B[32m•\x1B[0m\x1B[33m•\x1B[0m\x1B[31m•\x1B[0m•\x1B[0m');
+    expect(timeline.render(0, 4), '\x1B[32m╴\x1B[0m\x1B[33m╴\x1B[0m\x1B[31m╴\x1B[0m╴\x1B[0m');
   });
 
   test('a running test grows, and time alone moves no other row', () {
     run(1, 50);
     timeline.start(0);
-    expect(row(0), '•       ');
+    expect(row(0), '╴       ');
     ms += 100;
-    expect(row(0), '╸       ');
+    expect(row(0), '─╴      ');
     ms += 3000;
-    expect(row(0), '━━━╸    ');
-    expect(row(1), '•       ');
+    expect(row(0), '────╴   ');
+    expect(row(1), '╴       ');
     ms += 100000;
-    expect(row(0), '━━━━━━━╸');
+    expect(row(0), '───────╴');
     timeline.cancel(0);
     expect(row(0), '        ');
   });
@@ -55,11 +55,11 @@ void main() {
     for (var i = 0; i < 6; i++) {
       run(0, 10);
     }
-    expect(row(0), '━╸••••••');
+    expect(row(0), '─╴╴╴╴╴╴╴');
     for (var i = 0; i < 100; i++) {
       run(0, 10);
     }
-    expect(row(0, width: LiveTimeline.maxWidth), '•' * LiveTimeline.maxWidth);
+    expect(row(0, width: LiveTimeline.maxWidth), '╴' * LiveTimeline.maxWidth);
   });
 
   test('the rate counts the tests of the last second', () {

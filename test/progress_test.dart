@@ -323,12 +323,12 @@ void main() {
       expect(lines.first, contains('✗ 1'));
       expect(lines[1], contains('Total CPU 1.6/32  RSS 0.37 GB'));
       expect(lines[3], matches('w01 navigation_test.dart.*7/18 +11 +1[.]4/32 +0[.]21 +400ms'));
-      expect(lines[4], matches('w02 checkout_page_test.dart.*7/18 +11 +0[.]1/32 +0[.]08 +12.0s'));
+      expect(lines[4], matches(r'w02 checkout_page \(slow\).*7/18 +11 +0[.]1/32 +0[.]08 +12.0s'));
       expect(lines[5], matches('w03 parked +0 +0[.]0/32 +0[.]02'));
       expect(lines[1], contains('1 off'));
       expect(lines.join(), isNot(contains('w04')));
       expect(lines[6], matches('w05 idle +0 +— +—'));
-      expect(lines.last, allOf(contains('› w02  12.0s  Checkout Page'), endsWith(' (slow test)')));
+      expect(lines.last, allOf(contains('› w02  12.0s  Checkout Page'), endsWith(' (slow)')));
     });
 
     test('exited rows free space without renumbering the remaining timeline', () {
@@ -337,7 +337,7 @@ void main() {
       live.timeline = LiveTimeline(now: () => 0)..start(1);
       final lines = render(height: 5);
       expect(lines[3], contains('w02'));
-      expect(lines[3], contains('•'));
+      expect(lines[3], contains('╴'));
       expect(lines[3].indexOf('━'), lines[2].indexOf('DONE'));
       expect(lines[4], contains('w03'));
       expect(lines[4], contains('parked'));
@@ -355,8 +355,8 @@ void main() {
       );
       final lines = colored(160);
       expect(lines[3], contains(' navigation_test.dart '));
-      expect(lines[4], contains('\x1B[33mcheckout_page_test.dart\x1B[2m (slow test)'));
-      expect(_plain(colored(100)[4]), contains('checkout_page (slow test)'));
+      expect(lines[4], contains('\x1B[33mcheckout_page_test.dart\x1B[2m (slow)'));
+      expect(_plain(colored(100)[4]), contains('checkout_page (slow)'));
       expect(colored(60)[4], allOf(contains('\x1B[33mcheckout'), isNot(contains('slow'))));
     });
 
@@ -398,7 +398,7 @@ void main() {
         final lines = render(width: width);
         expect(lines[2], contains('LATEST'));
         expect(lines[2], contains('T/s'));
-        expect(lines[3], contains('•'));
+        expect(lines[3], contains('╴'));
         expect(lines[3].indexOf('━'), lines[2].indexOf('DONE'));
         expect(lines[3].indexOf('0.21') + 2, lines[2].indexOf('GB'));
         expect(lines[3].length, width);

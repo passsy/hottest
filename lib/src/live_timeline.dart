@@ -45,9 +45,9 @@ class LiveTimeline {
     return finishedAt.length;
   }
 
-  /// A dot below 100 ms, a small dash below a second, and a dash more for
-  /// each second. The half cell at the end sets it apart from the next test.
-  static String _mark(int ms) => ms < 100 ? '•' : '${'━' * min(ms ~/ 1000, maxWidth)}╸';
+  /// Half a dash below 100 ms, a dash more from there, and another for each
+  /// second. The half one at the end sets it apart from the next test.
+  static String _mark(int ms) => ms < 100 ? '╴' : '${'─' * min(ms ~/ 1000 + 1, maxWidth)}╴';
 
   static String _colorOf(TestOutcome outcome) => switch (outcome) {
     TestOutcome.passed => '\x1B[32m',

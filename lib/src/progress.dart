@@ -725,7 +725,7 @@ const _spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇',
 /// A test that runs longer stands out.
 bool _isSlow(Duration took) => took > const Duration(seconds: 5);
 
-const _slowNote = ' (slow test)';
+const _slowNote = ' (slow)';
 
 /// The lines of the live view, each at most [width] visible characters.
 List<String> renderLiveView(
