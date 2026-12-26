@@ -329,7 +329,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // Set once the initial run completes and the watch prompt is shown.
   var isWatching = false;
   // Interactive terminal runs write per-test failure logs here instead of
-  // dumping stack traces after each run. Empty folder == no current failures.
+  // dumping stack traces after each run.
   final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
@@ -577,8 +577,11 @@ Future<({String? filter, bool restart})> _watchSession(
     final crashedTearDowns = reportTearDownCrashes(failureLogs: failureLogs);
     if (failureLogs != null) {
       for (final file in ranFiles) {
-        if (!tearDownFailures.containsKey(file) && !crashedTearDowns.contains(file)) {
-          failureLogs.clearTearDown(file);
+        if (!tearDownFailures.containsKey(file)) {
+          failureLogs.clearTearDownFailure(file);
+        }
+        if (!crashedTearDowns.contains(file)) {
+          failureLogs.clearTearDownCrash(file);
         }
       }
     }

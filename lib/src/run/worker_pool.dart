@@ -396,6 +396,7 @@ class WorkerPool {
     FailureLogs? failureLogs,
   }) async {
     bool isCancelled() => cancel?.isCancelled ?? false;
+    final occurrences = nameOccurrences(names);
     final selected = [
       for (var i = 0; i < names.length; i++)
         if (filter == null || names[i].contains(filter))
@@ -645,6 +646,7 @@ class WorkerPool {
             );
             final logPath = failureLogs?.writeFailure(
               fullName: names[lastIdx],
+              occurrence: occurrences[lastIdx],
               result: timedOut,
               isolation: isolation,
               flutter: _sdk.isFlutter,
@@ -913,12 +915,13 @@ class WorkerPool {
               if (result.outcome == TestOutcome.failed) {
                 failureLog = failureLogs?.writeFailure(
                   fullName: names[index],
+                  occurrence: occurrences[index],
                   result: result,
                   isolation: isolation,
                   flutter: _sdk.isFlutter,
                 );
               } else {
-                failureLogs?.clearTest(names[index]);
+                failureLogs?.clearTest(names[index], occurrence: occurrences[index]);
               }
               progress.finished(
                 worker.id,
@@ -1173,6 +1176,39 @@ class WorkerPool {
           }
         }
 
+        void reportRecheck(
+          int index,
+          TestResult retry, {
+          required String status,
+          bool becameFlaky = false,
+          bool passedAlone = false,
+          String? diagnosis,
+          List<String> differingSettings = const [],
+        }) {
+          final failureLog = failureLogs?.writeRecheck(
+            fullName: names[index],
+            occurrence: occurrences[index],
+            retry: retry,
+            flutter: _sdk.isFlutter,
+            becameFlaky: becameFlaky,
+            passedAlone: passedAlone,
+            diagnosis: diagnosis,
+            differingSettings: differingSettings,
+          );
+          if (failureLog == null) {
+            return;
+          }
+          final (file, name) = splitTestName(names[index]);
+          progress.rechecked(
+            file,
+            name,
+            status: status,
+            took: Duration(milliseconds: retry.ms),
+            flaky: becameFlaky,
+            failureLog: failureLog,
+          );
+        }
+
         // Phase 1: retries that can change a test to flaky (test #0 /
         // infraFailure reruns). These run BEFORE Phase 2 so diagnostic
         // alone-rechecks of failing tests cannot dirty the isolate group's
@@ -1203,30 +1239,13 @@ class WorkerPool {
                       return false;
                     }
                     final retry = await runOneOn(worker, i);
-                    final (_, testName) = splitTestName(names[i]);
                     final workerOk = worker.isIdle;
                     if (workerOk) {
                       await worker.closeEngine();
                       worker.isRechecking = false;
                     }
                     if (!workerOk || !retry.passed || retry.skipped) {
-                      final recheckLog = failureLogs?.writeRecheck(
-                        fullName: names[i],
-                        retry: retry,
-                        flutter: _sdk.isFlutter,
-                        becameFlaky: false,
-                        passedAlone: false,
-                      );
-                      if (recheckLog != null) {
-                        progress.rechecked(
-                          file,
-                          testName,
-                          status: 'recheck failed',
-                          took: Duration(milliseconds: retry.ms),
-                          flaky: false,
-                          failureLog: recheckLog,
-                        );
-                      }
+                      reportRecheck(i, retry, status: 'recheck failed');
                       return false;
                     }
                     if (before != null && worker.isIdle) {
@@ -1249,24 +1268,13 @@ class WorkerPool {
                       at: shared.at,
                       seq: shared.seq,
                     );
-                    final recheckLog = failureLogs?.writeRecheck(
-                      fullName: names[i],
-                      retry: retry,
-                      flutter: _sdk.isFlutter,
+                    reportRecheck(
+                      i,
+                      retry,
+                      status: 'flaky',
                       becameFlaky: true,
-                      passedAlone: false,
                       diagnosis: flakyStatement(names, updated, flutter: _sdk.isFlutter),
                     );
-                    if (recheckLog != null) {
-                      progress.rechecked(
-                        file,
-                        testName,
-                        status: 'flaky',
-                        took: Duration(milliseconds: retry.ms),
-                        flaky: true,
-                        failureLog: recheckLog,
-                      );
-                    }
                     return true;
                   } finally {
                     progress.stopped(worker.id);
@@ -1289,30 +1297,13 @@ class WorkerPool {
                       return false;
                     }
                     final retry = await runOneOn(worker, i);
-                    final (_, testName) = splitTestName(names[i]);
                     final workerOk = worker.isIdle;
                     if (workerOk) {
                       await worker.closeEngine();
                       worker.isRechecking = false;
                     }
                     if (!workerOk || !retry.passed || retry.skipped) {
-                      final recheckLog = failureLogs?.writeRecheck(
-                        fullName: names[i],
-                        retry: retry,
-                        flutter: _sdk.isFlutter,
-                        becameFlaky: false,
-                        passedAlone: false,
-                      );
-                      if (recheckLog != null) {
-                        progress.rechecked(
-                          file,
-                          testName,
-                          status: 'recheck failed',
-                          took: Duration(milliseconds: retry.ms),
-                          flaky: false,
-                          failureLog: recheckLog,
-                        );
-                      }
+                      reportRecheck(i, retry, status: 'recheck failed');
                       return false;
                     }
                     final shared = results[i]!;
@@ -1333,27 +1324,16 @@ class WorkerPool {
                       at: shared.at,
                       seq: shared.seq,
                     );
-                    final recheckLog = failureLogs?.writeRecheck(
-                      fullName: names[i],
-                      retry: retry,
-                      flutter: _sdk.isFlutter,
-                      becameFlaky: false,
+                    reportRecheck(
+                      i,
+                      retry,
+                      status: 'passed alone',
                       passedAlone: true,
                       diagnosis:
                           'It failed after earlier tests of its file, and passed alone in a fresh $unit.\n'
                           'It may depend on state an earlier test of its file left behind, or be flaky itself.',
                       differingSettings: differing,
                     );
-                    if (recheckLog != null) {
-                      progress.rechecked(
-                        file,
-                        testName,
-                        status: 'passed alone',
-                        took: Duration(milliseconds: retry.ms),
-                        flaky: false,
-                        failureLog: recheckLog,
-                      );
-                    }
                     return false;
                   } finally {
                     progress.stopped(worker.id);

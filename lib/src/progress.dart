@@ -38,8 +38,9 @@ abstract interface class Progress {
     String? failureLog,
   });
 
-  /// Records the outcome of a file-isolation recheck above the live view,
-  /// linking to its separate [failureLog].
+  /// Prints what became of a test after it [finished], above the live view
+  /// with the path of its [failureLog]: a recheck, or a tearDownAll that timed
+  /// out.
   void rechecked(
     String file,
     String name, {
