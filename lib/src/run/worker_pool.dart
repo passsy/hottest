@@ -281,6 +281,9 @@ class WorkerPool {
   Future<void> _removeGoneWorkers() async {
     for (var slot = _workers.length - 1; slot >= 0; slot--) {
       final worker = _workers[slot];
+      if (worker.isKilled) {
+        await worker.kill();
+      }
       final didStart = await worker.ready.then((_) => true, onError: (Object _) => false);
       if (!didStart || worker.hasExited || _retired.contains(worker)) {
         _workers.removeAt(slot);
@@ -332,6 +335,22 @@ class WorkerPool {
     // Fixed worker counts and watch runs have no adaptive sampler.
     ResourceMonitor? displayMonitor;
     final Map<int, TestResult> results;
+    var hasEnded = false;
+    Timer? killing;
+    if (cancel != null) {
+      unawaited(
+        cancel.future.then((_) {
+          if (hasEnded) {
+            return;
+          }
+          killing = Timer(cancelGrace, () {
+            _killBusy(cancel);
+            // A worker can still be on its way to a tearDownAll.
+            killing = Timer.periodic(const Duration(milliseconds: 100), (_) => _killBusy(cancel));
+          });
+        }),
+      );
+    }
     try {
       final monitor =
           resourceMonitor ??
@@ -369,11 +388,33 @@ class WorkerPool {
         failureLogs: failureLogs,
       );
     } finally {
+      hasEnded = true;
+      killing?.cancel();
+      await Future.wait([
+        for (final worker in _allWorkers)
+          if (worker.isKilled) worker.kill(),
+      ]);
       progress.done();
       await displayMonitor?.stop();
     }
     _history.save();
     return results;
+  }
+
+  /// Kills the workers that still run a test or a tearDownAll of a cancelled
+  /// run. Their tests count as not run.
+  void _killBusy(RunCancellation cancel) {
+    for (final worker in _allWorkers) {
+      if (!worker.isReady || !worker.isBusy) {
+        continue;
+      }
+      final tearingDown = worker.isRechecking ? null : worker.tearingDown;
+      if (tearingDown != null) {
+        cancel.incompleteFiles.add(tearingDown);
+      }
+      cancel.killedFiles.addAll([?tearingDown, ?worker.lastFile]);
+      unawaited(worker.kill());
+    }
   }
 
   Future<Map<int, TestResult>> _runAll(
@@ -514,28 +555,8 @@ class WorkerPool {
     // Counted when they start, so ramping up never passes the slots.
     final concurrency = WorkerConcurrency(scheduler, live: _workers.length);
     _runningConcurrency = concurrency;
-    // Extra workers spawned on demand during retries (not in _workers),
-    // which must always be retired even in --watch mode.
-    final extraRetryWorkers = <Worker>{};
-    // Killed as the run was cancelled. Their tests count as not run.
-    final cancelled = <Worker>{};
-    var hasEnded = false;
     if (cancel != null) {
-      unawaited(
-        cancel.future.then((_) async {
-          scheduler.notifyChanged();
-          await Future<void>.delayed(cancelGrace);
-          if (hasEnded) {
-            return;
-          }
-          for (final worker in {..._workers, ...extraRetryWorkers}) {
-            if (worker.isReady && worker.isBusy) {
-              cancelled.add(worker);
-              unawaited(worker.kill());
-            }
-          }
-        }),
-      );
+      unawaited(cancel.future.then((_) => scheduler.notifyChanged()));
     }
     // Read the current process on each frame. A recycled worker keeps its
     // slot, but must never inherit CPU or RSS from the previous process.
@@ -673,7 +694,7 @@ class WorkerPool {
           }
         }
       }
-      return closed && !worker.hasExited;
+      return closed && !worker.hasExited && !worker.isKilled;
     }
 
     drive = (int slot) async {
@@ -829,7 +850,8 @@ class WorkerPool {
             worker = _workers[slot] = await _spawn(shard: keepsWorkers ? _replacementShard(slot) : const {});
             await worker.ready;
           }
-          if (worker.hasExited) {
+          // Cancelled while the worker was replaced.
+          if (worker.hasExited || isCancelled()) {
             scheduler.giveBack(batch);
             continue;
           }
@@ -862,10 +884,11 @@ class WorkerPool {
               final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index));
               final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
               final spanEndUs = timelineClock?.elapsedMicroseconds;
-              if (result.notRun || cancelled.contains(worker)) {
+              if (result.notRun || worker.isKilled) {
                 // The tearDownAll of the file before crashed the worker, see
-                // tearDownCrashes, or the run was cancelled. This test and the rest of the batch run in
-                // its replacement, as if nothing happened.
+                // tearDownCrashes. This test and the rest of the batch run in
+                // its replacement, as if nothing happened. Those of a cancelled
+                // run, which killed the worker, run in the next one.
                 live?.timeline?.cancel(slot);
                 progress.stopped(worker.id);
                 scheduler.giveBack(batch.sublist(i));
@@ -948,10 +971,11 @@ class WorkerPool {
           } finally {
             windows?.endFile(batchFile);
           }
-          if (!hung && !engineEnded && !worker.hasExited) {
+          final isGone = worker.hasExited || worker.isKilled;
+          if (!hung && !engineEnded && !isGone) {
             _snapshotCoverage(worker);
           }
-          if (hung || engineEnded || worker.hasExited) {
+          if (hung || engineEnded || isGone) {
             // Hung or crashed: replace the worker. The test already failed.
             // An idle one exits, so its tearDownAll cleans up. The tests that
             // passed in it before keep their coverage.
@@ -1087,6 +1111,10 @@ class WorkerPool {
       for (final indices in failedByFile.values) {
         indices.sort();
       }
+      // Extra workers spawned on demand during retries (not in _workers),
+      // which must always be retired even in --watch mode.
+      final extraRetryWorkers = <Worker>{};
+      final notRechecked = failed.toSet();
       // Workers dirtied by a failed Phase-1 retry when coverage is enabled;
       // reused only by Phase 2 (which never collects coverage) so a failed
       // retry's hits cannot hide hits from a later passing Phase-1 retry.
@@ -1099,6 +1127,9 @@ class WorkerPool {
           required bool allowPhase2Pool,
           required bool taintOnFalse,
         }) async {
+          if (isCancelled()) {
+            return;
+          }
           final pool = allowPhase2Pool && phase2Workers.isNotEmpty ? phase2Workers : retryWorkers;
           final cleanIndex = pool.lastIndexWhere((w) => !_hasOtherFonts(w, file));
           // Reuse a slot even if its process must be replaced for fonts,
@@ -1130,7 +1161,7 @@ class WorkerPool {
           var cleanForCoverage = true;
           try {
             for (final index in indices) {
-              if (!worker.isIdle || isCancelled()) break;
+              if (!worker.isIdle) break;
               // A failed retry can also mask a passing retry in this same
               // file: its hits would already be in the next diff's baseline.
               // Fonts of the file's earlier tests could make it pass too.
@@ -1138,6 +1169,7 @@ class WorkerPool {
                 worker = await replace(worker);
                 cleanForCoverage = true;
               }
+              if (isCancelled()) break;
               final passed = await action(worker, index);
               if (taintOnFalse && !passed) cleanForCoverage = false;
             }
@@ -1202,13 +1234,14 @@ class WorkerPool {
                   progress.busy(worker.id, file, 'recheck in a fresh $unit');
                   try {
                     final before = collectCov ? await worker.coverage(packageName()) : null;
-                    if (!await worker.closeEngine() || !worker.isIdle) {
+                    if (!await worker.closeEngine() || !worker.isIdle || isCancelled()) {
                       return false;
                     }
                     final retry = await runOneOn(worker, i);
-                    if (cancelled.contains(worker)) {
+                    if (worker.isKilled) {
                       return false;
                     }
+                    notRechecked.remove(i);
                     final (_, testName) = splitTestName(names[i]);
                     final workerOk = worker.isIdle;
                     if (workerOk) {
@@ -1291,13 +1324,14 @@ class WorkerPool {
                 (worker, i) async {
                   progress.busy(worker.id, file, 'recheck alone in a fresh $unit');
                   try {
-                    if (!await worker.closeEngine() || !worker.isIdle) {
+                    if (!await worker.closeEngine() || !worker.isIdle || isCancelled()) {
                       return false;
                     }
                     final retry = await runOneOn(worker, i);
-                    if (cancelled.contains(worker)) {
+                    if (worker.isKilled) {
                       return false;
                     }
+                    notRechecked.remove(i);
                     final (_, testName) = splitTestName(names[i]);
                     final workerOk = worker.isIdle;
                     if (workerOk) {
@@ -1386,6 +1420,9 @@ class WorkerPool {
           await runLimited(retryLimit, phase2);
         }
       }
+      if (isCancelled()) {
+        cancel!.hasSkippedRechecks = notRechecked.isNotEmpty;
+      }
       final allRetryWorkers = {...retryWorkers, ...phase2Workers};
       final toRetire = [
         for (final worker in allRetryWorkers)
@@ -1395,7 +1432,6 @@ class WorkerPool {
         await Future.wait([for (final worker in toRetire) _retire(worker)]);
       }
     }
-    hasEnded = true;
     _remember(names, results);
     return results;
   }

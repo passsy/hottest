@@ -215,7 +215,12 @@ class Worker {
   /// `TEARING_DOWN` until `TORN_DOWN`.
   String? _tearingDown;
 
-  /// Killed by hottest, as it hung, which is no crash.
+  /// The file whose tearDownAll runs, null when none does.
+  String? get tearingDown => _tearingDown;
+
+  /// Killed by hottest, as it hung or its run was cancelled, which is no crash.
+  /// Its process can take a moment to exit, and still send a result.
+  bool get isKilled => _killed;
   bool _killed = false;
 
   /// Closes the worker's current file engine or isolate so its tearDownAll
@@ -269,10 +274,10 @@ class Worker {
   /// Declared its tests, so it can run them.
   bool get isReady => _isReady;
 
-  bool get isIdle => _pending.isEmpty && !_exited;
+  bool get isIdle => _pending.isEmpty && !_exited && !_killed;
 
   /// Runs a test, or a tearDownAll.
-  bool get isBusy => !_exited && (_pending.isNotEmpty || _engineClosed != null);
+  bool get isBusy => !_exited && !_killed && (_pending.isNotEmpty || _engineClosed != null);
 
   bool get hasExited => _exited;
 
@@ -654,8 +659,11 @@ class Worker {
   /// the middle of a run. A blocked worker would not notice that it is gone.
   static Future<void> killAll() => killTrees([for (final worker in _running) worker._process.pid]);
 
-  /// Kills the worker and what its tests started.
-  Future<void> kill() async {
+  /// Kills the worker and what its tests started. Completes once it is gone.
+  Future<void> kill() => _killing ??= _kill();
+  Future<void>? _killing;
+
+  Future<void> _kill() async {
     _disposed = true;
     if (!_exited) {
       _killed = true;

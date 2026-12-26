@@ -66,12 +66,35 @@ final class ReadRecorder extends IOOverrides {
   /// the project.
   static const _rawLimit = 10 * _limit;
 
-  void note(ReadKind kind, String path) {
-    // Tests that work in a temp directory can make thousands of those.
+  /// Called with each file below the roots as soon as a test names it, once. A
+  /// test that writes it is then known before the change is seen, not only when
+  /// the test ends. Called again the next time when it returns false.
+  bool Function(String path)? onFile;
+  final Set<String> _announced = {};
+
+  // Tests that work in a temp directory can make thousands of those.
+  bool _isOutside(String path) {
     final isAbsolute = !Platform.isWindows && path.startsWith('/');
-    final isOutside = isAbsolute && !path.contains('..') && !_roots.any(path.startsWith);
-    if (!isOutside && _reads.length <= _rawLimit) {
+    return isAbsolute && !path.contains('..') && !_roots.any(path.startsWith);
+  }
+
+  void note(ReadKind kind, String path) {
+    if (!_isOutside(path) && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
+    }
+  }
+
+  void _announce(String path) {
+    final onFile = this.onFile;
+    if (onFile == null || _announced.length >= _limit || _isOutside(path)) {
+      return;
+    }
+    final normalized = _normalized(super.getCurrentDirectory().path, path);
+    if (normalized == null || _announced.contains(normalized) || !isReadInScope(normalized, _roots)) {
+      return;
+    }
+    if (onFile(normalized)) {
+      _announced.add(normalized);
     }
   }
 
@@ -135,6 +158,7 @@ final class ReadRecorder extends IOOverrides {
   @override
   File createFile(String path) {
     note(ReadKind.path, path);
+    _announce(path);
     return super.createFile(path);
   }
 

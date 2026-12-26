@@ -233,17 +233,24 @@ void _noteReads(Iterable<String> sources, {required bool declaring}) {
 
 /// Unless it [isComplete], [source] read more than [reads].
 void _addReads(String source, List<(ReadKind, String)> reads, {required bool isComplete, required bool declaring}) {
-  _reads.add({
-    'source': source,
-    'declaring': declaring,
-    'isComplete': isComplete,
-    for (final kind in ReadKind.values)
-      kind.name: [
-        for (final (it, path) in reads)
-          if (it == kind) path,
-      ],
-  });
+  _reads.add(_readsMessage(source, reads, isComplete: isComplete, declaring: declaring));
 }
+
+Map<Object?, Object?> _readsMessage(
+  String source,
+  List<(ReadKind, String)> reads, {
+  required bool isComplete,
+  required bool declaring,
+}) => {
+  'source': source,
+  'declaring': declaring,
+  'isComplete': isComplete,
+  for (final kind in ReadKind.values)
+    kind.name: [
+      for (final (it, path) in reads)
+        if (it == kind) path,
+    ],
+};
 
 /// Moves what an engine attached to its message, the font sources and the
 /// files it read, to that of this process.
@@ -1025,6 +1032,23 @@ Future<void> _runWorker(
   final SendPort? worker = engineReplies;
   if (engineFile != null) {
     _declaring = {engineFile};
+    // Not through the worker, which waits for the result of the test. A test can
+    // replace stdout later.
+    final output = stdout;
+    _recorder?.onFile = (path) {
+      final read = _readsMessage(engineFile, [(ReadKind.path, path)], isComplete: true, declaring: false);
+      final message = jsonEncode({
+        'reads': [read],
+      });
+      try {
+        output.writeln('${protocolPrefix}READS $message');
+        return true;
+        // The test streams into stdout right now.
+        // ignore: avoid_catching_errors
+      } on StateError {
+        return false;
+      }
+    };
     _locate = engineLocate;
     _singleTestPosition = singleTest?.position;
   } else {
@@ -2006,12 +2030,35 @@ final class ReadRecorder extends IOOverrides {
   /// the project.
   static const _rawLimit = 10 * _limit;
 
-  void note(ReadKind kind, String path) {
-    // Tests that work in a temp directory can make thousands of those.
+  /// Called with each file below the roots as soon as a test names it, once. A
+  /// test that writes it is then known before the change is seen, not only when
+  /// the test ends. Called again the next time when it returns false.
+  bool Function(String path)? onFile;
+  final Set<String> _announced = {};
+
+  // Tests that work in a temp directory can make thousands of those.
+  bool _isOutside(String path) {
     final isAbsolute = !Platform.isWindows && path.startsWith('/');
-    final isOutside = isAbsolute && !path.contains('..') && !_roots.any(path.startsWith);
-    if (!isOutside && _reads.length <= _rawLimit) {
+    return isAbsolute && !path.contains('..') && !_roots.any(path.startsWith);
+  }
+
+  void note(ReadKind kind, String path) {
+    if (!_isOutside(path) && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
+    }
+  }
+
+  void _announce(String path) {
+    final onFile = this.onFile;
+    if (onFile == null || _announced.length >= _limit || _isOutside(path)) {
+      return;
+    }
+    final normalized = _normalized(super.getCurrentDirectory().path, path);
+    if (normalized == null || _announced.contains(normalized) || !isReadInScope(normalized, _roots)) {
+      return;
+    }
+    if (onFile(normalized)) {
+      _announced.add(normalized);
     }
   }
 
@@ -2075,6 +2122,7 @@ final class ReadRecorder extends IOOverrides {
   @override
   File createFile(String path) {
     note(ReadKind.path, path);
+    _announce(path);
     return super.createFile(path);
   }
 

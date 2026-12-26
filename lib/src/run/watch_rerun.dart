@@ -12,6 +12,15 @@ class RunCancellation {
   String? _reason;
   final _completer = Completer<void>();
 
+  /// The files whose tests ran, but whose tearDownAll was killed.
+  final Set<String> incompleteFiles = {};
+
+  /// The files whose test or tearDownAll was killed.
+  final Set<String> killedFiles = {};
+
+  /// Whether tests failed that did not get their recheck.
+  bool hasSkippedRechecks = false;
+
   /// Whether cancellation has been requested.
   bool get isCancelled => _cancelled;
 

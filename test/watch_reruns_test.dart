@@ -82,10 +82,7 @@ import 'package:test/test.dart';
 void main() => test('b', () => recordRun('b'));
 ''');
     final watch = await fixture.watch(['--workers=1']);
-    final log = File('${fixture.root}/build/runs.log');
-    while (!log.existsSync() || !log.readAsStringSync().contains('blocks')) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
+    await _waitForRun(fixture, watch, 'blocks');
     fixture.write('lib/value.dart', 'int value() => 2;\n');
     final sinceSave = Stopwatch()..start();
     await watch.next('(interrupted: value.dart changed)');
@@ -117,15 +114,154 @@ void main() => test('a', () {
 });
 ''');
     final watch = await fixture.watch(['--workers=1']);
-    final log = File('${fixture.root}/build/runs.log');
-    while (!log.existsSync() || !log.readAsStringSync().contains('a 1 true')) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
+    await _waitForRun(fixture, watch, 'a 1 true');
     fixture.write('lib/value.dart', 'int value() => 2;\n');
     final sinceSave = Stopwatch()..start();
     await watch.next('(interrupted: value.dart changed)');
     await watch.nextSummary(passed: 1);
     expect(sinceSave.elapsed, lessThan(const Duration(seconds: 15)), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a save interrupts a tearDownAll, whose file did not pass then', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/value.dart', 'int value() => 1;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() async {
+    recordRun('tearDownAll \${value()}');
+    if (value() == 1) await Future<void>.delayed(const Duration(seconds: 25));
+  });
+  test('a', () {});
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'tearDownAll 1');
+    fixture.write('lib/value.dart', 'int value() => 2;\n');
+    await watch.next('(interrupted: value.dart changed)');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'tearDownAll 1': 1, 'tearDownAll 2': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  for (final (name, write, seconds) in [
+    ('', "File('data.txt').writeAsStringSync(content);", 4),
+    (' with another program', r"await Process.run('sh', ['-c', 'echo $content > data.txt']);", 4),
+    // Not killed, but the rest of its tests does not start.
+    (' with another program and ends in time', r"await Process.run('sh', ['-c', 'echo $content > data.txt']);", 1),
+  ]) {
+    test(
+      'a test that writes a file$name, which another one reads, does not interrupt itself forever',
+      () async {
+        final fixture = await _fixture();
+        fixture
+          ..write('data.txt', 'first')
+          ..write('test/a_reads_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('reads', () => File('data.txt').readAsStringSync());
+''')
+          ..write('test/b_writes_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('writes', () async {
+    final content = '\${DateTime.now().microsecondsSinceEpoch}';
+    $write
+    await Future<void>.delayed(const Duration(seconds: $seconds));
+  });
+  // More than a worker gets at once.
+  for (var i = 0; i < 150; i++) {
+    test('more \$i', () {});
+  }
+  test('last', () => recordRun('last'));
+}
+''');
+        final watch = await fixture.watch(['--workers=1']);
+        // Until then nobody knows who reads the file.
+        await _waitForRun(fixture, watch, 'last');
+        await watch.next('Watching ');
+        fixture.runCounts();
+        watch.send('');
+        await watch.next('Rerun requested');
+        await _waitForRun(fixture, watch, 'last');
+        final interrupted = contains('(interrupted: data.txt changed)');
+        expect(watch.log, name.isEmpty ? isNot(interrupted) : interrupted);
+        expect(await watch.quit(), 0, reason: watch.log);
+      },
+      testOn: name.isEmpty ? null : '!windows',
+    );
+  }
+
+  test('a test can replace stdout or stream into it while it names files', () async {
+    final fixture = await _fixture();
+    fixture.write('test/a_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:test/test.dart';
+
+class _Stdout implements Stdout {
+  final lines = <Object?>[];
+
+  @override
+  void writeln([Object? object = '']) => lines.add(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  test('replaces', () {
+    final fake = _Stdout();
+    IOOverrides.runZoned(() {
+      File('replaced.txt').existsSync();
+      stdout.writeln('mine');
+    }, stdout: () => fake);
+    expect(fake.lines, ['mine']);
+  });
+  test('streams', () async {
+    final input = StreamController<List<int>>();
+    final adding = stdout.addStream(input.stream);
+    expect(File('streamed.txt').existsSync(), isFalse);
+    await input.close();
+    await adding;
+  });
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a test that writes a source in parts is not killed for it', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/generated.dart', 'int generated() => 1;\n')
+      ..write('test/generates_test.dart', '''
+import 'dart:io';
+import 'package:fixture/generated.dart';
+import 'package:test/test.dart';
+
+void main() => test('generates', () async {
+  expect(generated(), 1);
+  final sink = File('lib/generated.dart').openWrite()..write('int gen');
+  await sink.flush();
+  await Future<void>.delayed(const Duration(seconds: 4));
+  sink.write('erated() => 1;\\n');
+  await sink.close();
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    expect(File('${fixture.root}/lib/generated.dart').readAsStringSync(), 'int generated() => 1;\n');
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -466,3 +602,13 @@ Future<Fixture> _fixture() async {
 }
 
 Future<void> _pause() => Future<void>.delayed(Duration(milliseconds: Platform.isWindows ? 1100 : 150));
+
+/// Waits until a test recorded [run], and leaves it for `runCounts`.
+Future<void> _waitForRun(Fixture fixture, WatchSession watch, String run) async {
+  final log = File('${fixture.root}/build/runs.log');
+  final waited = Stopwatch()..start();
+  while (!log.existsSync() || !log.readAsStringSync().contains(run)) {
+    expect(waited.elapsed, lessThan(const Duration(seconds: 90)), reason: watch.log);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}

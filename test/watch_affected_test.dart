@@ -607,7 +607,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
         _test(
           'a',
           imports: ['package:fixture/a.dart'],
-          body: 'if (a() == 1) await Future<void>.delayed(const Duration(seconds: 3));',
+          body: 'if (a() == 1) await Future<void>.delayed(const Duration(seconds: 25));',
         ),
       );
     final watch = await fixture.watch(['--workers=1']);

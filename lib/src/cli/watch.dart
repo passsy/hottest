@@ -369,6 +369,12 @@ Future<({String? filter, bool restart})> _watchSession(
   final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
+  // How often in a row each test file started and an interrupt kept it from
+  // completing. One that writes a file in a way nobody notices, like with
+  // another program, would interrupt itself forever.
+  final interruptsInARow = <String, int>{};
+  // Whether a change interrupts the active run.
+  var isInterruptible = true;
   // Files left unrun when a run was soft-cancelled.
   final carriedFiles = <String>{};
   // Assigned below, after onChange, which it registers.
@@ -595,6 +601,7 @@ Future<({String? filter, bool restart})> _watchSession(
     )..start();
     final cancellation = RunCancellation();
     activeRun = cancellation;
+    isInterruptible = !expectedCounts.keys.any((it) => (interruptsInARow[it] ?? 0) >= 5);
     final Map<int, TestResult> results;
     try {
       results = await whileTestsRun(
@@ -624,8 +631,16 @@ Future<({String? filter, bool restart})> _watchSession(
     }
     final incompleteFiles = {
       for (final MapEntry(key: file, value: expected) in expectedCounts.entries)
-        if ((completedCounts[file] ?? 0) < expected) file,
+        if ((completedCounts[file] ?? 0) < expected || cancellation.incompleteFiles.contains(file)) file,
     };
+    interruptsInARow.removeWhere((it, _) => expectedCounts.containsKey(it) && !incompleteFiles.contains(it));
+    if (cancellation.isCancelled) {
+      for (final file in incompleteFiles) {
+        if (completedCounts.containsKey(file) || cancellation.killedFiles.contains(file)) {
+          interruptsInARow.update(file, (count) => count + 1, ifAbsent: () => 1);
+        }
+      }
+    }
     if (cancellation.isCancelled && unknownBefore.isNotEmpty) {
       for (final file in unknownBefore) {
         if (incompleteFiles.contains(file)) {
@@ -666,7 +681,7 @@ Future<({String? filter, bool restart})> _watchSession(
     final scope = files == null ? '' : '  (${ranFiles.length} of ${testFiles.length} test files)';
     // A cancelled run whose last tests ended in time is complete, unless it
     // did not get to recheck its failures.
-    final isInterrupted = cancellation.isCancelled && (incompleteFiles.isNotEmpty || failed > 0);
+    final isInterrupted = cancellation.isCancelled && (incompleteFiles.isNotEmpty || cancellation.hasSkippedRechecks);
     final outdated = <String>[];
     if (!isInterrupted && ranFiles.isNotEmpty) {
       final ranPaths = {for (final file in ranFiles) ?testPaths[file]};
@@ -883,7 +898,7 @@ Future<({String? filter, bool restart})> _watchSession(
   /// Returns a short reason to soft-cancel the active run when a real change
   /// that just settled supersedes it.
   String? softCancelReason() {
-    if (activeRun == null || activeRun!.isCancelled) {
+    if (activeRun == null || activeRun!.isCancelled || !isInterruptible) {
       return null;
     }
     for (final path in changed) {
@@ -1427,6 +1442,7 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         carriedFiles.clear();
+        interruptsInARow.clear();
         takeReaders(null);
         await whileTestsRun(() async {
           if (needsNewWorkers) {
