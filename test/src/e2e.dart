@@ -363,6 +363,8 @@ void main() => test('none', () {
     );
     final session = WatchSession._(process, this);
     addTearDown(session._kill);
+    // Also when the test timed out.
+    addTearDown(() => printOnFailure(session.log));
     return session;
   }
 }
@@ -446,7 +448,7 @@ class WatchSession {
   String get log => _lines.join('\n');
 
   /// The next line that contains [pattern], after the last one this
-  /// returned. Fails the test with the output so far when none comes.
+  /// returned. Fails the test when none comes.
   Future<String> next(Pattern pattern, {Duration timeout = const Duration(seconds: 90)}) async {
     final deadline = DateTime.now().add(timeout);
     while (true) {
@@ -459,7 +461,7 @@ class WatchSession {
       }
       final left = deadline.difference(DateTime.now());
       if (left.isNegative || _exitCode != null) {
-        fail('hottest --watch printed no line with $pattern (exit $_exitCode):\n$log');
+        fail('hottest --watch printed no line with $pattern (exit $_exitCode)');
       }
       final waiter = _waiter = Completer<void>();
       final timer = Timer(left, _wake);
@@ -504,7 +506,7 @@ class WatchSession {
         return runs..remove('none');
       }
     }
-    fail('hottest --watch reruns $runs without an end:\n$log');
+    fail('hottest --watch reruns $runs without an end');
   }
 
   /// Types [line] and presses enter.
@@ -515,7 +517,7 @@ class WatchSession {
     send('q');
     return _process.exitCode.timeout(
       const Duration(seconds: 30),
-      onTimeout: () => fail('hottest --watch did not quit:\n$log'),
+      onTimeout: () => fail('hottest --watch did not quit'),
     );
   }
 
