@@ -323,25 +323,41 @@ void main() {
       expect(lines.first, contains('✗ 1'));
       expect(lines[1], contains('Total CPU 1.6/32  RSS 0.37 GB'));
       expect(lines[3], matches('w01 navigation_test.dart.*7/18 +11 +1[.]4/32 +0[.]21 +400ms'));
-      expect(lines[4], matches('w02 checkout_page_test.dart.*7/18 +11 +0[.]1/32 +0[.]08 +12.0s'));
+      expect(lines[4], matches(r'w02 checkout_page \(slow\).*7/18 +11 +0[.]1/32 +0[.]08 +12.0s'));
       expect(lines[5], matches('w03 parked +0 +0[.]0/32 +0[.]02'));
       expect(lines[1], contains('1 off'));
       expect(lines.join(), isNot(contains('w04')));
       expect(lines[6], matches('w05 idle +0 +— +—'));
-      expect(lines.last, contains('! w02  12.0s  Checkout Page'));
+      expect(lines.last, allOf(contains('› w02  12.0s  Checkout Page'), endsWith(' (slow)')));
     });
 
     test('exited rows free space without renumbering the remaining timeline', () {
       live.running.remove(7);
       live.snapshot = () => [const WorkerRow(7, 'off'), const WorkerRow(3, 'idle'), const WorkerRow(12, 'parked')];
-      live.timeline = LiveTimeline(now: () => 0)..start(1, 'checkout_page_test.dart');
+      live.timeline = LiveTimeline(now: () => 0)..start(1);
       final lines = render(height: 5);
       expect(lines[3], contains('w02'));
-      expect(lines[3], contains('╺'));
+      expect(lines[3], contains('╴'));
       expect(lines[3].indexOf('━'), lines[2].indexOf('DONE'));
       expect(lines[4], contains('w03'));
       expect(lines[4], contains('parked'));
       expect(lines.join(), isNot(contains('more')));
+    });
+
+    test('only a test over 5 seconds has a color and a note', () {
+      List<String> colored(int width) => renderLiveView(
+        live..timeline = LiveTimeline(),
+        width: width,
+        height: 23,
+        maxWorkerLines: 13,
+        elapsed: const Duration(seconds: 18),
+        now: now,
+      );
+      final lines = colored(160);
+      expect(lines[3], contains(' navigation_test.dart '));
+      expect(lines[4], contains('\x1B[33mcheckout_page_test.dart\x1B[2m (slow)'));
+      expect(_plain(colored(100)[4]), contains('checkout_page (slow)'));
+      expect(colored(60)[4], allOf(contains('\x1B[33mcheckout'), isNot(contains('slow'))));
     });
 
     test('after the final exit only the summary remains', () {
@@ -351,12 +367,18 @@ void main() {
       expect(render().last, contains('1 off'));
     });
 
-    test('shared file counts once but only each dispatched batch is assigned', () {
+    test('workers that share a file split its tests', () {
+      final file = live.running[3]!.file;
       live.running[7] = live.running[3]!;
-      live.batchLeft.addAll({3: 1, 7: 2});
+      live.workerDone.addAll({(worker: 7, file: file): 5, (worker: 3, file: file): 2});
       final lines = render();
-      expect(lines[3], matches('7/18 +2 +1[.]4/32'));
-      expect(lines[4], matches('7/18 +1 +0[.]1/32'));
+      // 7 of 18 are done.
+      expect(lines[3], matches('5/11 +6 +1[.]4/32'));
+      expect(lines[4], matches('2/7 +5 +0[.]1/32'));
+
+      // A recheck takes none of them, and who is left has the whole file.
+      live.running[3] = RunningTest(file: file, name: 'recheck', since: now, recheck: true);
+      expect(render()[3], matches('7/18 +11 +1[.]4/32'));
     });
 
     test('replacing a process keeps the slot and drops stale per-process usage', () {
@@ -371,12 +393,12 @@ void main() {
     });
 
     test('timeline preserves DONE and keeps the resources aligned at different widths', () {
-      live.timeline = LiveTimeline(now: () => 0)..start(0, 'navigation_test.dart');
+      live.timeline = LiveTimeline(now: () => 0)..start(0);
       for (var width = 54; width <= 150; width++) {
         final lines = render(width: width);
-        expect(lines[2], contains('now'));
+        expect(lines[2], contains('LATEST'));
         expect(lines[2], contains('T/s'));
-        expect(lines[3], contains('╺'));
+        expect(lines[3], contains('╴'));
         expect(lines[3].indexOf('━'), lines[2].indexOf('DONE'));
         expect(lines[3].indexOf('0.21') + 2, lines[2].indexOf('GB'));
         expect(lines[3].length, width);

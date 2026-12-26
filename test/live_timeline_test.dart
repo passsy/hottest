@@ -1,4 +1,5 @@
 import 'package:hottest/src/live_timeline.dart';
+import 'package:hottest/src/test_report.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -9,50 +10,64 @@ void main() {
     timeline = LiveTimeline(now: () => ms);
   });
 
-  String rail(int slot, {String status = 'idle', int width = 8}) =>
-      timeline.render(slot, timeline.tick, width, status).replaceAll(RegExp(r'\x1B\[[0-9;]*m'), '');
+  void run(int slot, int took, [TestOutcome outcome = TestOutcome.passed]) {
+    timeline.start(slot);
+    ms += took;
+    timeline.finish(slot, outcome);
+  }
 
-  test('50 tests per second keep a thin rail and failures survive bucket aggregation', () {
-    for (var i = 0; i < 100; i++) {
-      ms = i * 20;
-      timeline.start(0, 'parser');
-      ms += 19;
-      timeline.finish(0, failed: i == 54);
-    }
-    expect(rail(0), '───┴×──┴');
-    ms = 2000;
-    expect(timeline.rate(0, timeline.tick), 50);
-    expect(rail(0), '──┴×──┴·');
-    ms = 14000;
-    expect(rail(0, status: 'off', width: 40), ' ' * 40);
-    expect(timeline.rate(0, timeline.tick), 0);
+  String row(int slot, {int width = 8}) => timeline.render(slot, width).replaceAll(RegExp(r'\x1B\[[0-9;]*m'), '');
+
+  test('the mark of a test tells how long it took', () {
+    run(0, 99);
+    run(0, 100);
+    run(0, 999);
+    run(0, 1000);
+    run(0, 2500);
+    expect(row(0, width: 16), '╴─╴─╴──╴───╴    ');
   });
 
-  test('an active span becomes thin on completion and expires across ring wrap', () {
-    timeline.start(0, 'sync');
-    ms = 15000;
-    expect(rail(0), '━━━━━━━━');
-    expect(timeline.rate(0, timeline.tick), 0);
-    timeline.finish(0, failed: false);
-    expect(rail(0), '───────╴');
-    ms += 250;
-    expect(rail(0, status: 'parked'), '──────╴┄');
-    expect(timeline.rate(0, timeline.tick), 1);
-    ms += 10000;
-    expect(rail(0, status: 'off'), '        ');
+  test('the color tells the result, a running test has none', () {
+    run(0, 1);
+    run(0, 1, TestOutcome.skipped);
+    run(0, 1, TestOutcome.failed);
+    timeline.start(0);
+    expect(timeline.render(0, 4), '\x1B[32m╴\x1B[0m\x1B[33m╴\x1B[0m\x1B[31m╴\x1B[0m╴\x1B[0m');
   });
 
-  test('a cancelled assignment is not a completion and slots are independent', () {
-    timeline.start(0, 'a');
-    timeline.start(1, 'b');
-    ms = 500;
+  test('a running test grows, and time alone moves no other row', () {
+    run(1, 50);
+    timeline.start(0);
+    expect(row(0), '╴       ');
+    ms += 100;
+    expect(row(0), '─╴      ');
+    ms += 3000;
+    expect(row(0), '────╴   ');
+    expect(row(1), '╴       ');
+    ms += 100000;
+    expect(row(0), '───────╴');
     timeline.cancel(0);
-    expect(rail(0), '       ·');
-    expect(rail(1), '     ╺━━');
-    timeline.finish(1, failed: false);
-    ms = 750;
-    expect(timeline.rate(0, timeline.tick), 0);
-    expect(timeline.rate(1, timeline.tick), 1);
-    expect(rail(1), '    ╶─╴·');
+    expect(row(0), '        ');
+  });
+
+  test('a full row drops the oldest tests', () {
+    run(0, 3000);
+    for (var i = 0; i < 6; i++) {
+      run(0, 10);
+    }
+    expect(row(0), '─╴╴╴╴╴╴╴');
+    for (var i = 0; i < 100; i++) {
+      run(0, 10);
+    }
+    expect(row(0, width: LiveTimeline.maxWidth), '╴' * LiveTimeline.maxWidth);
+  });
+
+  test('the rate counts the tests of the last second', () {
+    for (var i = 0; i < 100; i++) {
+      run(0, 20);
+    }
+    expect(timeline.rate(0), 50);
+    ms += 1000;
+    expect(timeline.rate(0), 0);
   });
 }

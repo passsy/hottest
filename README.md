@@ -323,16 +323,16 @@ hottest                               # run all tests in test/
 hottest --isolation=test              # isolate & parallelize every test across workers
 hottest --timeline                    # visualize how workers share the tests
 hottest --watch                       # hot-reload on every save
-hottest --live=workers                # hide the rolling timeline beside each file bar
+hottest --live=workers                # hide the latest tests beside each file bar
 hottest --live=log                    # the plain log CI gets, in your terminal
 hottest --watch --name="checkout"     # only matching tests
 hottest test/widgets test/a_test.dart # specific paths
 hottest e2e                           # tests in another folder
 ```
 
-In an interactive terminal, exited workers disappear from the table and count towards **off** in the summary. Remaining workers keep their IDs. **TESTS** and the bar show completed tests in the current file. **LEFT** includes the running test and the rest of the file. With `--isolation=test`, workers can share a file, so **LEFT** counts only that worker's current batch. An **idle** worker can take work. A **parked** worker is paused by automatic scaling.
+In an interactive terminal, exited workers disappear from the table and count towards **off** in the summary. Remaining workers keep their IDs. **TESTS** and the bar show completed tests in the current file. **LEFT** includes the running test and the rest of the file. With `--isolation=test`, workers can share a file. Each then shows the tests it completed itself and an even share of those left, as they take them one by one. An **idle** worker can take work. A **parked** worker is paused by automatic scaling.
 
-A rolling timeline runs beside each file bar, `--live=workers` hides it. Each character represents 250 ms. Thin lines show finished tests, thick lines show a test in progress, `×` marks a failure, `·` marks idle, and `┄` marks parked. When several tests finish in a cell, `┴` marks the one-second boundaries. **T/s** counts completions in the last four full cells. The **DONE** bar still tracks the file. The timeline fits 2–10 seconds depending on terminal width and falls back to the worker view below 55 columns (and to a compact running list on very small terminals). Add `--timeline` separately to save the HTML report.
+**LATEST** shows the latest tests of each worker beside its file bar, `--live=workers` hides it. `╴` is a test below 100 ms, `─╴` one below a second, and each further second adds a `─`. Green passed, yellow was skipped, red failed, and the running test has no color yet. A test that runs longer than 5 s turns yellow with the note `(slow)`. **T/s** counts the tests of the last second. The **DONE** bar still tracks the file. The view falls back to the worker view below 55 columns (and to a compact running list on very small terminals). Add `--timeline` separately to save the HTML report.
 
 **CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. It counts hottest and its workers. `machine 78%` next to it is the whole machine, with other apps and the processes your tests start, or the container when it has a CPU limit. Scaling goes by that number. When the worker count changes, the view shows the reason for 10 seconds. Memory is shown in GB—physical footprint on macOS (including compressed pages, like Activity Monitor), the larger of working set and private commit on Windows, and resident memory (RSS) on Linux. The total includes the coordinator and all sampled workers, so shared pages can count more than once. **AGE** is the time spent on the current test (shown on wider terminals).
 
