@@ -60,6 +60,75 @@ void main() => test('slow$i', () async {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('a save interrupts the first run, also a test that blocks its worker', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/value.dart', 'int value() => 1;\n')
+      ..write('test/a_blocks_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() => test('blocks', () {
+  recordRun('blocks \${value()}');
+  if (value() == 1) sleep(const Duration(seconds: 25));
+});
+''')
+      ..write('test/b_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('b', () => recordRun('b'));
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    final log = File('${fixture.root}/build/runs.log');
+    while (!log.existsSync() || !log.readAsStringSync().contains('blocks')) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    fixture.write('lib/value.dart', 'int value() => 2;\n');
+    final sinceSave = Stopwatch()..start();
+    await watch.next('(interrupted: value.dart changed)');
+    await watch.next('value.dart changed (compiled');
+    // Killed for the change, it did not fail.
+    await watch.next(RegExp(r'^✓ \d passed  '));
+    expect(sinceSave.elapsed, lessThan(const Duration(seconds: 15)), reason: watch.log);
+    expect(fixture.runCounts(), {'blocks 1': 1, 'blocks 2': 1, 'b': 1}, reason: watch.log);
+    expect(watch.log, isNot(contains('✗')));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a save interrupts the recheck of a failure', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/value.dart', 'int value() => 1;\n')
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() => test('a', () {
+  final isRecheck = File('ran').existsSync();
+  File('ran').createSync();
+  recordRun('a \${value()} \$isRecheck');
+  if (value() == 1 && isRecheck) sleep(const Duration(seconds: 25));
+  expect(value(), 2);
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    final log = File('${fixture.root}/build/runs.log');
+    while (!log.existsSync() || !log.readAsStringSync().contains('a 1 true')) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    fixture.write('lib/value.dart', 'int value() => 2;\n');
+    final sinceSave = Stopwatch()..start();
+    await watch.next('(interrupted: value.dart changed)');
+    await watch.nextSummary(passed: 1);
+    expect(sinceSave.elapsed, lessThan(const Duration(seconds: 15)), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('runs the tests that a save kept from running, though it does not affect them', () async {
     final fixture = await _fixture();
     fixture
