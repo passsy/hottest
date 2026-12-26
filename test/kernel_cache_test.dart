@@ -63,7 +63,7 @@ void main() {
 Future<String> _hottest(Directory project, Directory cache, [List<String> arguments = const []]) async {
   final result = await Process.run(
     Platform.resolvedExecutable,
-    ['run', '${Directory.current.path}/bin/hottest.dart', ...arguments],
+    ['run', '${Directory.current.path}/bin/hottest.dart', '--live=log', ...arguments],
     workingDirectory: project.path,
     environment: {'XDG_CACHE_HOME': cache.path},
   );
