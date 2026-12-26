@@ -167,7 +167,7 @@ void main() => test('saves', () {
       ('an export', "export 'lib/used.dart' show used;"),
       ('a part', 'part "lib/used.dart";'),
       ('a conditional import', "import 'stub.dart'\n    if (dart.library.io) 'lib/used.dart' as it;"),
-      ('one after a comment', "/* part of what doesn't */ import 'package:app/used.dart';"),
+      ('one after a comment', "/* part of what doesn't*.dart' */ import 'package:app/used.dart';"),
       ('one through another file', "import 'between.dart';"),
     ]) {
       test('covers $name', () {
@@ -221,7 +221,7 @@ Future<RunOutcome> _run(Fixture fixture, List<String> args) => fixture.run(['--w
 Future<Fixture> _fixture() async {
   final fixture = await Fixture.dart('hottest_skip_unchanged_');
   addTearDown(fixture.dispose);
-  return fixture
+  fixture
     ..write('lib/runs.dart', Fixture.runsLibrary)
     ..write('lib/number.dart', 'const number = 1;\n')
     ..write('lib/uses.dart', "export 'number.dart';\n")
@@ -252,4 +252,6 @@ void main() {
   test('alone two', () => recordRun('alone two'));
 }
 ''');
+  await _pause();
+  return fixture;
 }

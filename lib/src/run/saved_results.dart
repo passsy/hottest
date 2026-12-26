@@ -466,10 +466,21 @@ class SourceHashes {
     return {
       for (final directive in _directive.allMatches(source))
         for (final string in _string.allMatches(directive[0]!))
-          if (Uri.tryParse(string[2]!) case final uri?)
-            if (_packages.pathOf(base.resolveUri(uri)) case final imported? when !_isPinned(imported))
-              if (imported.endsWith('.dart')) imported,
+          if (string[2]!.endsWith('.dart'))
+            if (_pathOf(base, string[2]!) case final imported? when !_isPinned(imported)) imported,
     }.toList();
+  }
+
+  /// Null for what no file can have as its path, like some text in quotes.
+  String? _pathOf(Uri base, String import) {
+    final uri = Uri.tryParse(import);
+    try {
+      return uri == null ? null : _packages.pathOf(base.resolveUri(uri));
+      // Uri throws it for a character that Windows does not take.
+      // ignore: avoid_catching_errors
+    } on UnsupportedError {
+      return null;
+    }
   }
 
   static int _hash(List<int> bytes, [int seed = 0x14650fb0739d0383]) {
