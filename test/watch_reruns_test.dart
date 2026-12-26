@@ -97,7 +97,96 @@ void main() => test('t$i', () async {
     }
     fixture.write('solo.txt', '1');
     await watch.next('(interrupted: solo.txt changed)');
-    await watch.next(RegExp('^✗ .*3 failed'));
+    // Also the one that failed, as it was not rechecked.
+    await watch.next(RegExp('^✗ .*4 failed'));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('rechecks a flaky test after a save interrupted its run', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('solo.txt', '0')
+      ..write('test/solo_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('solo', () => File('solo.txt').readAsStringSync());
+''');
+    // The first one that runs fails once.
+    for (var i = 0; i < 4; i++) {
+      fixture.write('test/t${i}_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('t$i', () async {
+  final once = File('build/once');
+  final fails = once.existsSync();
+  if (fails) {
+    once.deleteSync();
+  }
+  recordRun('t$i \$fails');
+  await Future<void>.delayed(const Duration(milliseconds: 1500));
+  expect(fails, isFalse);
+});
+''');
+    }
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 5);
+    await watch.next('Watching ');
+    fixture
+      ..runCounts()
+      ..write('build/once', '');
+    await _pause();
+    watch.send('');
+    var runs = <String, int>{};
+    while (runs.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      runs = fixture.runCounts();
+    }
+    fixture.write('solo.txt', '1');
+    await watch.next('(interrupted: solo.txt changed)');
+    await watch.next(RegExp('^✓ .*passed'));
+    final flaky = runs.keys.single.split(' ').first;
+    expect(fixture.runCounts(), containsPair('$flaky false', 1), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('keeps the interrupted tests until the code compiles again', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('notes.txt', '1')
+      ..write('lib/value.dart', 'int value() => 1;\n');
+    for (var i = 0; i < 3; i++) {
+      fixture.write('test/t${i}_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() => test('t$i', () async {
+  recordRun('t$i \${value()}');
+  await Future<void>.delayed(const Duration(milliseconds: 1500));
+});
+''');
+    }
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 3);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    watch.send('');
+    while (fixture.runCounts().isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    fixture.write('lib/value.dart', 'int value() => ;\n');
+    await watch.next('(interrupted: value.dart changed)');
+    await watch.next('compile failed');
+    fixture.runCounts();
+    fixture.write('notes.txt', '2');
+    await Future<void>.delayed(const Duration(seconds: 2));
+    expect(fixture.runCounts(), isEmpty, reason: watch.log);
+    fixture.write('lib/value.dart', 'int value() => 2;\n');
+    await watch.nextSummary(passed: 3);
+    expect(fixture.runCounts(), {'t0 2': 1, 't1 2': 1, 't2 2': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

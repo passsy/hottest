@@ -655,22 +655,24 @@ class WorkerPool {
       if (!_workers[slot].isIdle) {
         return;
       }
-      // Only file isolation retries failures in the warm workers.
-      if (isolation != Isolation.file) {
-        if (!keepsWorkers) {
-          // Out of work, it would only hold memory.
-          await _retire(_workers[slot]);
-        }
+      if (isolation != Isolation.file && !keepsWorkers) {
+        // Out of work, it would only hold memory.
+        await _retire(_workers[slot]);
         return;
       }
       // Close the file engine so its tearDownAll releases resources before
-      // any retry spawns another engine of the same file.
+      // any retry spawns another engine of the same file, and tells what it
+      // read before the run ends.
       if (!await closeFileEngine(slot)) {
         // Timed out or crashed in tearDownAll (reported via tearDownCrashes).
         if (keepsWorkers) {
           final replacement = _workers[slot] = await _spawn(shard: _replacementShard(slot));
           await replacement.ready;
         }
+        return;
+      }
+      // Only file isolation retries failures in the warm workers.
+      if (isolation != Isolation.file) {
         return;
       }
       final hasFailure = results.values.any((r) => !r.passed && !r.skipped);

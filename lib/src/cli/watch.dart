@@ -249,6 +249,7 @@ Future<({String? filter, bool restart})> _watchSession(
     testFiles,
     timelineClock: options.timelinePath == null ? null : stopwatch,
   );
+  final watchStart = DateTime.now();
   runWindows.startDeclaring();
   var names = await pool.start().whenComplete(runWindows.endDeclaring);
   status.clear();
@@ -544,6 +545,11 @@ Future<({String? filter, bool restart})> _watchSession(
     final incompleteFiles = {
       for (final MapEntry(key: file, value: expected) in expectedCounts.entries)
         if ((completedCounts[file] ?? 0) < expected) file,
+      // Without the recheck that can show that they are flaky.
+      if (cancellation.isCancelled && !options.isolatePerTest)
+        for (final MapEntry(key: index, value: result) in results.entries)
+          if (result.outcome == TestOutcome.failed && (result.ranAlone || result.infraFailure))
+            splitTestName(names[index]).$1,
     };
     if (cancellation.isCancelled && unknownBefore.isNotEmpty) {
       for (final file in unknownBefore) {
@@ -699,7 +705,12 @@ Future<({String? filter, bool restart})> _watchSession(
     });
     // Before the tests read them, so a save from now on has a later time and
     // digest.
-    for (final path in readChanges.keys) {
+    for (final MapEntry(key: path, value: change) in readChanges.entries) {
+      if (change.isStructural) {
+        // A directory that another one replaced has other files now.
+        final below = withSeparator(path);
+        readDigests.removeWhere((it, _) => it.startsWith(below));
+      }
       if (_timesOf(path) case final times?) {
         handledChanges[path] = times;
       }
@@ -823,9 +834,7 @@ Future<({String? filter, bool restart})> _watchSession(
     return null;
   }
 
-  final watchStart = DateTime.now();
-
-  /// macOS also reports changes from shortly before the watch.
+  /// macOS also reports changes from shortly before the session.
   bool isFromBefore(String path) => Platform.isMacOS && (_changedAt(path)?.isBefore(watchStart) ?? false);
 
   /// macOS can report one save several times, also after the tests ran for it.
@@ -964,9 +973,11 @@ Future<({String? filter, bool restart})> _watchSession(
         changedInRun.clear();
         final isRead = hasReaders();
         if (changed.isEmpty && !isRead) {
-          if (!failedBefore) {
-            readChanges.clear();
+          if (failedBefore) {
+            // The carried tests would run the code of before.
+            return;
           }
+          readChanges.clear();
           if (carriedFiles.isNotEmpty) {
             final resume = {...carriedFiles};
             carriedFiles.clear();
@@ -1210,6 +1221,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// Watches what the tests read, where no watch above does.
   var isWatchErrorReported = false;
+  var hasCheckedDeclaring = false;
   watchReads = () {
     final directories = <String>{};
     final trees = [
@@ -1252,6 +1264,18 @@ Future<({String? filter, bool restart})> _watchSession(
       final isAdded = added.any((it) => path.startsWith(withSeparator(it)));
       if (isAdded && (_changedAt(path)?.isAfter(runStart) ?? false)) {
         onPathChange(path, isStructural: !olderReads.contains(path) && !handledChanges.containsKey(path));
+      }
+    }
+    // Those saved while the session declared its tests, before any watch.
+    // shortcut: not the files of a directory that a test listed then, only
+    // new and deleted ones. Compare those too if someone misses one.
+    if (!hasCheckedDeclaring) {
+      hasCheckedDeclaring = true;
+      for (final path in reads.declaringPaths) {
+        final changedAt = _changedAt(path);
+        if (changedAt != null && changedAt.isAfter(watchStart) && changedAt.isBefore(runStart)) {
+          onPathChange(path);
+        }
       }
     }
     // Snapshot content digests of read files that existed untouched since
@@ -1366,10 +1390,11 @@ Future<({String? filter, bool restart})> _watchSession(
   final restart = await done.future;
   input.pause();
   debounce?.cancel();
+  // A run that ends now can still add subscriptions.
+  await busy;
   for (final subscription in subscriptions) {
     await subscription.cancel();
   }
-  await busy;
   await pool.exit();
   await compiler.quit();
   return (filter: filter, restart: restart && !quits);

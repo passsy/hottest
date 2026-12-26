@@ -76,6 +76,12 @@ class FileReads {
   /// Everything read so far.
   Iterable<(ReadKind, String)> get paths => _readers.keys;
 
+  /// Those read while a file declared its tests.
+  Iterable<String> get declaringPaths => {
+    for (final MapEntry(key: (_, path), value: readers) in _readers.entries)
+      if (readers.containsValue(true)) path,
+  };
+
   bool isInScope(String path) => isReadInScope(path, roots) || isReadInScope(realPath(path), roots);
 
   /// The test files and configs that a change of [path] can matter to, and

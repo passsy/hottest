@@ -347,6 +347,94 @@ if (File('kill.txt').readAsStringSync() == '0') {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('reruns for what the last tearDownAll read with --isolation=test', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('down.txt', '1')
+      ..write('test/down_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() async {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    File('down.txt').readAsStringSync();
+  });
+  test('down', () => recordRun('down'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1', '--isolation=test']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    await _pause();
+    fixture.write('down.txt', '2');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'down': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a save while the session declares its tests counts', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('name.txt', 'A')
+      ..write('test/name_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+Future<void> main() async {
+  final name = File('name.txt').readAsStringSync();
+  recordRun('declares \$name');
+  await Future<void>.delayed(const Duration(seconds: 3));
+  test(name, () => recordRun(name));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    final waited = Stopwatch()..start();
+    while (!fixture.runCounts().containsKey('declares A')) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 90)), reason: watch.log);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    // Windows tells whole seconds only.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    fixture.write('name.txt', 'B');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts()['B'], 1, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('notices the content of before after another directory was there', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('fixtures/data.txt', 'A')
+      ..write('other/data.txt', 'B')
+      ..write('test/data_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('data', () => recordRun(File('fixtures/data.txt').readAsStringSync()));
+''');
+    // Old enough for hottest to know the content that the tests ran with.
+    await Future<void>.delayed(const Duration(seconds: 2));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.runCounts();
+    await _pause();
+    Directory('${fixture.root}/fixtures').renameSync('${fixture.root}/old');
+    Directory('${fixture.root}/other').renameSync('${fixture.root}/fixtures');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'B': 1}, reason: watch.log);
+    await _pause();
+    fixture.write('fixtures/data.txt', 'A');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'A': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('a tool that writes into a hidden directory reruns nothing', () async {
     final fixture = await _fixture();
     fixture
