@@ -5,6 +5,7 @@ import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/run_once.dart';
 import 'package:hottest/src/cli/update.dart';
 import 'package:hottest/src/cli/watch.dart';
+import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
 import 'package:hottest/src/embedded_sources.dart';
 import 'package:hottest/src/progress.dart';
@@ -145,6 +146,10 @@ Future<void> runHottest(List<String> args) async {
   } on UsageException catch (error) {
     stderr.writeln(error.message);
     exit(64);
+  } on CompileError catch (error) {
+    // The stack trace of hottest would only hide it.
+    stderr.writeln('$error\ncompile failed, no test ran');
+    exit(1);
   }
 }
 

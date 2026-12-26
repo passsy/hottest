@@ -184,6 +184,22 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       }
     }
   }
+  if (broken.isNotEmpty) {
+    // Right away, the tests of the others can take minutes.
+    status.clear();
+    reportBroken(broken);
+    if (options.skipUnchanged && broken.keys.any(saved!.hasLoaded)) {
+      // The change is not finished. The others run with the next call. Not for
+      // a file that never compiled, it would keep them from running at all.
+      await assetsRebuilt;
+      await cachingPackages;
+      writeFileReports(options, const [], const {}, broken, flutter: sdk.isFlutter);
+      stdout.writeln(
+        '✗ ${broken.length} ${broken.length == 1 ? 'test file does' : 'test files do'} not compile, no test ran',
+      );
+      return 1;
+    }
+  }
   if (upToDate) {
     // Ends the scan, whose line comes first.
     status.clear();
@@ -215,6 +231,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final runStart = DateTime.now();
   final names = await pool.start();
   status.clear();
+  reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
   markPhase('workers ready');
@@ -341,7 +358,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   if (failureLogs == null) {
     reportFailures(names, results, flutter: sdk.isFlutter);
   }
-  reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
+  for (final file in broken.keys) {
+    stdout.writeln('✗ $file does not load, see its error above');
+  }
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
   final tearDownCrashed = reportTearDownCrashes(failureLogs: failureLogs);
