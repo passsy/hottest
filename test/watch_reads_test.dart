@@ -185,6 +185,10 @@ void main() => test('generates', () async {
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 2);
     await watch.next('Watching ');
+    // The first run of a session is compared with the compiled code anyway.
+    fixture.runCounts();
+    watch.send('');
+    await watch.nextSummary(passed: 2);
     expect(await watch.settle(), {'generates': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
