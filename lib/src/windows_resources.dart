@@ -142,6 +142,8 @@ Map<int, int>? windowsProcessParents() {
     final parentByPid = <int, int>{};
     do {
       parentByPid[entry.th32ProcessID] = entry.th32ParentProcessID;
+      // shortcut: an error looks like the end of the list and would count the
+      // missing processes twice, check GetLastError if that ever happens.
     } while (_process32NextW(snapshot, entry.address) != 0);
     return parentByPid;
   } finally {

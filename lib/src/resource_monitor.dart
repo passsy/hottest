@@ -267,8 +267,8 @@ class ResourceMonitor {
       }
       // A child reaped while its tree is read is missing from that one sample.
       // Keep the old baseline once, or its whole CPU time would count as used
-      // in the next interval. A second drop is permanent (an orphan left the
-      // tree). A child smaller than the tree's growth hides the drop, so the
+      // in the next interval. A second drop in a row counts as permanent (an
+      // orphan left the tree), so two missed samples still spike. A child smaller than the tree's growth hides the drop, so the
       // next sample can still read up to twice the real load.
       if (dropped && !previous.dropped) {
         _prev[stat.pid] = (workerId: workerId, tMs: previous.tMs, cpuTimeMs: previous.cpuTimeMs, dropped: true);
@@ -695,24 +695,11 @@ int? _macSysctlInt32(String name) {
 MemoryPressure? currentMemoryPressure() =>
     Platform.isMacOS ? macMemoryPressureFromLevel(_macSysctlInt32('kern.memorystatus_vm_pressure_level')) : null;
 
-/// `ri_phys_footprint` of [processId], the memory Activity Monitor shows. RSS
-/// leaves out compressed pages, so under pressure it shrinks while the process
-/// grows.
-int? macFootprintBytes(int processId) {
-  // struct rusage_info_v0: a 16 byte uuid, then 10 uint64_t.
-  final info = _macMalloc(96);
-  if (info == nullptr) {
-    return null;
-  }
-  try {
-    return _procPidRusage(processId, 0, info) == 0 ? info.cast<Uint64>()[9] : null;
-  } finally {
-    _macFree(info);
-  }
-}
-
 /// Reads own CPU time, reaped-children CPU time, and physical footprint of
 /// [processId] via macOS `proc_pid_rusage(..., RUSAGE_INFO_V1)`.
+///
+/// The footprint is the memory Activity Monitor shows. RSS leaves out
+/// compressed pages, so under pressure it shrinks while the process grows.
 ProcessTreeEntry? _readMacTreeStat(int processId) {
   // struct rusage_info_v1: 16 byte uuid + 16 uint64_t = 144 bytes.
   const rusageInfoV1 = 1;
@@ -1118,7 +1105,7 @@ class WindowsProcessTrees {
 /// can't be read.
 int? processMemoryBytes(int processId) {
   if (Platform.isMacOS) {
-    return macFootprintBytes(processId);
+    return _readMacTreeStat(processId)?.rssBytes;
   }
   if (Platform.isWindows) {
     return windowsProcessStat(processId)?.rssBytes;
