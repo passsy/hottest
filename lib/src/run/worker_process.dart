@@ -14,6 +14,7 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
+import 'package:hottest/src/run/process_tree.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:vm_service/vm_service.dart' as vm;
@@ -44,6 +45,7 @@ Map<String, List<String>> takeTearDownFailures() {
 class Worker {
   Worker._(this.id, this._process, Set<String>? files, {bool customProfilePeriod = false})
     : _hasCustomProfilePeriod = customProfilePeriod {
+    _running.add(this);
     // A worker that exits on its own before its exit code arrives closes the
     // pipe under the next command, like EXIT at the end of a run. Its exit
     // code tells, the write error would crash hottest after all tests passed.
@@ -60,6 +62,7 @@ class Worker {
     _process.stderr.transform(utf8.decoder).listen(_log.write, onDone: stderrDone.complete, onError: (Object _) {});
     _process.exitCode.then((code) async {
       _exited = true;
+      _running.remove(this);
       // The lines it wrote last tell what it did when it exited, they may
       // arrive after its exit code.
       await Future.wait([
@@ -641,11 +644,19 @@ class Worker {
     await service?.dispose();
   }
 
+  /// The workers whose process runs, of all pools.
+  static final _running = <Worker>{};
+
+  /// Kills all workers and what their tests started, before hottest ends in
+  /// the middle of a run. A blocked worker would not notice that it is gone.
+  static Future<void> killAll() => killTrees([for (final worker in _running) worker._process.pid]);
+
+  /// Kills the worker and what its tests started.
   Future<void> kill() async {
     _disposed = true;
     if (!_exited) {
       _killed = true;
-      _process.kill(ProcessSignal.sigkill);
+      await killTrees([_process.pid]);
     }
     await _process.exitCode;
     await _disposeService();
