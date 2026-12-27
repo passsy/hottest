@@ -262,19 +262,21 @@ void main() {
     });
 
     test('count when they were saved before anything watched them', () async {
-      final watch = _Watch(
-        {'cases': (it) {}},
-        declare: (it) {
-          it.read('cases.json', source: 'cases');
-          if (it.renewals == 0) {
-            it.writeUnseen('cases.json', 'saved');
-            it.passTime(const Duration(seconds: 2));
-          }
-        },
-      );
-      expect(await watch.start({'cases.json': '1'}), {'cases': 1});
-      expect(watch.renewals, 1);
-      expect(await watch.settle(), isEmpty);
+      for (final file in ['cases.json', 'cases.png']) {
+        final watch = _Watch(
+          {'cases': (it) {}},
+          declare: (it) {
+            it.read(file, source: 'cases');
+            if (it.renewals == 0) {
+              it.writeUnseen(file, 'saved');
+              it.passTime(const Duration(seconds: 2));
+            }
+          },
+        );
+        expect(await watch.start({file: '1'}), {'cases': 1}, reason: file);
+        expect(watch.renewals, 1, reason: file);
+        expect(await watch.settle(), isEmpty, reason: file);
+      }
     });
 
     test('rerun each test file that a config wraps', () async {

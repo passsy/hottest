@@ -50,21 +50,38 @@ void main() {
   });
 
   test('ignores outside absolute paths on Windows too', () {
-    final recorder = ReadRecorder([r'C:\app'], isWindows: true);
+    final recorder = ReadRecorder([r'C:\work\app'], isWindows: true);
     for (int i = 0; i < 25000; i++) {
       recorder
-        ..note(ReadKind.path, 'C:\\Temp\\item_$i')
-        ..note(ReadKind.path, 'd:/elsewhere/item_$i');
+        ..note(ReadKind.path, 'C:\\Temp\\item_$i.txt')
+        ..note(ReadKind.path, 'd:/elsewhere/.hidden/item_$i');
     }
     expect(recorder.take().isComplete, isTrue);
 
-    // Paths in scope with different case/slashes, parent segments, or non-drive
-    // forms are kept (and thus hit the raw limit when there are too many).
-    for (final prefix in ['c:/app/item_', r'C:\Temp\..\app\item_', 'C:item_', r'\\?\C:\app\item_']) {
+    // Paths in scope with different case/slashes, dot or parent segments,
+    // repeated separators, or non-drive forms are kept (and thus hit the raw
+    // limit when there are too many).
+    for (final prefix in [
+      'c:/work/app/item_',
+      r'C:\work\.\app\item_',
+      r'C:\work\\app\item_',
+      r'C:\Temp\..\work\app\item_',
+      'C:item_',
+      r'\\?\C:\work\app\item_',
+    ]) {
       for (int i = 0; i < 20001; i++) {
         recorder.note(ReadKind.path, '$prefix$i');
       }
       expect(recorder.take().isComplete, isFalse, reason: prefix);
+    }
+
+    // Unix dot segments and repeated separators are also kept before normalization.
+    final unix = ReadRecorder(['/work/app'], isWindows: false);
+    for (final prefix in ['/work/./app/item_', '/work//app/item_']) {
+      for (int i = 0; i < 20001; i++) {
+        unix.note(ReadKind.path, '$prefix$i');
+      }
+      expect(unix.take().isComplete, isFalse, reason: prefix);
     }
   });
 

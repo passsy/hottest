@@ -2013,6 +2013,7 @@ final class ReadRecorder extends IOOverrides {
   static const _rawLimit = 10 * _limit;
 
   static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
+  static final _unnormalized = RegExp(r'(^|[/\\])\.{1,2}($|[/\\])|[/\\]{2}');
 
   void note(ReadKind kind, String path) {
     // Tests that work in a temp directory can make thousands of those.
@@ -2022,7 +2023,7 @@ final class ReadRecorder extends IOOverrides {
   }
 
   bool _isOutside(String path) {
-    if (path.contains('..')) {
+    if (_unnormalized.hasMatch(path)) {
       return false;
     }
     if (_isWindows) {

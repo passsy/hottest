@@ -437,11 +437,12 @@ class ReadReruns {
     includeDeclaring: readers.containsValue(true),
   );
 
-  /// Whether the tests can have updated the golden at [path]. They delete none.
+  /// Whether the tests can have updated the golden at [path]. They delete none,
+  /// and only update goldens while executing, not while declaring tests.
   bool _isGoldenUpdate(String path, ReadChange change, Map<String, bool> readers) =>
       path.toLowerCase().endsWith('.png') &&
       files.typeOf(path) != FileSystemEntityType.notFound &&
-      _isChangeOfRun(change, readers);
+      windows.wasActive(readers.keys, eventAt: change.eventAt, changedAt: change.changedAt);
 
   Set<WriterKey> _writerKeys(String source, String path, ReadChange change) {
     bool isNew(ReadChange? change) => change != null && change.isStructural && !change.wasExisting;
