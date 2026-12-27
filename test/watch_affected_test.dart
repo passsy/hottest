@@ -422,6 +422,24 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('goes on when a given test file is deleted that did not compile', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/broken_test.dart', _test('broken', body: 'missing();'));
+    final watch = await fixture.watch(['--workers=1', 'test/a_test.dart', 'test/broken_test.dart']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    fixture.delete('test/broken_test.dart');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.nextSummary(passed: 1);
+    expect(watch.log, isNot(contains('restarting')));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('restarts for a renamed directory of tests', () async {
     final fixture = await _fixture();
     fixture
@@ -593,7 +611,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
         ),
       );
     final watch = await fixture.watch(['--workers=1']);
-    final log = File('${fixture.root}/runs.log');
+    final log = File('${fixture.root}/build/runs.log');
     while (!log.existsSync()) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }

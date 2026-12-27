@@ -54,8 +54,22 @@ class Fixture {
     return (temp: temp, root: root, cache: cache);
   }
 
-  static Future<String> _compileHottest(Directory temp) async {
-    final kernel = '${temp.path}/hottest.dill';
+  /// Compiled once for all fixtures of a test file.
+  static final Future<String> _hottest = _compileHottest();
+
+  static Future<String> _compileHottest() async {
+    final directory = Directory('$_hottestRoot/build/e2e')..createSync(recursive: true);
+    // Nothing tells when the last test is done, so the next run cleans up.
+    for (final kernel in directory.listSync().whereType<File>().where((it) => it.path.endsWith('.dill'))) {
+      try {
+        if (DateTime.now().difference(kernel.lastModifiedSync()) > const Duration(hours: 1)) {
+          kernel.deleteSync();
+        }
+      } on FileSystemException {
+        // Another test file deleted it.
+      }
+    }
+    final kernel = '${directory.path}/hottest_${pid}_${DateTime.now().microsecondsSinceEpoch}.dill';
     final result = await Process.run(Platform.resolvedExecutable, [
       'compile',
       'kernel',
@@ -70,11 +84,8 @@ class Fixture {
     return kernel;
   }
 
-  /// Deletes [temp] of a fixture whose setup failed, once the compile of
-  /// hottest into it ended, which would otherwise write into a deleted
-  /// directory, or on Windows keep a file of it open.
-  static Future<void> _discard(Directory temp, Future<String> hottest) async {
-    await hottest.then<void>((_) {}, onError: (Object _) {});
+  /// Deletes [temp] of a fixture whose setup failed.
+  static void _discard(Directory temp) {
     try {
       temp.deleteSync(recursive: true);
     } on FileSystemException {
@@ -86,14 +97,17 @@ class Fixture {
   /// with `flutter pub get --offline` from the packages the SDK pinned.
   static Future<Fixture> flutter(String prefix) async {
     final (:temp, :root, :cache) = _dirs(prefix);
-    final hottest = _compileHottest(temp);
+    final hottest = _hottest;
     try {
       return await _flutter(root, cache, temp, hottest);
     } catch (_) {
-      await _discard(temp, hottest);
+      _discard(temp);
       rethrow;
     }
   }
+
+  /// What `flutter pub get` wrote, the same for each fixture.
+  static final Map<String, String> _flutterPackages = {};
 
   static Future<Fixture> _flutter(String root, String cache, Directory temp, Future<String> hottest) async {
     File('$root/pubspec.yaml').writeAsStringSync('''
@@ -108,6 +122,15 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
 ''');
+    // As in _dart.
+    File('$root/pubspec.yaml').setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 5)));
+    if (_flutterPackages.isNotEmpty) {
+      Directory('$root/.dart_tool').createSync();
+      for (final MapEntry(key: path, value: content) in _flutterPackages.entries) {
+        File('$root/$path').writeAsStringSync(content);
+      }
+      return Fixture._(temp, root, cache, await hottest);
+    }
     final flutter = flutterExecutable!;
     var result = await Process.run(
       flutter,
@@ -123,6 +146,12 @@ dev_dependencies:
     if (result.exitCode != 0) {
       throw StateError('flutter pub get failed in $root:\n${result.stdout}\n${result.stderr}');
     }
+    for (final path in ['pubspec.lock', '.dart_tool/package_config.json', '.dart_tool/package_graph.json']) {
+      final file = File('$root/$path');
+      if (file.existsSync()) {
+        _flutterPackages[path] = file.readAsStringSync();
+      }
+    }
     return Fixture._(temp, root, cache, await hottest);
   }
 
@@ -130,11 +159,11 @@ dev_dependencies:
   /// reuses the package config of hottest's checkout, which has test.
   static Future<Fixture> dart(String prefix) async {
     final (:temp, :root, :cache) = _dirs(prefix);
-    final hottest = _compileHottest(temp);
+    final hottest = _hottest;
     try {
       return await _dart(root, cache, temp, hottest);
     } catch (_) {
-      await _discard(temp, hottest);
+      _discard(temp);
       rethrow;
     }
   }
@@ -198,23 +227,74 @@ dev_dependencies:
 import 'dart:io';
 
 void recordRun(String name) {
-  File('runs.log').writeAsStringSync('\$name\\n', mode: FileMode.append, flush: true);
+  // Not among the files that --watch reruns tests for.
+  File('build/runs.log').writeAsStringSync('\$name\\n', mode: FileMode.append, flush: true);
+}
+
+/// Takes long while the test wants to save something during the run, see
+/// [Fixture.runSlow].
+Future<void> slow() async {
+  if (File('build/slow').existsSync()) {
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+  }
 }
 ''';
 
+  /// A test that the other tests of [WatchSession.settle] are compared with.
+  static String quietTest({String package = 'test/test.dart'}) =>
+      '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:$package';
+
+void main() => test('none', () {
+  File('quiet.txt').existsSync();
+  recordRun('none');
+});
+''';
+
+  /// Each `slow()` of the tests takes 600ms from now on.
+  void runSlow() => write('build/slow', '');
+
+  void runFast() => delete('build/slow');
+
+  /// Until a test recorded [name], returns all that ran since the last [runCounts].
+  Future<Map<String, int>> waitForRun(String name) async {
+    final waited = Stopwatch()..start();
+    final Map<String, int> runs = {};
+    while (!runs.containsKey(name)) {
+      if (waited.elapsed > const Duration(seconds: 60)) {
+        fail('$name did not run, only $runs');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      _addRuns(runs, runCounts());
+    }
+    return runs;
+  }
+
+  static void _addRuns(Map<String, int> runs, Map<String, int> more) {
+    for (final MapEntry(key: name, value: count) in more.entries) {
+      runs.update(name, (it) => it + count, ifAbsent: () => count);
+    }
+  }
+
+  int _countedRuns = 0;
+
   /// How often each test ran since the last call, by the name it recorded.
   Map<String, int> runCounts() {
-    final log = File('$root/runs.log');
+    final log = File('$root/build/runs.log');
     final counts = <String, int>{};
     if (!log.existsSync()) {
       return counts;
     }
-    for (final line in log.readAsLinesSync()) {
+    // Without the end of a line that a test still writes.
+    final lines = log.readAsStringSync().split('\n')..removeLast();
+    for (final line in lines.skip(_countedRuns)) {
       if (line.isNotEmpty) {
         counts.update(line, (n) => n + 1, ifAbsent: () => 1);
       }
     }
-    log.deleteSync();
+    _countedRuns = lines.length;
     return counts;
   }
 
@@ -281,8 +361,10 @@ void recordRun(String name) {
       workingDirectory: root,
       environment: environment,
     );
-    final session = WatchSession._(process);
+    final session = WatchSession._(process, this);
     addTearDown(session._kill);
+    // Also when the test timed out.
+    addTearDown(() => printOnFailure(session.log));
     return session;
   }
 }
@@ -319,7 +401,7 @@ class RunOutcome {
 /// A running `hottest --watch`, driven through stdin and stdout like a user
 /// does in a terminal.
 class WatchSession {
-  WatchSession._(this._process) {
+  WatchSession._(this._process, this._fixture) {
     void collect(String line) {
       _lines.add(line);
       _wake();
@@ -348,6 +430,7 @@ class WatchSession {
   }
 
   final Process _process;
+  final Fixture _fixture;
   final _lines = <String>[];
   int? _exitCode;
 
@@ -365,7 +448,7 @@ class WatchSession {
   String get log => _lines.join('\n');
 
   /// The next line that contains [pattern], after the last one this
-  /// returned. Fails the test with the output so far when none comes.
+  /// returned. Fails the test when none comes.
   Future<String> next(Pattern pattern, {Duration timeout = const Duration(seconds: 90)}) async {
     final deadline = DateTime.now().add(timeout);
     while (true) {
@@ -378,7 +461,7 @@ class WatchSession {
       }
       final left = deadline.difference(DateTime.now());
       if (left.isNegative || _exitCode != null) {
-        fail('hottest --watch printed no line with $pattern (exit $_exitCode):\n$log');
+        fail('hottest --watch printed no line with $pattern (exit $_exitCode)');
       }
       final waiter = _waiter = Completer<void>();
       final timer = Timer(left, _wake);
@@ -395,6 +478,37 @@ class WatchSession {
     return next(RegExp('^$failures✓ $passed passed  in .*\\(filter: ${RegExp.escape(filter)}\\)\$'));
   }
 
+  int _quietSaves = 0;
+
+  /// What ran since the last [Fixture.runCounts], once nothing reruns anymore.
+  ///
+  /// Saves a file that only [Fixture.quietTest] reads until that is all that
+  /// runs. Changes are handled in order, so whatever a run before it wrote or
+  /// a save caused has rerun by then, without waiting for some time. [next]
+  /// continues after it.
+  Future<Map<String, int>> settle() async {
+    final Map<String, int> runs = _fixture.runCounts();
+    for (int round = 0; round < 6; round++) {
+      // Until the save has a later time than the end of the run before.
+      await Future<void>.delayed(Duration(milliseconds: Platform.isWindows ? 1100 : 100));
+      Fixture._addRuns(runs, _fixture.runCounts());
+      final before = _lines.length;
+      _fixture.write('quiet.txt', '${_quietSaves++}');
+      final reruns = await _fixture.waitForRun('none');
+      _cursor = before;
+      await next('  (filter: ');
+      // Another change can be part of the same run, with tests after this one,
+      // or the summary is that of a run before.
+      Fixture._addRuns(reruns, _fixture.runCounts());
+      final isOnlyChange = _lines.sublist(before, _cursor).contains('quiet.txt changed');
+      Fixture._addRuns(runs, reruns);
+      if (isOnlyChange && reruns.length == 1) {
+        return runs..remove('none');
+      }
+    }
+    fail('hottest --watch reruns $runs without an end');
+  }
+
   /// Types [line] and presses enter.
   void send(String line) => _process.stdin.writeln(line);
 
@@ -403,7 +517,7 @@ class WatchSession {
     send('q');
     return _process.exitCode.timeout(
       const Duration(seconds: 30),
-      onTimeout: () => fail('hottest --watch did not quit:\n$log'),
+      onTimeout: () => fail('hottest --watch did not quit'),
     );
   }
 
