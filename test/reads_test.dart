@@ -1,0 +1,123 @@
+@TestOn('!windows')
+library;
+
+import 'dart:io';
+
+import 'package:hottest/src/reads.dart';
+import 'package:hottest/src/run/file_reads.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('notes where the OS finds a path with .. behind a symlink', () {
+    final root = _tempDirectory();
+    Directory('$root/data/nested').createSync(recursive: true);
+    Directory('$root/fixtures').createSync();
+    Link('$root/fixtures/link').createSync('../data/nested');
+    final reads = _readsOf(root, () => File('$root/fixtures/link/../missing.json').existsSync());
+    expect(reads, contains((ReadKind.path, '$root/data/missing.json')));
+  });
+
+  test('notes a directory whose symlinks are resolved', () async {
+    final root = _tempDirectory();
+    final recorder = ReadRecorder([root]);
+    await IOOverrides.runWithIOOverrides(() => Directory(root).resolveSymbolicLinks(), recorder);
+    expect(recorder.take().reads, [(ReadKind.path, root)]);
+    expect(_readsOf(root, () => Directory(root).resolveSymbolicLinksSync()), [(ReadKind.path, root)]);
+  });
+
+  test('tells only the hidden files when a test read too much', () {
+    final root = _tempDirectory();
+    final recorder = ReadRecorder([root]);
+    IOOverrides.runWithIOOverrides(() {
+      // Outside the project, so they do not count.
+      for (int i = 0; i < 25000; i++) {
+        File('/elsewhere/$i');
+      }
+      for (int i = 0; i < 2000; i++) {
+        File('$root/item$i');
+      }
+    }, recorder);
+    expect(recorder.take().isComplete, isTrue);
+    IOOverrides.runWithIOOverrides(() {
+      for (int i = 0; i < 2100; i++) {
+        File('$root/item$i');
+      }
+      File('$root/.tool/config');
+    }, recorder);
+    final (:reads, :isComplete) = recorder.take();
+    expect(isComplete, isFalse);
+    expect(reads, [(ReadKind.path, '$root/.tool/config')]);
+  });
+
+  test('ignores outside absolute paths on Windows too', () {
+    final recorder = ReadRecorder([r'C:\work\app'], isWindows: true);
+    for (int i = 0; i < 25000; i++) {
+      recorder
+        ..note(ReadKind.path, 'C:\\Temp\\item_$i.txt')
+        ..note(ReadKind.path, 'd:/elsewhere/.hidden/item_$i');
+    }
+    expect(recorder.take().isComplete, isTrue);
+
+    // Paths in scope with different case/slashes, dot or parent segments,
+    // repeated separators, or non-drive forms are kept (and thus hit the raw
+    // limit when there are too many).
+    for (final prefix in [
+      'c:/work/app/item_',
+      r'C:\work\.\app\item_',
+      r'C:\work\\app\item_',
+      r'C:\Temp\..\work\app\item_',
+      'C:item_',
+      r'\\?\C:\work\app\item_',
+    ]) {
+      for (int i = 0; i < 20001; i++) {
+        recorder.note(ReadKind.path, '$prefix$i');
+      }
+      expect(recorder.take().isComplete, isFalse, reason: prefix);
+    }
+
+    // Unix dot segments and repeated separators are also kept before normalization.
+    final unix = ReadRecorder(['/work/app'], isWindows: false);
+    for (final prefix in ['/work/./app/item_', '/work//app/item_']) {
+      for (int i = 0; i < 20001; i++) {
+        unix.note(ReadKind.path, '$prefix$i');
+      }
+      expect(unix.take().isComplete, isFalse, reason: prefix);
+    }
+  });
+
+  test('a file behind a symlink matters before it exists', () {
+    final root = _tempDirectory();
+    Directory('$root/one').createSync();
+    Link('$root/fixtures/link').createSync('../one', recursive: true);
+    Link('$root/fixtures/dangling').createSync('../missing.txt');
+    Link('$root/fixtures/circle').createSync('circle');
+    final reads = FileReads([root]);
+    for (final name in ['link/new/later.txt', 'dangling', 'circle']) {
+      reads.add({
+        'source': name,
+        'declaring': false,
+        'path': ['$root/fixtures/$name'],
+        'list': <String>[],
+        'tree': <String>[],
+      });
+    }
+    Iterable<String> readersOf(String path) =>
+        reads.readersOf('$root/$path', isStructural: true, isDirectory: false).keys;
+    expect(readersOf('missing.txt'), ['dangling']);
+    expect(readersOf('one/new/later.txt'), ['link/new/later.txt']);
+    // The symlink itself leads to another place.
+    expect(readersOf('fixtures/link'), ['link/new/later.txt']);
+  });
+}
+
+List<(ReadKind, String)> _readsOf(String root, void Function() body) {
+  final recorder = ReadRecorder([root]);
+  IOOverrides.runWithIOOverrides(body, recorder);
+  return recorder.take().reads;
+}
+
+String _tempDirectory() {
+  final directory = Directory.systemTemp.createTempSync('hottest_reads_');
+  addTearDown(() => directory.deleteSync(recursive: true));
+  return directory.resolveSymbolicLinksSync();
+}

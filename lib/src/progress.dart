@@ -38,8 +38,9 @@ abstract interface class Progress {
     String? failureLog,
   });
 
-  /// Records the outcome of a file-isolation recheck above the live view,
-  /// linking to its separate [failureLog].
+  /// Prints what became of a test after it [finished], above the live view
+  /// with the path of its [failureLog]: a recheck, or a tearDownAll that timed
+  /// out.
   void rechecked(
     String file,
     String name, {
@@ -384,24 +385,29 @@ class StatusLine {
 /// The status line on screen, which [warn] steps around.
 StatusLine? _active;
 
+/// The live view on screen, which [warn] prints above.
+LiveProgress? _liveView;
+
 /// Writes [line] to stderr on a line of its own, also while a [StatusLine]
-/// is drawn.
+/// is drawn. Above a [LiveProgress] it goes to the output of the view, which
+/// would erase it otherwise.
 void warn(String line) {
+  if (_liveView case final view?) {
+    view.message(line);
+    return;
+  }
   _active?._interrupt();
   final prompt = _visiblePrompt?..hide();
   stderr.writeln(line);
   prompt?.show(prompt._text);
 }
 
-/// The progress of the tests on screen.
-LiveProgress? _liveProgress;
-
 /// Removes what is only on screen for now, before the process ends in the
 /// middle of it.
 void clearScreen() {
   _active?.clear();
   _visiblePrompt?.hide();
-  _liveProgress?.done();
+  _liveView?.done();
 }
 
 /// The prompt on screen, which [warn] steps around.
@@ -473,7 +479,7 @@ class WatchPrompt {
 /// place. Failures are printed above it as they happen.
 class LiveProgress implements Progress {
   LiveProgress(this._out, {required this.workers}) : _start = DateTime.now() {
-    _liveProgress = this;
+    _liveView = this;
     _out.write(_hideCursor);
     _timer = Timer.periodic(const Duration(milliseconds: 200), (_) => _render());
   }
@@ -577,8 +583,8 @@ class LiveProgress implements Progress {
       return;
     }
     _isDone = true;
-    if (identical(_liveProgress, this)) {
-      _liveProgress = null;
+    if (identical(_liveView, this)) {
+      _liveView = null;
     }
     _timer?.cancel();
     _clear();

@@ -79,7 +79,7 @@ void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? fa
   for (final MapEntry(key: file, value: errors) in failures.entries) {
     if (failureLogs != null) {
       final path = failureLogs.writeTearDownFailure(testFile: file, errors: errors);
-      stdout.writeln('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"\n  \x1B[2m$path\x1B[0m');
+      stdout.writeln('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"${_logLine(path)}');
       continue;
     }
     stdout
@@ -87,6 +87,8 @@ void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? fa
       ..writeln(errors.join('\n').trim());
   }
 }
+
+String _logLine(String? path) => path == null ? '' : '\n  \x1B[2m$path\x1B[0m';
 
 /// Prints which files' tearDownAll crashed their worker since the last
 /// call, with what the worker printed. Their tests' results stand: the
@@ -107,7 +109,7 @@ Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
     if (failureLogs != null) {
       final path = failureLogs.writeTearDownCrash(testFile: file, crashes: crashes);
       stdout.writeln(
-        '\x1B[33m⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)\x1B[0m\n  \x1B[2m$path\x1B[0m',
+        '\x1B[33m⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)\x1B[0m${_logLine(path)}',
       );
       continue;
     }
