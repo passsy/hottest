@@ -197,15 +197,13 @@ void main() => test('it', () async => expect(await TestProcess.start('dart', ['b
 ''', () => fixture.write('lib/build/it.dart', 'const it = 2;'));
     });
 
-    test(
-      'for the content of a file that it listed, also behind a symlink',
-      () async {
-        final fixture = await _fixture();
-        fixture
-          ..write('data/a.txt', '1')
-          ..write('elsewhere/b.txt', '1');
-        Link('${fixture.root}/data/link').createSync('${fixture.root}/elsewhere');
-        const test = '''
+    test('for the content of a file that it listed, also behind a symlink', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('data/a.txt', '1')
+        ..write('elsewhere/b.txt', '1');
+      Link('${fixture.root}/data/link').createSync('${fixture.root}/elsewhere');
+      const test = '''
 import 'dart:io';
 import 'package:test/test.dart';
 
@@ -214,22 +212,18 @@ void main() => test('it', () {
   expect(files.map((it) => it.readAsStringSync()), ['1', '1']);
 });
 ''';
-        await expectNoticed(fixture, test, () => fixture.write('data/a.txt', '2'));
-        fixture.write('data/a.txt', '1');
-        await expectNoticed(fixture, test, () => fixture.write('elsewhere/c.txt', '1'));
-      },
-      skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null,
-    );
+      await expectNoticed(fixture, test, () => fixture.write('data/a.txt', '2'));
+      fixture.write('data/a.txt', '1');
+      await expectNoticed(fixture, test, () => fixture.write('elsewhere/c.txt', '1'));
+    }, skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null);
 
-    test(
-      'for a listed symlink that leads to another directory',
-      () async {
-        final fixture = await _fixture();
-        fixture
-          ..write('data/a/it.txt', '1')
-          ..write('data/b/it.txt', '2');
-        final link = Link('${fixture.root}/data/link')..createSync('a');
-        await expectNoticed(fixture, '''
+    test('for a listed symlink that leads to another directory', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('data/a/it.txt', '1')
+        ..write('data/b/it.txt', '2');
+      final link = Link('${fixture.root}/data/link')..createSync('a');
+      await expectNoticed(fixture, '''
 import 'dart:io';
 import 'package:test/test.dart';
 
@@ -239,18 +233,14 @@ void main() => test('it', () {
   expect(linked.readAsStringSync(), '1');
 });
 ''', () => link.updateSync('b'));
-      },
-      skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null,
-    );
+    }, skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null);
 
-    test(
-      'that listed a directory with a symlink out of the project',
-      () async {
-        final fixture = await _fixture();
-        final outside = Directory('${fixture.temp.path}/outside')..createSync();
-        Directory('${fixture.root}/data').createSync();
-        Link('${fixture.root}/data/link').createSync(outside.path);
-        fixture.write('test/it_test.dart', '''
+    test('that listed a directory with a symlink out of the project', () async {
+      final fixture = await _fixture();
+      final outside = Directory('${fixture.temp.path}/outside')..createSync();
+      Directory('${fixture.root}/data').createSync();
+      Link('${fixture.root}/data/link').createSync(outside.path);
+      fixture.write('test/it_test.dart', '''
 import 'dart:io';
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
@@ -260,14 +250,12 @@ void main() => test('lists', () {
   Directory('data').listSync(recursive: true);
 });
 ''');
-        for (int i = 0; i < 2; i++) {
-          final run = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
-          expect(run.exitCode, 0, reason: run.combined);
-          expect(fixture.runCounts().keys, ['lists']);
-        }
-      },
-      skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null,
-    );
+      for (int i = 0; i < 2; i++) {
+        final run = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+        expect(run.exitCode, 0, reason: run.combined);
+        expect(fixture.runCounts().keys, ['lists']);
+      }
+    }, skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null);
 
     test('with a new compile for a source that changed while the last one compiled', () async {
       final fixture = await _fixture();
@@ -437,15 +425,13 @@ void main() => test('it', () {
       expect(next.exitCode, 1, reason: next.combined);
     });
 
-    test(
-      'that starts a program when a directory of the project is unreadable',
-      () async {
-        final fixture = await _fixture();
-        final data = Directory('${fixture.root}/data')..createSync();
-        addTearDown(() => Process.runSync('chmod', ['755', data.path]));
-        fixture
-          ..write('bin/tool.dart', 'void main() {}')
-          ..write('test/it_test.dart', '''
+    test('that starts a program when a directory of the project is unreadable', () async {
+      final fixture = await _fixture();
+      final data = Directory('${fixture.root}/data')..createSync();
+      addTearDown(() => Process.runSync('chmod', ['755', data.path]));
+      fixture
+        ..write('bin/tool.dart', 'void main() {}')
+        ..write('test/it_test.dart', '''
 import 'dart:io';
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
@@ -455,15 +441,13 @@ void main() => test('starts', () async {
   await Process.run(Platform.resolvedExecutable, ['bin/tool.dart']);
 });
 ''');
-        Process.runSync('chmod', ['000', data.path]);
-        await _run(fixture, ['--skip-unchanged']);
-        fixture.runCounts();
-        final next = await _run(fixture, ['--skip-unchanged']);
-        expect(next.exitCode, 0, reason: next.combined);
-        expect(fixture.runCounts().keys, ['starts']);
-      },
-      skip: Platform.isWindows ? 'It has no chmod.' : null,
-    );
+      Process.runSync('chmod', ['000', data.path]);
+      await _run(fixture, ['--skip-unchanged']);
+      fixture.runCounts();
+      final next = await _run(fixture, ['--skip-unchanged']);
+      expect(next.exitCode, 0, reason: next.combined);
+      expect(fixture.runCounts().keys, ['starts']);
+    }, skip: Platform.isWindows ? 'It has no chmod.' : null);
   });
 
   test('knows the assets that the first run bundled', () async {
@@ -545,12 +529,10 @@ void main() => test('saves', () {
   });
 
   for (final isWatch in [false, true]) {
-    test(
-      'keeps what passed when ${isWatch ? '--watch' : 'a run'} is stopped',
-      () async {
-        final fixture = await _fixture();
-        // Without an earlier timing, files run in their order.
-        fixture.write('test/z_slow_test.dart', '''
+    test('keeps what passed when ${isWatch ? '--watch' : 'a run'} is stopped', () async {
+      final fixture = await _fixture();
+      // Without an earlier timing, files run in their order.
+      fixture.write('test/z_slow_test.dart', '''
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
 
@@ -559,32 +541,28 @@ void main() => test('slow', () async {
   await Future<void>.delayed(const Duration(seconds: 60));
 });
 ''');
-        final session = await fixture.start(['--workers=1', '--skip-unchanged', if (isWatch) '--watch']);
-        final waited = Stopwatch()..start();
-        final log = File('${fixture.root}/build/runs.log');
-        while (!log.existsSync() || !log.readAsStringSync().contains('slow')) {
-          expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: session.log);
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-        }
-        expect(await session.signal(ProcessSignal.sigint), 130, reason: session.log);
-        expect(session.log, contains('stopped: 4 of 5 tests passed, 1 did not run to the end'));
-        fixture
-          ..runCounts()
-          ..delete('test/z_slow_test.dart');
-        final next = await _run(fixture, ['--skip-unchanged']);
-        expect(next.stdout, contains('=> all 4 tests pass'), reason: next.combined);
-        expect(fixture.runCounts(), isEmpty);
-      },
-      skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null,
-    );
+      final session = await fixture.start(['--workers=1', '--skip-unchanged', if (isWatch) '--watch']);
+      final waited = Stopwatch()..start();
+      final log = File('${fixture.root}/build/runs.log');
+      while (!log.existsSync() || !log.readAsStringSync().contains('slow')) {
+        expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: session.log);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(await session.signal(ProcessSignal.sigint), 130, reason: session.log);
+      expect(session.log, contains('stopped: 4 of 5 tests passed, 1 did not run to the end'));
+      fixture
+        ..runCounts()
+        ..delete('test/z_slow_test.dart');
+      final next = await _run(fixture, ['--skip-unchanged']);
+      expect(next.stdout, contains('=> all 4 tests pass'), reason: next.combined);
+      expect(fixture.runCounts(), isEmpty);
+    }, skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null);
   }
 
-  test(
-    'forgets a file whose tearDownAll failed when Ctrl+C is pressed twice',
-    () async {
-      final fixture = await _fixture();
-      fixture
-        ..write('test/a_test.dart', '''
+  test('forgets a file whose tearDownAll failed when Ctrl+C is pressed twice', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/a_test.dart', '''
 import 'package:test/test.dart';
 
 void main() {
@@ -592,7 +570,7 @@ void main() {
   test('a', () {});
 }
 ''')
-        ..write('test/z_slow_test.dart', '''
+      ..write('test/z_slow_test.dart', '''
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
 
@@ -601,20 +579,18 @@ void main() => test('slow', () async {
   await Future<void>.delayed(const Duration(seconds: 60));
 });
 ''');
-      final session = await fixture.start(['--workers=1', '--skip-unchanged']);
-      final log = File('${fixture.root}/build/runs.log');
-      final waited = Stopwatch()..start();
-      while (!log.existsSync() || !log.readAsStringSync().contains('slow')) {
-        expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: session.log);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      session.signal(ProcessSignal.sigint).ignore();
-      expect(await session.signal(ProcessSignal.sigint), 130, reason: session.log);
-      final next = await _run(fixture, ['--skip-unchanged', 'test/a_test.dart']);
-      expect(next.exitCode, 1, reason: next.combined);
-    },
-    skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null,
-  );
+    final session = await fixture.start(['--workers=1', '--skip-unchanged']);
+    final log = File('${fixture.root}/build/runs.log');
+    final waited = Stopwatch()..start();
+    while (!log.existsSync() || !log.readAsStringSync().contains('slow')) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: session.log);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    session.signal(ProcessSignal.sigint).ignore();
+    expect(await session.signal(ProcessSignal.sigint), 130, reason: session.log);
+    final next = await _run(fixture, ['--skip-unchanged', 'test/a_test.dart']);
+    expect(next.exitCode, 1, reason: next.combined);
+  }, skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null);
 
   test('--watch starts with what is left, and saves its results', () async {
     final fixture = await _fixture();
