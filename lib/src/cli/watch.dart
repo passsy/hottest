@@ -335,7 +335,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // Assigned below, after onChange, which it registers. Returns the directories
   // that it added.
   late final Set<String> Function() watchReads;
-  late final void Function(String path, {required bool isStructural}) onMissedChange;
+  late final void Function(String path, {required bool isStructural, DateTime? eventAt}) onMissedChange;
 
   final done = Completer<bool>();
   Future<void> busy = Future<void>.value();
@@ -687,7 +687,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
 
-  void onPathChange(String path, {bool isStructural = false, bool isDirectory = false}) {
+  void onPathChange(String path, {bool isStructural = false, bool isDirectory = false, DateTime? eventAt}) {
     if (done.isCompleted) {
       return;
     }
@@ -711,7 +711,7 @@ Future<({String? filter, bool restart})> _watchSession(
     // A renamed directory is one event, without its files.
     final directory = withSeparator(File(path).absolute.path);
     final isTestDirectory = knownTests.any((it) => it.startsWith(directory));
-    final canBeRead = readReruns.add(path, isStructural: isStructural, isDirectory: isDirectory);
+    final canBeRead = readReruns.add(path, isStructural: isStructural, isDirectory: isDirectory, eventAt: eventAt);
     if (isDart || isTestDirectory) {
       final file = File(path).absolute.path;
       if (readReruns.isOfRun(path) && !(changed.contains(file) && !changedInRun.contains(file))) {

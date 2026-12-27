@@ -269,7 +269,7 @@ void main() {
             it.read(file, source: 'cases');
             if (it.renewals == 0) {
               it.writeUnseen(file, 'saved');
-              it.passTime(const Duration(seconds: 2));
+              it.passTime(const Duration(milliseconds: 200));
             }
           },
         );

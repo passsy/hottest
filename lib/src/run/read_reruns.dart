@@ -96,7 +96,7 @@ class ReadReruns {
   Future<T> run<T>(
     Future<T> Function() body, {
     required Set<String> Function() watchReads,
-    required void Function(String path, {required bool isStructural}) onChange,
+    required void Function(String path, {required bool isStructural, DateTime? eventAt}) onChange,
   }) async {
     final result = await whileTestsRun(body);
     catchUp(watchReads: watchReads, onChange: onChange);
@@ -108,10 +108,10 @@ class ReadReruns {
   /// that changed before that.
   void catchUp({
     required Set<String> Function() watchReads,
-    required void Function(String path, {required bool isStructural}) onChange,
+    required void Function(String path, {required bool isStructural, DateTime? eventAt}) onChange,
   }) {
-    for (final (:path, :isStructural) in _unwatchedChanges(watchReads())) {
-      onChange(path, isStructural: isStructural);
+    for (final (:path, :isStructural, :eventAt) in _unwatchedChanges(watchReads())) {
+      onChange(path, isStructural: isStructural, eventAt: eventAt);
     }
     _rememberUntouched();
   }
@@ -198,7 +198,7 @@ class ReadReruns {
 
   /// Notes a change of [path], which [isStructural] when it was created,
   /// deleted or moved. False when it can't matter to a test.
-  bool add(String path, {required bool isStructural, bool isDirectory = false}) {
+  bool add(String path, {required bool isStructural, bool isDirectory = false, DateTime? eventAt}) {
     // A directory is also modified when something in it is, which has an event
     // of its own.
     final canBeRead = (isStructural || !isDirectory) && reads.isInScope(path);
@@ -210,7 +210,7 @@ class ReadReruns {
       isStructural: isStructural || (before?.isStructural ?? false),
       // The event of one that is gone does not tell.
       isDirectory: files.typeOf(path) != FileSystemEntityType.file,
-      eventAt: now(),
+      eventAt: eventAt ?? now(),
       changedAt: _changedAt(path) ?? before?.changedAt,
       wasExisting: before?.wasExisting ?? _isKnown(path),
     );
@@ -352,18 +352,19 @@ class ReadReruns {
   // shortcut: not the files of a directory that a test listed while it
   // declared, only new and deleted ones. Compare those too if someone misses
   // one.
-  List<({String path, bool isStructural})> _unwatchedChanges(Set<String> newDirectories) {
+  List<({String path, bool isStructural, DateTime? eventAt})> _unwatchedChanges(Set<String> newDirectories) {
     final isFirst = !_hasCheckedDeclaring;
     _hasCheckedDeclaring = true;
     return [
       if (newDirectories.isNotEmpty)
         for (final (_, path) in reads.paths)
           if (newDirectories.any((it) => path.startsWith(withSeparator(it))))
-            if (_changedAt(path)?.isAfter(_runStart) ?? false) (path: path, isStructural: !_isKnown(path)),
+            if (_changedAt(path)?.isAfter(_runStart) ?? false)
+              (path: path, isStructural: !_isKnown(path), eventAt: null),
       if (isFirst)
         for (final path in reads.declaringPaths)
           if (_changedAt(path) case final at? when at.isAfter(_sessionStart) && at.isBefore(_runStart))
-            (path: path, isStructural: false),
+            (path: path, isStructural: false, eventAt: at),
     ];
   }
 
