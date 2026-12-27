@@ -89,14 +89,14 @@ void _writeLink(String text) =>
 
 /// Prints the errors of the tearDownAlls that threw, by file.
 ///
-/// When [failureLogs] is provided (interactive terminal or `--watch`), writes each failure
+/// When [failureLogs] is provided (not in the long log), writes each failure
 /// to its own log file and prints only the compact link instead of dumping
 /// errors after the run.
 void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? failureLogs}) {
   for (final MapEntry(key: file, value: errors) in failures.entries) {
     if (failureLogs != null) {
       final path = failureLogs.writeTearDownFailure(testFile: file, errors: errors);
-      _writeLink('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"\n  \x1B[2m$path\x1B[0m');
+      _writeLink('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"${_logLine(path)}');
       continue;
     }
     stdout
@@ -104,6 +104,8 @@ void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? fa
       ..writeln(errors.join('\n').trim());
   }
 }
+
+String _logLine(String? path) => path == null ? '' : '\n  \x1B[2m$path\x1B[0m';
 
 /// Prints which files' tearDownAll crashed their worker since the last
 /// call, with what the worker printed. Their tests' results stand: the
@@ -124,7 +126,7 @@ Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
     if (failureLogs != null) {
       final path = failureLogs.writeTearDownCrash(testFile: file, crashes: crashes);
       _writeLink(
-        '\x1B[33m⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)\x1B[0m\n  \x1B[2m$path\x1B[0m',
+        '\x1B[33m⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)\x1B[0m${_logLine(path)}',
       );
       continue;
     }

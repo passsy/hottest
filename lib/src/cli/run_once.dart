@@ -90,12 +90,17 @@ Future<int> _runOnce(Options options, StatusLine status) async {
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
-  var testFiles = selectTestFiles(options);
+  List<String> testFiles = selectTestFiles(options);
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
+  }
+  if (options.skipUnchanged) {
+    // Which tests are left depends on them.
+    status.show('bundling assets');
+    await assetsRebuilt;
   }
   // CI starts from a fresh checkout, where nothing would read them.
   final saved = options.skipUnchanged || !Platform.environment.containsKey('CI')
@@ -164,12 +169,18 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
+    final compileStart = DateTime.now();
     final compiled = await compileTestFiles(sdk, dill, options, testFiles);
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
-    fingerprintFile.writeAsStringSync(compileFingerprint(sourcesFile, compileFlags(sdk, options))!);
+    // Before the checks, which then also see a change right after it.
+    final compiledFingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options))!;
+    saved?.sources.settle();
+    final isOutdated = !(saved?.sources.isSettled ?? true) || changedWhileCompiling(sourcesFile, compileStart);
+    // Only the flags make the next run compile again.
+    fingerprintFile.writeAsStringSync(isOutdated ? flags : compiledFingerprint);
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
@@ -184,6 +195,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       }
     }
   }
+  saved?.sources.settle();
   if (broken.isNotEmpty) {
     // Right away, the tests of the others can take minutes.
     status.clear();
@@ -211,6 +223,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phase = Stopwatch()..start();
   status.show('bundling assets');
   final bundled = await assetsRebuilt;
+  saved?.refreshAssets();
   phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
   phases['wait for assets'] = phase.elapsedMilliseconds;
   markPhase(bundled ? 'assets' : 'wait for assets');
@@ -237,27 +250,37 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  // A watch session in this project has its logs there.
-  final failureLogs = (isInteractiveTerminal() || printsShortLog) && !isWatchRunning()
+  // A watch session or another run in this project has its logs there.
+  final failureLogs = (isInteractiveTerminal() || printsShortLog) && !isWatchRunning() && lockFailureLogs()
       ? (FailureLogs()..clearAll())
       : null;
-  void save(Map<int, TestResult> results, Set<String> uncertain, {bool isStopped = false}) {
-    final ran = {for (final MapEntry(key: index, value: result) in results.entries) names[index]: result.outcome};
+  if (failureLogs == null && printsShortLog) {
+    printsLog = true;
+  }
+  bool isStopping = false;
+  void save(Map<int, TestResult> results, Set<String> uncertain) {
     saved?.record(
-      declared: testsByFile(names)..removeWhere((_, tests) => isStopped && !tests.any(ran.containsKey)),
-      results: ran,
+      names: names,
+      results: results,
       uncertain: uncertain,
       reads: reads!,
       runStart: runStart,
+      declareStart: runStart,
+      isStopped: isStopping,
     );
   }
 
   final interrupts = [
     for (final (signal, code) in [(ProcessSignal.sigint, 130), if (!Platform.isWindows) (ProcessSignal.sigterm, 143)])
       signal.watch().listen((_) async {
+        if (isStopping) {
+          // The failures of tearDownAll are taken, saving again would miss them.
+          return;
+        }
+        isStopping = true;
         try {
           clearScreen();
-          save(pool.finishedResults, takeTearDownFailures().keys.toSet(), isStopped: true);
+          save(pool.finishedResults, {...takeTearDownFailures().keys, ...tearDownCrashes.map((it) => it.file)});
           stdout.writeln(pool.describeStopped());
           await Worker.killAll();
           await stdout.flush();
@@ -275,6 +298,10 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   );
   for (final it in interrupts) {
     await it.cancel();
+  }
+  if (isStopping) {
+    // Its results are of killed workers, the exit is on its way.
+    await Completer<void>().future;
   }
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');

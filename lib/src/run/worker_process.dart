@@ -46,6 +46,10 @@ class Worker {
   Worker._(this.id, this._process, Set<String>? files, {bool customProfilePeriod = false})
     : _hasCustomProfilePeriod = customProfilePeriod {
     _running.add(this);
+    if (_quitting) {
+      // Started while killAll looked for the others.
+      _process.kill(ProcessSignal.sigkill);
+    }
     // A worker that exits on its own before its exit code arrives closes the
     // pipe under the next command, like EXIT at the end of a run. Its exit
     // code tells, the write error would crash hottest after all tests passed.
@@ -69,6 +73,10 @@ class Worker {
         stdoutDone.future,
         stderrDone.future,
       ]).timeout(const Duration(seconds: 2), onTimeout: () => []);
+      if (_quitting) {
+        // No crash to report or to replace, hottest ends.
+        return;
+      }
       // Exited in the tearDownAll of a file, after the results of its
       // tests: they stand. The tests still waiting never started.
       final tearingDown = _killed ? null : _tearingDown;
@@ -215,10 +223,15 @@ class Worker {
   /// `TEARING_DOWN` until `TORN_DOWN`.
   String? _tearingDown;
 
-  /// The file whose tests or tearDownAll still run in it, or did when it ended.
-  String? get openFile => _tearingDown ?? lastFile;
+  /// The files whose tests or tearDownAll still run in it, or did when it ended.
+  Set<String> get openFiles => {?_tearingDown, ?previousFile, ?lastFile};
 
-  /// Killed by hottest, as it hung, which is no crash.
+  /// The file whose tearDownAll runs, null when none does.
+  String? get tearingDown => _tearingDown;
+
+  /// Killed by hottest, as it hung or its run was cancelled, which is no crash.
+  /// Its process can take a moment to exit, and still send a result.
+  bool get isKilled => _killed;
   bool _killed = false;
 
   /// Closes the worker's current file engine or isolate so its tearDownAll
@@ -246,7 +259,7 @@ class Worker {
         await kill();
       },
     );
-    lastFile = null;
+    lastFile = previousFile = null;
     return !timedOut;
   }
 
@@ -272,10 +285,13 @@ class Worker {
   /// Declared its tests, so it can run them.
   bool get isReady => _isReady;
 
-  bool get isIdle => _pending.isEmpty && !_exited;
+  bool get isIdle => _pending.isEmpty && !_exited && !_killed;
 
   /// Runs a test, or a tearDownAll.
-  bool get isBusy => !_exited && (_pending.isNotEmpty || _engineClosed != null);
+  bool get isBusy => !_exited && !_killed && (_pending.isNotEmpty || isClosingEngine);
+
+  /// Was told to close its engine, though its tearDownAll may not run yet.
+  bool get isClosingEngine => _engineClosed != null;
 
   bool get hasExited => _exited;
 
@@ -316,6 +332,10 @@ class Worker {
 
   /// The file of the last test sent to this worker.
   String? lastFile;
+
+  /// The file before [lastFile], until its tearDownAll ran or
+  /// that has a result.
+  String? previousFile;
 
   /// Where to note when a tearDownAll runs, which can be while the next file
   /// waits for this worker.
@@ -388,6 +408,7 @@ class Worker {
           _ready.complete(declared);
         }
       case 'RESULT':
+        previousFile = null;
         final map = payload as Map;
         if (profileDirectory != null && map['startUs'] is int && map['endUs'] is int) {
           final startNs = (map['startUs']! as int) * 1000;
@@ -473,6 +494,9 @@ class Worker {
       case 'TORN_DOWN':
         if (_tearingDown case final file?) {
           windows?.endFile(file);
+        }
+        if (_tearingDown == previousFile) {
+          previousFile = null;
         }
         _tearingDown = null;
       case 'DRAIN_ISOLATE':
@@ -653,12 +677,24 @@ class Worker {
   /// The workers whose process runs, of all pools.
   static final _running = <Worker>{};
 
+  /// Since [killAll], a worker that exits is not reported or replaced.
+  static bool _quitting = false;
+
   /// Kills all workers and what their tests started, before hottest ends in
   /// the middle of a run. A blocked worker would not notice that it is gone.
-  static Future<void> killAll() => killTrees([for (final worker in _running) worker._process.pid]);
+  ///
+  /// Ctrl+C in a terminal interrupts the workers too. When one exits before
+  /// this looks, what its tests started and ignores the interrupt runs on.
+  static Future<void> killAll() {
+    _quitting = true;
+    return killTrees([for (final worker in _running) worker._process.pid]);
+  }
 
-  /// Kills the worker and what its tests started.
-  Future<void> kill() async {
+  /// Kills the worker and what its tests started. Completes once it is gone.
+  Future<void> kill() => _killing ??= _kill();
+  Future<void>? _killing;
+
+  Future<void> _kill() async {
     _disposed = true;
     if (!_exited) {
       _killed = true;
