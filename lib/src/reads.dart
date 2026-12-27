@@ -14,7 +14,7 @@ final _failedGolden = RegExp(r'(^|/)failures/[^/]*_(masterImage|testImage|isolat
 /// one of [roots], and no output of a build or of a golden that failed.
 bool isReadInScope(String path, Iterable<String> roots) {
   final separator = Platform.pathSeparator;
-  var isInRoot = false;
+  bool isInRoot = false;
   // A package can be in another one, each has its own outputs.
   for (final root in roots) {
     if (path.startsWith('$root$separator')) {
@@ -48,11 +48,17 @@ bool isVisibleBelow(String directory, String path, {required bool isDirectory}) 
 /// in the tests. A [Directory] is also made for each `File.parent`, so it is
 /// wrapped to note only what is read of it.
 final class ReadRecorder extends IOOverrides {
-  ReadRecorder(this._roots) {
+  ReadRecorder(this._roots, {bool? isWindows})
+    : _isWindows = isWindows ?? Platform.isWindows,
+      _windowsRoots = (isWindows ?? Platform.isWindows)
+          ? [for (final root in _roots) root.replaceAll('/', r'\').toLowerCase()]
+          : const [] {
     resetDirectory();
   }
 
   final List<String> _roots;
+  final bool _isWindows;
+  final List<String> _windowsRoots;
   final Set<(ReadKind, String)> _reads = {};
 
   /// The working directories since [resetDirectory] or [take]. A relative path belongs
@@ -66,13 +72,28 @@ final class ReadRecorder extends IOOverrides {
   /// the project.
   static const _rawLimit = 10 * _limit;
 
+  static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
+  static final _unnormalized = RegExp(r'(^|[/\\])\.{1,2}($|[/\\])|[/\\]{2}');
+
   void note(ReadKind kind, String path) {
     // Tests that work in a temp directory can make thousands of those.
-    final isAbsolute = !Platform.isWindows && path.startsWith('/');
-    final isOutside = isAbsolute && !path.contains('..') && !_roots.any(path.startsWith);
-    if (!isOutside && _reads.length <= _rawLimit) {
+    if (!_isOutside(path) && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
     }
+  }
+
+  bool _isOutside(String path) {
+    if (_unnormalized.hasMatch(path)) {
+      return false;
+    }
+    if (_isWindows) {
+      if (!_windowsAbsolute.hasMatch(path)) {
+        return false;
+      }
+      final normalized = path.replaceAll('/', r'\').toLowerCase();
+      return !_windowsRoots.any(normalized.startsWith);
+    }
+    return path.startsWith('/') && !_roots.any(path.startsWith);
   }
 
   /// The next file starts in the working directory of now.
@@ -90,8 +111,8 @@ final class ReadRecorder extends IOOverrides {
     final inScope = {
       for (final (kind, path) in reads)
         for (final directory in _workingDirectories)
-          if (_normalized(directory, path) case final normalized? when isReadInScope(normalized, _roots))
-            (kind, normalized),
+          for (final it in {_normalized(directory, path), _behindSymlink(directory, path)})
+            if (it != null && isReadInScope(it, _roots)) (kind, it),
     };
     resetDirectory();
     if (reads.length <= _rawLimit && inScope.length <= _limit) {
@@ -117,6 +138,23 @@ final class ReadRecorder extends IOOverrides {
     final hasSlash = normalized.length > 1 && normalized.endsWith(Platform.pathSeparator);
     return hasSlash ? normalized.substring(0, normalized.length - 1) : normalized;
   }
+
+  /// Where [path] leads when a symlink is before a `..` in it. The OS follows
+  /// that symlink first, except on Windows, while [_normalized] drops it.
+  String? _behindSymlink(String directory, String path) {
+    final up = Platform.isWindows ? null : _upToLastParent.stringMatch(path);
+    if (up == null) {
+      return null;
+    }
+    try {
+      final parent = super.createDirectory(up.startsWith('/') ? up : '$directory/$up').resolveSymbolicLinksSync();
+      return _normalized(directory, '$parent${path.substring(up.length)}');
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static final _upToLastParent = RegExp(r'^(.*/)?\.\.(?=/|$)');
 
   Directory _recording(Directory directory) => _RecordedDirectory(directory, this);
 
@@ -257,10 +295,16 @@ class _RecordedDirectory implements Directory {
   Directory renameSync(String newPath) => Directory(_directory.renameSync(newPath).path);
 
   @override
-  Future<String> resolveSymbolicLinks() => _directory.resolveSymbolicLinks();
+  Future<String> resolveSymbolicLinks() {
+    _recorder.note(ReadKind.path, path);
+    return _directory.resolveSymbolicLinks();
+  }
 
   @override
-  String resolveSymbolicLinksSync() => _directory.resolveSymbolicLinksSync();
+  String resolveSymbolicLinksSync() {
+    _recorder.note(ReadKind.path, path);
+    return _directory.resolveSymbolicLinksSync();
+  }
 
   @override
   Stream<FileSystemEvent> watch({int events = FileSystemEvent.all, bool recursive = false}) =>

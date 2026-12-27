@@ -70,4 +70,15 @@ void main() {
     ms += 1000;
     expect(timeline.rate(0), 0);
   });
+
+  test('a long mark caps at the widest row and old timestamps expire during finish', () {
+    timeline.start(0);
+    ms += 100000;
+    expect(row(0, width: LiveTimeline.maxWidth), '${'─' * (LiveTimeline.maxWidth - 1)}╴');
+    timeline.finish(0, TestOutcome.passed);
+    for (var i = 0; i < 200; i++) {
+      run(1, 50);
+    }
+    expect(timeline.rate(1), 20);
+  });
 }
