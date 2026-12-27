@@ -189,7 +189,7 @@ void main() {
       fixture.runCounts();
       watch.send('');
       await watch.next('Rerun requested');
-      await _waitForRun(fixture, watch, 'last');
+      await fixture.waitForRun('last');
       final interrupted = contains('(interrupted: data.txt changed)');
       expect(watch.log, name.isEmpty ? isNot(interrupted) : interrupted);
       expect(await watch.quit(), 0, reason: watch.log);
