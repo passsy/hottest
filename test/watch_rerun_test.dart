@@ -106,9 +106,13 @@ void main() {
       windows
         ..startDeclaring(t2)
         ..beginRun();
+      expect(windows.wasActive(['test/a_test.dart'], eventAt: t0, changedAt: t0), isFalse);
       expect(windows.wasActive(['test/other_test.dart'], eventAt: t2, changedAt: t2), isFalse);
       expect(windows.wasActive(['test/other_test.dart'], eventAt: t2, changedAt: t2, includeDeclaring: true), isTrue);
-      windows.endDeclaring(t2.add(const Duration(milliseconds: 50)));
+      windows
+        ..endDeclaring(t2.add(const Duration(milliseconds: 50)))
+        ..beginRun();
+      expect(windows.wasActive(['test/other_test.dart'], eventAt: t2, changedAt: t2, includeDeclaring: true), isFalse);
     });
   });
 
