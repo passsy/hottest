@@ -100,7 +100,7 @@ class WorkerPool {
   /// the files that still run, or whose tearDownAll might.
   Map<int, TestResult> get finishedResults {
     final open = {
-      for (final worker in {..._workers, ..._allWorkers.skip(_workersBefore)}) ?worker.openFile,
+      for (final worker in {..._workers, ..._allWorkers.skip(_workersBefore)}) ...worker.openFiles,
     };
     return {
       for (final MapEntry(key: index, value: result) in _results.entries)
@@ -308,6 +308,9 @@ class WorkerPool {
   Future<void> _removeGoneWorkers() async {
     for (var slot = _workers.length - 1; slot >= 0; slot--) {
       final worker = _workers[slot];
+      if (worker.isKilled) {
+        await worker.kill();
+      }
       final didStart = await worker.ready.then((_) => true, onError: (Object _) => false);
       if (!didStart || worker.hasExited || _retired.contains(worker)) {
         _workers.removeAt(slot);
@@ -359,6 +362,22 @@ class WorkerPool {
     // Fixed worker counts and watch runs have no adaptive sampler.
     ResourceMonitor? displayMonitor;
     final Map<int, TestResult> results;
+    var hasEnded = false;
+    Timer? killing;
+    if (cancel != null) {
+      unawaited(
+        cancel.future.then((_) {
+          if (hasEnded) {
+            return;
+          }
+          killing = Timer(cancelGrace, () {
+            _killBusy(cancel);
+            // A worker can still be on its way to a tearDownAll.
+            killing = Timer.periodic(const Duration(milliseconds: 100), (_) => _killBusy(cancel));
+          });
+        }),
+      );
+    }
     try {
       final monitor =
           resourceMonitor ??
@@ -396,11 +415,35 @@ class WorkerPool {
         failureLogs: failureLogs,
       );
     } finally {
+      hasEnded = true;
+      killing?.cancel();
+      await Future.wait([
+        for (final worker in _allWorkers)
+          if (worker.isKilled) worker.kill(),
+      ]);
       progress.done();
       await displayMonitor?.stop();
     }
     _history.save();
     return results;
+  }
+
+  /// Kills the workers that still run a test or a tearDownAll of a cancelled
+  /// run. Their tests count as not run.
+  void _killBusy(RunCancellation cancel) {
+    for (final worker in _allWorkers) {
+      if (!worker.isReady || !worker.isBusy) {
+        continue;
+      }
+      final tearingDown = worker.isRechecking
+          ? null
+          : worker.tearingDown ?? (worker.isClosingEngine ? worker.lastFile : null);
+      if (tearingDown != null) {
+        cancel.incompleteFiles.add(tearingDown);
+      }
+      cancel.killedFiles.addAll([?tearingDown, ?worker.lastFile]);
+      unawaited(worker.kill());
+    }
   }
 
   Future<Map<int, TestResult>> _runAll(
@@ -414,6 +457,7 @@ class WorkerPool {
     FailureLogs? failureLogs,
   }) async {
     bool isCancelled() => cancel?.isCancelled ?? false;
+    final occurrences = nameOccurrences(names);
     final selected = [
       for (var i = 0; i < names.length; i++)
         if (filter == null || names[i].contains(filter))
@@ -532,13 +576,6 @@ class WorkerPool {
     Duration expected(int index) => Duration(milliseconds: _historyTimingMs(names, index) ?? 0);
     progress.queued(_id, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
     final results = _results = <int, TestResult>{};
-    // Tests with the same name share one log file, which the last one writes
-    // or deletes.
-    final seen = <String>{};
-    final sharedNames = {
-      for (final name in names)
-        if (!seen.add(name)) name,
-    };
     _total = queue.length;
     _workersBefore = _allWorkers.length;
     final drives = <Future<void>>[];
@@ -550,28 +587,8 @@ class WorkerPool {
     // Counted when they start, so ramping up never passes the slots.
     final concurrency = WorkerConcurrency(scheduler, live: _workers.length);
     _runningConcurrency = concurrency;
-    // Extra workers spawned on demand during retries (not in _workers),
-    // which must always be retired even in --watch mode.
-    final extraRetryWorkers = <Worker>{};
-    // Killed as the run was cancelled. Their tests count as not run.
-    final cancelled = <Worker>{};
-    var hasEnded = false;
     if (cancel != null) {
-      unawaited(
-        cancel.future.then((_) async {
-          scheduler.notifyChanged();
-          await Future<void>.delayed(cancelGrace);
-          if (hasEnded) {
-            return;
-          }
-          for (final worker in {..._workers, ...extraRetryWorkers}) {
-            if (worker.isReady && worker.isBusy) {
-              cancelled.add(worker);
-              unawaited(worker.kill());
-            }
-          }
-        }),
-      );
+      unawaited(cancel.future.then((_) => scheduler.notifyChanged()));
     }
     // Read the current process on each frame. A recycled worker keeps its
     // slot, but must never inherit CPU or RSS from the previous process.
@@ -691,6 +708,7 @@ class WorkerPool {
             );
             final logPath = failureLogs?.writeFailure(
               fullName: names[lastIdx],
+              occurrence: occurrences[lastIdx],
               result: timedOut,
               isolation: isolation,
               flutter: _sdk.isFlutter,
@@ -709,7 +727,7 @@ class WorkerPool {
           }
         }
       }
-      return closed && !worker.hasExited;
+      return closed && !worker.hasExited && !worker.isKilled;
     }
 
     drive = (int slot) async {
@@ -722,22 +740,24 @@ class WorkerPool {
       if (!_workers[slot].isIdle) {
         return;
       }
-      // Only file isolation retries failures in the warm workers.
-      if (isolation != Isolation.file) {
-        if (!keepsWorkers) {
-          // Out of work, it would only hold memory.
-          await _retire(_workers[slot]);
-        }
+      if (isolation != Isolation.file && !keepsWorkers) {
+        // Out of work, it would only hold memory.
+        await _retire(_workers[slot]);
         return;
       }
       // Close the file engine so its tearDownAll releases resources before
-      // any retry spawns another engine of the same file.
+      // any retry spawns another engine of the same file, and tells what it
+      // read before the run ends.
       if (!await closeFileEngine(slot)) {
         // Timed out or crashed in tearDownAll (reported via tearDownCrashes).
         if (keepsWorkers) {
           final replacement = _workers[slot] = await _spawn(shard: _replacementShard(slot));
           await replacement.ready;
         }
+        return;
+      }
+      // Only file isolation retries failures in the warm workers.
+      if (isolation != Isolation.file) {
         return;
       }
       final hasFailure = results.values.any((r) => !r.passed && !r.skipped);
@@ -865,7 +885,8 @@ class WorkerPool {
             worker = _workers[slot] = await _spawn(shard: keepsWorkers ? _replacementShard(slot) : const {});
             await worker.ready;
           }
-          if (worker.hasExited) {
+          // Cancelled while the worker was replaced.
+          if (worker.hasExited || isCancelled()) {
             scheduler.giveBack(batch);
             continue;
           }
@@ -874,6 +895,9 @@ class WorkerPool {
             rampUp();
           }
           worker.enginesSpawned += isolation == Isolation.test ? batch.length : (worker.lastFile == batchFile ? 0 : 1);
+          if (worker.lastFile != batchFile) {
+            worker.previousFile = worker.lastFile;
+          }
           worker.lastFile = batchFile;
           final pending = worker.runBatch(batch.map(_address).toList());
           var hung = false;
@@ -883,7 +907,7 @@ class WorkerPool {
           worker.windows = windows;
           windows?.startFile(batchFile);
           try {
-            for (var i = 0; i < batch.length; i++) {
+            for (int i = 0; i < batch.length; i++) {
               final index = batch[i];
               final (file, name) = splitTestName(names[index]);
               live?.timeline?.start(slot);
@@ -898,10 +922,11 @@ class WorkerPool {
               final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index));
               final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
               final spanEndUs = timelineClock?.elapsedMicroseconds;
-              if (result.notRun || cancelled.contains(worker)) {
+              if (result.notRun || worker.isKilled) {
                 // The tearDownAll of the file before crashed the worker, see
-                // tearDownCrashes, or the run was cancelled. This test and the rest of the batch run in
-                // its replacement, as if nothing happened.
+                // tearDownCrashes. This test and the rest of the batch run in
+                // its replacement, as if nothing happened. Those of a cancelled
+                // run, which killed the worker, run in the next one.
                 live?.timeline?.cancel(slot);
                 progress.stopped(worker.id);
                 scheduler.giveBack(batch.sublist(i));
@@ -951,17 +976,18 @@ class WorkerPool {
               lastIndexOnSlot[slot] = index;
               // The round trip, as thousands of tiny tests take mostly that.
               scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
-              live?.timeline?.finish(slot, result.outcome);
+              live?.finishTest(slot, file, result.outcome);
               String? failureLog;
               if (result.outcome == TestOutcome.failed) {
                 failureLog = failureLogs?.writeFailure(
                   fullName: names[index],
+                  occurrence: occurrences[index],
                   result: result,
                   isolation: isolation,
                   flutter: _sdk.isFlutter,
                 );
               } else {
-                failureLogs?.clearTest(names[index]);
+                failureLogs?.clearTest(names[index], occurrence: occurrences[index]);
               }
               progress.finished(
                 worker.id,
@@ -972,8 +998,7 @@ class WorkerPool {
                 pool: _id,
                 expected: expected(index),
                 errors: result.errors,
-                // The live view has no room for errors.
-                failureLog: live == null && sharedNames.contains(names[index]) ? null : failureLog,
+                failureLog: failureLog,
               );
               engineEnded = _isolateFonts && result.infraFailure && !hung;
               if (hung || engineEnded || worker.hasExited) {
@@ -985,10 +1010,11 @@ class WorkerPool {
           } finally {
             windows?.endFile(batchFile);
           }
-          if (!hung && !engineEnded && !worker.hasExited) {
+          final isGone = worker.hasExited || worker.isKilled;
+          if (!hung && !engineEnded && !isGone) {
             _snapshotCoverage(worker);
           }
-          if (hung || engineEnded || worker.hasExited) {
+          if (hung || engineEnded || isGone) {
             // Hung or crashed: replace the worker. The test already failed.
             // An idle one exits, so its tearDownAll cleans up. The tests that
             // passed in it before keep their coverage.
@@ -1124,6 +1150,10 @@ class WorkerPool {
       for (final indices in failedByFile.values) {
         indices.sort();
       }
+      // Extra workers spawned on demand during retries (not in _workers),
+      // which must always be retired even in --watch mode.
+      final extraRetryWorkers = <Worker>{};
+      final notRechecked = failed.toSet();
       // Workers dirtied by a failed Phase-1 retry when coverage is enabled;
       // reused only by Phase 2 (which never collects coverage) so a failed
       // retry's hits cannot hide hits from a later passing Phase-1 retry.
@@ -1136,6 +1166,9 @@ class WorkerPool {
           required bool allowPhase2Pool,
           required bool taintOnFalse,
         }) async {
+          if (isCancelled()) {
+            return;
+          }
           final pool = allowPhase2Pool && phase2Workers.isNotEmpty ? phase2Workers : retryWorkers;
           final cleanIndex = pool.lastIndexWhere((w) => !_hasOtherFonts(w, file));
           // Reuse a slot even if its process must be replaced for fonts,
@@ -1175,6 +1208,8 @@ class WorkerPool {
                 worker = await replace(worker);
                 cleanForCoverage = true;
               }
+              // Also cancelled while the worker was replaced.
+              if (isCancelled()) break;
               final passed = await action(worker, index);
               if (taintOnFalse && !passed) cleanForCoverage = false;
             }
@@ -1213,6 +1248,39 @@ class WorkerPool {
           }
         }
 
+        void reportRecheck(
+          int index,
+          TestResult retry, {
+          required String status,
+          bool becameFlaky = false,
+          bool passedAlone = false,
+          String? diagnosis,
+          List<String> differingSettings = const [],
+        }) {
+          final failureLog = failureLogs?.writeRecheck(
+            fullName: names[index],
+            occurrence: occurrences[index],
+            retry: retry,
+            flutter: _sdk.isFlutter,
+            becameFlaky: becameFlaky,
+            passedAlone: passedAlone,
+            diagnosis: diagnosis,
+            differingSettings: differingSettings,
+          );
+          if (failureLog == null) {
+            return;
+          }
+          final (file, name) = splitTestName(names[index]);
+          progress.rechecked(
+            file,
+            name,
+            status: status,
+            took: Duration(milliseconds: retry.ms),
+            flaky: becameFlaky,
+            failureLog: failureLog,
+          );
+        }
+
         // Phase 1: retries that can change a test to flaky (test #0 /
         // infraFailure reruns). These run BEFORE Phase 2 so diagnostic
         // alone-rechecks of failing tests cannot dirty the isolate group's
@@ -1239,37 +1307,21 @@ class WorkerPool {
                   progress.busy(worker.id, file, 'recheck in a fresh $unit');
                   try {
                     final before = collectCov ? await worker.coverage(packageName()) : null;
-                    if (!await worker.closeEngine() || !worker.isIdle) {
+                    if (!await worker.closeEngine() || !worker.isIdle || isCancelled()) {
                       return false;
                     }
                     final retry = await runOneOn(worker, i);
-                    if (cancelled.contains(worker)) {
+                    if (worker.isKilled) {
                       return false;
                     }
-                    final (_, testName) = splitTestName(names[i]);
+                    notRechecked.remove(i);
                     final workerOk = worker.isIdle;
                     if (workerOk) {
                       await worker.closeEngine();
                       worker.isRechecking = false;
                     }
                     if (!workerOk || !retry.passed || retry.skipped) {
-                      final recheckLog = failureLogs?.writeRecheck(
-                        fullName: names[i],
-                        retry: retry,
-                        flutter: _sdk.isFlutter,
-                        becameFlaky: false,
-                        passedAlone: false,
-                      );
-                      if (recheckLog != null) {
-                        progress.rechecked(
-                          file,
-                          testName,
-                          status: 'recheck failed',
-                          took: Duration(milliseconds: retry.ms),
-                          flaky: false,
-                          failureLog: recheckLog,
-                        );
-                      }
+                      reportRecheck(i, retry, status: 'recheck failed');
                       return false;
                     }
                     if (before != null && worker.isIdle) {
@@ -1292,24 +1344,13 @@ class WorkerPool {
                       at: shared.at,
                       seq: shared.seq,
                     );
-                    final recheckLog = failureLogs?.writeRecheck(
-                      fullName: names[i],
-                      retry: retry,
-                      flutter: _sdk.isFlutter,
+                    reportRecheck(
+                      i,
+                      retry,
+                      status: 'flaky',
                       becameFlaky: true,
-                      passedAlone: false,
                       diagnosis: flakyStatement(names, updated, flutter: _sdk.isFlutter),
                     );
-                    if (recheckLog != null) {
-                      progress.rechecked(
-                        file,
-                        testName,
-                        status: 'flaky',
-                        took: Duration(milliseconds: retry.ms),
-                        flaky: true,
-                        failureLog: recheckLog,
-                      );
-                    }
                     return true;
                   } finally {
                     progress.stopped(worker.id);
@@ -1328,37 +1369,21 @@ class WorkerPool {
                 (worker, i) async {
                   progress.busy(worker.id, file, 'recheck alone in a fresh $unit');
                   try {
-                    if (!await worker.closeEngine() || !worker.isIdle) {
+                    if (!await worker.closeEngine() || !worker.isIdle || isCancelled()) {
                       return false;
                     }
                     final retry = await runOneOn(worker, i);
-                    if (cancelled.contains(worker)) {
+                    if (worker.isKilled) {
                       return false;
                     }
-                    final (_, testName) = splitTestName(names[i]);
+                    notRechecked.remove(i);
                     final workerOk = worker.isIdle;
                     if (workerOk) {
                       await worker.closeEngine();
                       worker.isRechecking = false;
                     }
                     if (!workerOk || !retry.passed || retry.skipped) {
-                      final recheckLog = failureLogs?.writeRecheck(
-                        fullName: names[i],
-                        retry: retry,
-                        flutter: _sdk.isFlutter,
-                        becameFlaky: false,
-                        passedAlone: false,
-                      );
-                      if (recheckLog != null) {
-                        progress.rechecked(
-                          file,
-                          testName,
-                          status: 'recheck failed',
-                          took: Duration(milliseconds: retry.ms),
-                          flaky: false,
-                          failureLog: recheckLog,
-                        );
-                      }
+                      reportRecheck(i, retry, status: 'recheck failed');
                       return false;
                     }
                     final shared = results[i]!;
@@ -1379,27 +1404,16 @@ class WorkerPool {
                       at: shared.at,
                       seq: shared.seq,
                     );
-                    final recheckLog = failureLogs?.writeRecheck(
-                      fullName: names[i],
-                      retry: retry,
-                      flutter: _sdk.isFlutter,
-                      becameFlaky: false,
+                    reportRecheck(
+                      i,
+                      retry,
+                      status: 'passed alone',
                       passedAlone: true,
                       diagnosis:
                           'It failed after earlier tests of its file, and passed alone in a fresh $unit.\n'
                           'It may depend on state an earlier test of its file left behind, or be flaky itself.',
                       differingSettings: differing,
                     );
-                    if (recheckLog != null) {
-                      progress.rechecked(
-                        file,
-                        testName,
-                        status: 'passed alone',
-                        took: Duration(milliseconds: retry.ms),
-                        flaky: false,
-                        failureLog: recheckLog,
-                      );
-                    }
                     return false;
                   } finally {
                     progress.stopped(worker.id);
@@ -1423,6 +1437,9 @@ class WorkerPool {
           await runLimited(retryLimit, phase2);
         }
       }
+      if (isCancelled()) {
+        cancel!.hasSkippedRechecks = notRechecked.isNotEmpty;
+      }
       final allRetryWorkers = {...retryWorkers, ...phase2Workers};
       final toRetire = [
         for (final worker in allRetryWorkers)
@@ -1432,7 +1449,6 @@ class WorkerPool {
         await Future.wait([for (final worker in toRetire) _retire(worker)]);
       }
     }
-    hasEnded = true;
     _remember(names, results);
     return results;
   }

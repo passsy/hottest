@@ -472,7 +472,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     fixture.write('lib/a.dart', 'int a() => missing;\n');
     await watch.next('compile failed');
     File('${fixture.root}/test/a_test.dart').deleteSync();
-    await watch.next('compile failed, fix the error and press Enter.');
+    await watch.next('  done: compile failed, fix the error and press Enter. q quits.');
     fixture.write('lib/a.dart', 'int a() => 2;\n');
     watch.send('');
     await watch.nextSummary(passed: 1);
@@ -605,7 +605,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
         _test(
           'a',
           imports: ['package:fixture/a.dart'],
-          body: 'if (a() == 1) await Future<void>.delayed(const Duration(seconds: 3));',
+          body: 'if (a() == 1) await Future<void>.delayed(const Duration(seconds: 25));',
         ),
       );
     final watch = await fixture.watch(['--workers=1']);
@@ -614,7 +614,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     fixture.write('lib/a.dart', 'int a() => 2;\n');
-    await watch.next('(a.dart changed)');
+    await watch.next(RegExp(r'  interrupted: .*\(a\.dart changed\)'));
     await watch.next('a.dart changed (compiled');
     await watch.nextSummary(passed: 1);
     expect(await watch.quit(), 0, reason: watch.log);

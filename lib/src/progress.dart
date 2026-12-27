@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:hottest/src/live_timeline.dart';
+import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -38,8 +39,9 @@ abstract interface class Progress {
     String? failureLog,
   });
 
-  /// Records the outcome of a file-isolation recheck above the live view,
-  /// linking to its separate [failureLog].
+  /// Prints what became of a test after it [finished], above the live view
+  /// with the path of its [failureLog]: a recheck, or a tearDownAll that timed
+  /// out.
   void rechecked(
     String file,
     String name, {
@@ -329,13 +331,23 @@ class ShortLogProgress extends LogProgress {
 
   // What this run found out about the failures from before, by file.
   final _fixed = <String, int>{};
-  final _stillFailing = <String, int>{};
-  final _new = <String, int>{};
+  final _stillFailing = <String, Set<String>>{};
+  final _new = <String, Set<String>>{};
 
   // The failures from before that did not run again yet, by file.
   late final Map<String, Set<String>> _open = {
     for (final MapEntry(key: file, value: names) in _known.byFile.entries) file: {...names},
   };
+
+  static void _removeName(Map<String, Set<String>> byFile, String file, String name) {
+    final names = byFile[file];
+    if (names != null) {
+      names.remove(name);
+      if (names.isEmpty) {
+        byFile.remove(file);
+      }
+    }
+  }
 
   @override
   void finished(
@@ -362,13 +374,14 @@ class ShortLogProgress extends LogProgress {
     );
     final open = _open[file];
     final wasFailing = open?.remove(name) ?? false;
-    void count(Map<String, int> counts) => counts.update(file, (it) => it + 1, ifAbsent: () => 1);
     if (outcome == TestOutcome.failed) {
       (_known.byFile[file] ??= {}).add(name);
-      count(wasFailing ? _stillFailing : _new);
+      ((wasFailing ? _stillFailing : _new)[file] ??= {}).add(name);
     } else if (wasFailing) {
-      _known.byFile[file]!.remove(name);
-      count(_fixed);
+      _removeName(_known.byFile, file, name);
+      if (outcome == TestOutcome.passed) {
+        _fixed.update(file, (it) => it + 1, ifAbsent: () => 1);
+      }
     }
     if (open != null && open.isEmpty) {
       _open.remove(file);
@@ -416,7 +429,9 @@ class ShortLogProgress extends LogProgress {
     String? failureLog,
   }) {
     if (flaky) {
-      _known.byFile[file]?.remove(name);
+      _removeName(_known.byFile, file, name);
+      _removeName(_new, file, name);
+      _removeName(_stillFailing, file, name);
     }
     // That it failed again is no news.
     if (status != 'recheck failed') {
@@ -433,10 +448,11 @@ class ShortLogProgress extends LogProgress {
     _waiting.clear();
     [..._fixed.keys].forEach(_reportFixed);
     if (_known.hasRun) {
-      for (final (what, counts) in [('still failing', _stillFailing), ('new failures', _new)]) {
-        if (counts.isNotEmpty) {
-          final more = counts.length > 5 ? ' and ${counts.length - 5} more files' : '';
-          message('$what: ${counts.entries.take(5).map((it) => '${it.value} in ${it.key}').join(', ')}$more');
+      for (final (what, byFile) in [('still failing', _stillFailing), ('new failures', _new)]) {
+        if (byFile.isNotEmpty) {
+          final rest = byFile.length - 5;
+          final more = rest > 0 ? ' and $rest more ${rest == 1 ? 'file' : 'files'}' : '';
+          message('$what: ${byFile.entries.take(5).map((it) => '${it.value.length} in ${it.key}').join(', ')}$more');
         }
       }
     }
@@ -450,6 +466,27 @@ class KnownFailures {
 
   /// Whether there was a run at all, before it every failure is a new one.
   bool hasRun = false;
+
+  /// Drops failures for tests that are no longer declared, but for those of
+  /// [unloaded] files, which can load again.
+  void retainTests(Iterable<String> names, {Set<String> unloaded = const {}}) {
+    final declared = <String, Set<String>>{};
+    for (final fullName in names) {
+      final (file, name) = splitTestName(fullName);
+      (declared[file] ??= {}).add(name);
+    }
+    byFile.removeWhere((file, failed) {
+      if (unloaded.contains(file)) {
+        return false;
+      }
+      final current = declared[file];
+      if (current == null) {
+        return true;
+      }
+      failed.retainAll(current);
+      return failed.isEmpty;
+    });
+  }
 }
 
 /// Those of this `--watch`, also of the sessions before a restart.
@@ -457,8 +494,11 @@ final knownFailures = KnownFailures();
 
 /// The line of [file] closest to where [errors] happened, from their stack
 /// traces.
-String? lineInFile(String file, List<String> errors) =>
-    RegExp('${RegExp.escape(file.replaceAll(r'\', '/'))}[ :]+(\\d+)').firstMatch(errors.join('\n'))?[1];
+String? lineInFile(String file, List<String> errors) {
+  final path = RegExp.escape(file.replaceAll(r'\', '/'));
+  final text = errors.join('\n').replaceAll(r'\', '/');
+  return RegExp('(?:^|[/(\\s])$path[ :]+(\\d+)', multiLine: true).firstMatch(text)?[1];
+}
 
 /// What hottest does before the first test runs, like compiling.
 ///
@@ -563,24 +603,29 @@ class StatusLine {
 /// The status line on screen, which [warn] steps around.
 StatusLine? _active;
 
+/// The live view on screen, which [warn] prints above.
+LiveProgress? _liveView;
+
 /// Writes [line] to stderr on a line of its own, also while a [StatusLine]
-/// is drawn.
+/// is drawn. Above a [LiveProgress] it goes to the output of the view, which
+/// would erase it otherwise.
 void warn(String line) {
+  if (_liveView case final view?) {
+    view.message(line);
+    return;
+  }
   _active?._interrupt();
   final prompt = _visiblePrompt?..hide();
   stderr.writeln(line);
   prompt?.show(prompt._text);
 }
 
-/// The progress of the tests on screen.
-LiveProgress? _liveProgress;
-
 /// Removes what is only on screen for now, before the process ends in the
 /// middle of it.
 void clearScreen() {
   _active?.clear();
   _visiblePrompt?.hide();
-  _liveProgress?.done();
+  _liveView?.done();
 }
 
 /// The prompt on screen, which [warn] steps around.
@@ -652,7 +697,7 @@ class WatchPrompt {
 /// place. Failures are printed above it as they happen.
 class LiveProgress implements Progress {
   LiveProgress(this._out, {required this.workers}) : _start = DateTime.now() {
-    _liveProgress = this;
+    _liveView = this;
     _out.write(_hideCursor);
     _timer = Timer.periodic(const Duration(milliseconds: 200), (_) => _render());
   }
@@ -697,9 +742,6 @@ class LiveProgress implements Progress {
     String? failureLog,
   }) {
     stopped(worker);
-    state.fileDone[file] = (state.fileDone[file] ?? 0) + 1;
-    final own = (worker: worker.value, file: file);
-    state.workerDone[own] = (state.workerDone[own] ?? 0) + 1;
     state.finish(outcome);
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
@@ -757,8 +799,8 @@ class LiveProgress implements Progress {
       return;
     }
     _isDone = true;
-    if (identical(_liveProgress, this)) {
-      _liveProgress = null;
+    if (identical(_liveView, this)) {
+      _liveView = null;
     }
     _timer?.cancel();
     _clear();
@@ -808,8 +850,16 @@ class LiveState {
   final fileTotals = <String, int>{};
   final fileDone = <String, int>{};
 
-  /// How many tests of a file each worker finished, by its process's worker id.
-  final workerDone = <({int worker, String file}), int>{};
+  /// How many tests of a file each worker slot finished.
+  final slotDone = <({int slot, String file}), int>{};
+
+  void finishTest(int slot, String file, TestOutcome outcome) {
+    timeline?.finish(slot, outcome);
+    fileDone[file] = (fileDone[file] ?? 0) + 1;
+    final own = (slot: slot, file: file);
+    slotDone[own] = (slotDone[own] ?? 0) + 1;
+  }
+
   double? cpuCapacity;
   ResourceSample? Function()? resources;
   List<WorkerRow> Function()? snapshot;
@@ -948,11 +998,12 @@ List<String> renderLiveView(
     final time = formatDuration(took);
     final slow = _isSlow(took);
     final color = slow ? _yellow : '';
-    final note = slow ? '$_dim$_slowNote' : '';
     final prefix = ' $_cyan$frame$_reset $_dim${worker.toString().padLeft(2)}$_reset  ';
     final room = width - visibleLength(prefix) - time.length - 2;
-    final name = truncate('$_dim${test.file} ›$_reset $color${test.name}', max(10, room - visibleLength(note)));
-    final label = truncate('$name$note$_reset', max(10, room));
+    final note = slow && room - _slowNote.length >= 10 ? '$_yellow$_dim$_slowNote' : '';
+    final clean = test.name.replaceAll(_lineBreaks, ' ');
+    final name = truncate('$_dim${test.file} ›$_reset $color$clean', max(10, room - visibleLength(note)));
+    final label = '$name$note$_reset';
     final padding = ' ' * max(1, room - visibleLength(label) + 1);
     lines.add('$prefix$label$padding$color$time$_reset');
   }
@@ -1074,34 +1125,36 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   }
   // With test isolation, workers can share a file. They take its tests one by
   // one, so what is left is split evenly between them.
-  final workersOf = <String, List<int>>{};
-  for (final row in rows) {
+  final slotsOf = <String, List<int>>{};
+  for (final (slot, row) in slots) {
     if (state.running[row.id] case final test? when !test.recheck) {
-      (workersOf[test.file] ??= []).add(row.id);
+      (slotsOf[test.file] ??= []).add(slot);
     }
   }
-  ({int done, int left}) workOf(int worker, String file) {
+  ({int done, int left}) workOf(int slot, String file) {
     final done = state.fileDone[file] ?? 0;
-    final left = (state.fileTotals[file] ?? 0) - done;
-    final sharing = workersOf[file]!;
+    final left = max(0, (state.fileTotals[file] ?? 0) - done);
+    final sharing = slotsOf[file]!;
     if (sharing.length == 1) {
       return (done: done, left: left);
     }
-    final extra = sharing.indexOf(worker) < left % sharing.length ? 1 : 0;
-    return (done: state.workerDone[(worker: worker, file: file)] ?? 0, left: left ~/ sharing.length + extra);
+    final extra = sharing.indexOf(slot) < left % sharing.length ? 1 : 0;
+    return (done: state.slotDone[(slot: slot, file: file)] ?? 0, left: left ~/ sharing.length + extra);
   }
 
   String label(int slot) => 'w${(slot + 1).toString().padLeft(2, '0')}';
   for (final (slot, row) in slots.take(limit)) {
     final test = state.running[row.id];
     final file = test?.file;
-    final (:done, left: assigned) = test == null || test.recheck ? (done: 0, left: 0) : workOf(row.id, test.file);
+    final (:done, left: assigned) = test == null || test.recheck ? (done: 0, left: 0) : workOf(slot, test.file);
     final size = done + assigned;
     final usage = sample?.workers[row.id];
     final took = test == null ? null : now.difference(test.since);
     final slow = took != null && _isSlow(took);
     final name = file == null ? row.status : file.split(_pathSeparator).last;
-    final short = name.endsWith('_test.dart') ? name.substring(0, name.length - '_test.dart'.length) : name;
+    final short = name.length > '_test.dart'.length && name.endsWith('_test.dart')
+        ? name.substring(0, name.length - '_test.dart'.length)
+        : name;
     // The note goes first where the column is too narrow.
     final (shown, note) = [
       if (slow) ...[(name, _slowNote), (short, _slowNote)],
@@ -1137,7 +1190,7 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
     final slow = _isSlow(took);
     if (!slow && !test.recheck && index > 0) break;
     final prefix = ' $_dim› ${label(slot)}$_reset  ${slow ? _yellow : ''}${formatDuration(took)}  ';
-    final note = slow ? '$_dim$_slowNote' : '';
+    final note = slow ? '$_yellow$_dim$_slowNote' : '';
     final room = max(1, width - visibleLength(prefix) - visibleLength(note));
     lines.add('$prefix${truncate(test.name.replaceAll(_lineBreaks, ' '), room)}$note$_reset');
   }

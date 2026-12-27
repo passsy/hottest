@@ -12,7 +12,11 @@ import 'package:hottest/src/run/worker_process.dart';
 /// failures appear as compact, clickable links above the live view and in the
 /// short log, instead of dumping stack traces. The long log of CI has none.
 ///
-/// Keeps the directory tidy: an empty directory means zero failing tests.
+/// Holds the tests that failed, also those that passed on a recheck. Files that
+/// don't compile or load get no log.
+///
+/// shortcut: every run in a project uses the same directory, so a second one
+/// at the same time removes the logs of the first. Lock it when that matters.
 class FailureLogs {
   FailureLogs({String? directory, this.now = DateTime.now}) : directory = directory ?? '$outDir/failures';
 
@@ -22,68 +26,80 @@ class FailureLogs {
   /// Clock used for timestamps inside log files, replaceable in tests.
   final DateTime Function() now;
 
-  /// Empties [directory] and ensures it exists so an empty folder signals no
-  /// current failures.
+  /// Empties [directory] and ensures it exists.
   void clearAll() {
-    final dir = Directory(directory);
-    if (dir.existsSync()) {
-      for (final entity in dir.listSync()) {
-        if (entity is File && entity.path.endsWith('.log')) {
-          _deleteQuietly(entity);
-        }
-      }
-    } else {
-      dir.createSync(recursive: true);
+    try {
+      Directory(directory).createSync(recursive: true);
+    } on FileSystemException catch (error) {
+      warn('Could not create $directory: $error');
     }
+    _deleteLogs((_) => true);
   }
 
-  /// Removes any failure and recheck logs for the test [fullName].
-  void clearTest(String fullName) {
-    final base = _testBaseName(fullName);
+  /// Removes any failure and recheck logs for the test [fullName], the one at
+  /// [occurrence] of those with that name, see [nameOccurrences].
+  void clearTest(String fullName, {int occurrence = 0}) {
+    final base = _testBaseName(fullName, occurrence);
     _deleteQuietly(File('$directory/$base.log'));
     _deleteQuietly(File('$directory/$base.recheck.log'));
   }
 
-  /// Removes any `tearDownAll` failure or crash log for [testFile].
-  void clearTearDown(String testFile) {
+  /// Removes any `tearDownAll` failure log for [testFile].
+  void clearTearDownFailure(String testFile) {
     _deleteQuietly(File('$directory/${_tearDownBaseName(testFile)}.log'));
+  }
+
+  /// Removes any `tearDownAll` crash log for [testFile].
+  void clearTearDownCrash(String testFile) {
+    _deleteQuietly(File('$directory/${_tearDownBaseName(testFile)}.crash.log'));
   }
 
   /// Deletes log files that do not belong to any currently declared test in
   /// [names] (e.g. after a test was renamed or removed in `--watch`).
-  void retainTests(Iterable<String> names) {
-    final dir = Directory(directory);
-    if (!dir.existsSync()) {
-      return;
-    }
+  void retainTests(List<String> names) {
     final keep = <String>{};
-    for (final fullName in names) {
-      final base = _testBaseName(fullName);
+    final occurrences = nameOccurrences(names);
+    for (final (index, fullName) in names.indexed) {
+      final base = _testBaseName(fullName, occurrences[index]);
+      final tearDownBase = _tearDownBaseName(splitTestName(fullName).$1);
       keep
         ..add('$base.log')
         ..add('$base.recheck.log')
-        ..add('${_tearDownBaseName(splitTestName(fullName).$1)}.log');
+        ..add('$tearDownBase.log')
+        ..add('$tearDownBase.crash.log');
     }
-    for (final entity in dir.listSync()) {
-      if (entity is File && entity.path.endsWith('.log')) {
-        if (!keep.contains(baseName(entity.path))) {
+    _deleteLogs((name) => !keep.contains(name));
+  }
+
+  void _deleteLogs(bool Function(String name) shouldDelete) {
+    try {
+      final dir = Directory(directory);
+      if (!dir.existsSync()) {
+        return;
+      }
+      for (final entity in dir.listSync()) {
+        if (entity is File && entity.path.endsWith('.log') && shouldDelete(baseName(entity.path))) {
           _deleteQuietly(entity);
         }
       }
+    } on FileSystemException catch (error) {
+      warn('Could not remove old logs from $directory: $error');
     }
   }
 
   /// Writes the primary failure log for [fullName] and removes any stale
   /// recheck log from an earlier run. Returns the display path (e.g.
-  /// `build/hottest/failures/...log`).
-  String writeFailure({
+  /// `build/hottest/failures/...log`), or null when it could not be written
+  /// and was printed instead.
+  String? writeFailure({
     required String fullName,
+    int occurrence = 0,
     required TestResult result,
     required Isolation isolation,
     required bool flutter,
   }) {
     final (file, name) = splitTestName(fullName);
-    final base = _testBaseName(fullName);
+    final base = _testBaseName(fullName, occurrence);
     _deleteQuietly(File('$directory/$base.recheck.log'));
     final logFile = File('$directory/$base.log');
     final unit = flutter ? 'engine' : 'isolate';
@@ -105,14 +121,15 @@ class FailureLogs {
       ..writeln()
       ..writeln('--- Output ---')
       ..writeln(_formatOutput(result.output));
-    _write(logFile, buffer.toString());
-    return _displayPath(logFile.path);
+    return _write(logFile, buffer.toString());
   }
 
   /// Writes the separate recheck log for [fullName] after an `Isolation.file`
-  /// replay in a fresh engine/isolate. Returns the display path.
-  String writeRecheck({
+  /// replay in a fresh engine/isolate. Returns the display path, or
+  /// null when it could not be written and was printed instead.
+  String? writeRecheck({
     required String fullName,
+    int occurrence = 0,
     required TestResult retry,
     required bool flutter,
     required bool becameFlaky,
@@ -121,8 +138,8 @@ class FailureLogs {
     List<String> differingSettings = const [],
   }) {
     final (file, name) = splitTestName(fullName);
-    final base = _testBaseName(fullName);
-    final originalPath = _displayPath('$directory/$base.log');
+    final base = _testBaseName(fullName, occurrence);
+    final original = File('$directory/$base.log');
     final logFile = File('$directory/$base.recheck.log');
     final unit = flutter ? 'engine' : 'isolate';
     final status = becameFlaky
@@ -135,10 +152,14 @@ class FailureLogs {
       ..writeln('File:      $file')
       ..writeln('Status:    $status')
       ..writeln('Duration:  ${formatDuration(Duration(milliseconds: retry.ms))}')
-      ..writeln('Isolation: fresh $unit')
-      ..writeln('Original:  $originalPath')
+      ..writeln('Isolation: fresh $unit');
+    if (original.existsSync()) {
+      buffer.writeln('Original:  ${_displayPath(original.path)}');
+    }
+    buffer
       ..writeln('Timestamp: ${now().toIso8601String()}')
-      ..writeln('Rerun:     ${_rerunCommand(file, name)}');
+      // Alone it passes, only the whole file shows the failure.
+      ..writeln('Rerun:     ${_rerunCommand(file, passedAlone ? '' : name)}');
     if (diagnosis != null && diagnosis.isNotEmpty) {
       buffer
         ..writeln()
@@ -161,13 +182,12 @@ class FailureLogs {
       ..writeln()
       ..writeln('--- Output ---')
       ..writeln(_formatOutput(retry.output));
-    _write(logFile, buffer.toString());
-    return _displayPath(logFile.path);
+    return _write(logFile, buffer.toString());
   }
 
   /// Writes a `tearDownAll` failure log for [testFile] and returns its display
-  /// path.
-  String writeTearDownFailure({required String testFile, required List<String> errors}) {
+  /// path, or null when it could not be written and was printed instead.
+  String? writeTearDownFailure({required String testFile, required List<String> errors}) {
     final logFile = File('$directory/${_tearDownBaseName(testFile)}.log');
     final buffer = StringBuffer()
       ..writeln('File:      $testFile')
@@ -178,14 +198,13 @@ class FailureLogs {
       ..writeln()
       ..writeln('--- Errors ---')
       ..writeln(errors.isEmpty ? '(none)' : errors.join('\n\n').trimRight());
-    _write(logFile, buffer.toString());
-    return _displayPath(logFile.path);
+    return _write(logFile, buffer.toString());
   }
 
   /// Writes a `tearDownAll` worker crash log for [testFile] and returns its
-  /// display path.
-  String writeTearDownCrash({required String testFile, required List<TearDownCrash> crashes}) {
-    final logFile = File('$directory/${_tearDownBaseName(testFile)}.log');
+  /// display path, or null when it could not be written and was printed instead.
+  String? writeTearDownCrash({required String testFile, required List<TearDownCrash> crashes}) {
+    final logFile = File('$directory/${_tearDownBaseName(testFile)}.crash.log');
     final first = crashes.first;
     final times = crashes.length == 1 ? '' : ' (${crashes.length} times)';
     final buffer = StringBuffer()
@@ -198,33 +217,30 @@ class FailureLogs {
       ..writeln()
       ..writeln('--- Worker Log ---')
       ..writeln(_formatOutput(first.log));
-    _write(logFile, buffer.toString());
-    return _displayPath(logFile.path);
+    return _write(logFile, buffer.toString());
   }
 
-  String _testBaseName(String fullName) {
+  String _testBaseName(String fullName, int occurrence) {
     final (file, name) = splitTestName(fullName);
-    final filePart = _slug(file.endsWith('.dart') ? file.substring(0, file.length - 5) : file, maxLength: 40);
-    final namePart = _slug(name, maxLength: 50);
-    final hash = stableHash([fullName]).substring(0, 6);
+    final filePart = _fileSlug(file, maxLength: 40);
+    final slug = _slug(name);
+    final namePart = slug.length <= 50 ? slug : slug.substring(0, 50);
+    final hash = stableHash([fullName, if (occurrence > 0) '$occurrence']);
     return namePart.isEmpty ? '${filePart}_$hash' : '${filePart}__${namePart}_$hash';
   }
 
   String _tearDownBaseName(String testFile) {
-    final filePart = _slug(
-      testFile.endsWith('.dart') ? testFile.substring(0, testFile.length - 5) : testFile,
-      maxLength: 50,
-    );
-    final hash = stableHash(['tearDownAll', testFile]).substring(0, 6);
+    final filePart = _fileSlug(testFile, maxLength: 50);
+    final hash = stableHash(['tearDownAll', testFile]);
     return '${filePart}__tearDownAll_$hash';
   }
 
-  static String _slug(String text, {required int maxLength}) {
-    final cleaned = text.replaceAll(RegExp('[^A-Za-z0-9]+'), '_').replaceAll(RegExp('^_+|_+\$'), '');
-    if (cleaned.length <= maxLength) {
-      return cleaned;
-    }
-    return cleaned.substring(0, maxLength).replaceAll(RegExp(r'_+$'), '');
+  static String _slug(String text) => text.replaceAll(RegExp('[^A-Za-z0-9]+'), '_').replaceAll(RegExp(r'^_|_$'), '');
+
+  /// Keeps the end of a long path, the name of the file.
+  static String _fileSlug(String file, {required int maxLength}) {
+    final slug = _slug(file.endsWith('.dart') ? file.substring(0, file.length - 5) : file);
+    return slug.length <= maxLength ? slug : slug.substring(slug.length - maxLength);
   }
 
   static String _formatOutput(String? output) {
@@ -242,9 +258,19 @@ class FailureLogs {
 
   static String _displayPath(String path) => path.replaceAll(r'\', '/');
 
-  static void _write(File file, String content) {
-    file.parent.createSync(recursive: true);
-    file.writeAsStringSync(content);
+  /// Returns the display path of [file]. Prints [content] and returns null
+  /// when it can't be written, so the errors in it are not lost.
+  static String? _write(File file, String content) {
+    try {
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(content);
+      return _displayPath(file.path);
+    } on FileSystemException catch (error) {
+      // What is there now is old or cut off.
+      _deleteQuietly(file);
+      warn('Could not write ${_displayPath(file.path)}: $error\n$content');
+      return null;
+    }
   }
 
   static void _deleteQuietly(File file) {
@@ -256,4 +282,11 @@ class FailureLogs {
       // Another process or OS lock; ignore.
     }
   }
+}
+
+/// For each of [names], how many before it are the same. A file can declare
+/// several tests with one name.
+List<int> nameOccurrences(List<String> names) {
+  final seen = <String, int>{};
+  return [for (final name in names) seen.update(name, (count) => count + 1, ifAbsent: () => 0)];
 }

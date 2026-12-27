@@ -111,10 +111,11 @@ class ImportGraph {
 }
 
 final _startsIsolate = RegExp('spawnHybrid|spawnUri');
-final _startsProcess = RegExp(r'\bProcess\s*\.\s*(run|start)');
+// Also TestProcess of package:test_process.
+final _startsProcess = RegExp(r'\b\w*Process\s*\.\s*(run|start)');
 // Not when a string names the executable. Another file can name one in a
 // variable.
-final _startsUnknownProcess = RegExp(r'''\bProcess\s*\.\s*(run|start)(Sync)?\b(?!\s*\(\s*r?('[^'$]*'|"[^"$]*"))''');
+final _startsUnknownProcess = RegExp(r'''\b\w*Process\s*\.\s*(run|start)(Sync)?\b(?!\s*\(\s*r?('[^'$]*'|"[^"$]*"))''');
 final _dartExecutable = RegExp(
   r'''resolvedExecutable|Platform\s*\.\s*executable|['"/\\](dart|flutter)(\.exe|\.bat)?['"]''',
 );

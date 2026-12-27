@@ -1,9 +1,11 @@
 @Timeout.factor(4)
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/run/saved_results.dart';
 import 'package:test/test.dart';
@@ -148,6 +150,368 @@ void main() => test('starts', () {
     expect(fixture.runCounts().keys, ['starts']);
   });
 
+  group('runs a test file again', () {
+    /// Runs [test], which passes, then changes something and expects it to fail.
+    Future<void> expectNoticed(
+      Fixture fixture,
+      String test,
+      void Function() change, {
+      List<String> firstArgs = const [],
+    }) async {
+      fixture.write('test/it_test.dart', test);
+      await _pause();
+      final first = await _run(fixture, ['--skip-unchanged', ...firstArgs, 'test/it_test.dart']);
+      expect(first.exitCode, 0, reason: first.combined);
+      final same = await _run(fixture, ['--skip-unchanged', ...firstArgs, 'test/it_test.dart']);
+      expect(same.stdout, contains('nothing to run'), reason: same.combined);
+      change();
+      await _pause();
+      final changed = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      expect(changed.exitCode, 1, reason: changed.combined);
+    }
+
+    test('for a source in a directory named hosted', () async {
+      final fixture = await _fixture();
+      fixture.write('lib/hosted/pub.dev/it.dart', 'const it = 1;');
+      await expectNoticed(fixture, '''
+import 'package:fixture/hosted/pub.dev/it.dart';
+import 'package:test/test.dart';
+
+void main() => test('it', () => expect(it, 1));
+''', () => fixture.write('lib/hosted/pub.dev/it.dart', 'const it = 2;'));
+    });
+
+    test('for a source in lib/build that a started program needs', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('bin/tool.dart', "import '../lib/build/it.dart';\nvoid main() => print(it);")
+        ..write('lib/build/it.dart', 'const it = 1;')
+        // Like the one of package:test_process.
+        ..write('lib/process.dart', '''
+import 'dart:io';
+
+class TestProcess {
+  static Future<String> start(String executable, List<String> args) async =>
+      (await Process.run(Platform.resolvedExecutable, args)).stdout as String;
+}
+''');
+      await expectNoticed(fixture, '''
+import 'package:fixture/process.dart';
+import 'package:test/test.dart';
+
+void main() => test('it', () async => expect(await TestProcess.start('dart', ['bin/tool.dart']), contains('1')));
+''', () => fixture.write('lib/build/it.dart', 'const it = 2;'));
+    });
+
+    test('for the content of a file that it listed, also behind a symlink', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('data/a.txt', '1')
+        ..write('elsewhere/b.txt', '1');
+      Link('${fixture.root}/data/link').createSync('${fixture.root}/elsewhere');
+      const test = '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('it', () {
+  final files = Directory('data').listSync(recursive: true).whereType<File>();
+  expect(files.map((it) => it.readAsStringSync()), ['1', '1']);
+});
+''';
+      await expectNoticed(fixture, test, () => fixture.write('data/a.txt', '2'));
+      fixture.write('data/a.txt', '1');
+      await expectNoticed(fixture, test, () => fixture.write('elsewhere/c.txt', '1'));
+    }, skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null);
+
+    test('for a listed symlink that leads to another directory', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('data/a/it.txt', '1')
+        ..write('data/b/it.txt', '2');
+      final link = Link('${fixture.root}/data/link')..createSync('a');
+      await expectNoticed(fixture, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('it', () {
+  final files = Directory('data').listSync(recursive: true).whereType<File>();
+  final linked = files.singleWhere((it) => it.path.contains('link'));
+  expect(linked.readAsStringSync(), '1');
+});
+''', () => link.updateSync('b'));
+    }, skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null);
+
+    test('that listed a directory with a symlink out of the project', () async {
+      final fixture = await _fixture();
+      final outside = Directory('${fixture.temp.path}/outside')..createSync();
+      Directory('${fixture.root}/data').createSync();
+      Link('${fixture.root}/data/link').createSync(outside.path);
+      fixture.write('test/it_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('lists', () {
+  recordRun('lists');
+  Directory('data').listSync(recursive: true);
+});
+''');
+      for (int i = 0; i < 2; i++) {
+        final run = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+        expect(run.exitCode, 0, reason: run.combined);
+        expect(fixture.runCounts().keys, ['lists']);
+      }
+    }, skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null);
+
+    test('with a new compile for a source that changed while the last one compiled', () async {
+      final fixture = await _fixture();
+      final number = File('${fixture.root}/lib/number.dart');
+      // Both writes have the same time and size, like two within one tick.
+      final time = DateTime.now().add(const Duration(hours: 1));
+      number.setLastModifiedSync(time);
+      final first = await _run(fixture, ['--skip-unchanged', 'test/imports_test.dart']);
+      expect(first.exitCode, 0, reason: first.combined);
+      number
+        ..writeAsStringSync('const number = 2;\n')
+        ..setLastModifiedSync(time);
+      final next = await _run(fixture, ['--skip-unchanged', 'test/imports_test.dart']);
+      expect(next.exitCode, 1, reason: next.combined);
+    });
+
+    test('for another order of the tests', () async {
+      await expectNoticed(
+        await _fixture(),
+        '''
+import 'package:test/test.dart';
+
+bool isFirst = true;
+void main() {
+  for (int i = 0; i < 6; i++) {
+    test('\$i', () {
+      if (isFirst) {
+        expect(i, isNot(0));
+      }
+      isFirst = false;
+    });
+  }
+}
+''',
+        () {},
+        firstArgs: ['--test-randomize-ordering-seed=1'],
+      );
+    });
+
+    test('for a symlinked dart_test.yaml', () async {
+      final fixture = await _fixture();
+      fixture.write('shared/config.yaml', 'timeout: 30s\n');
+      Link('${fixture.root}/dart_test.yaml').createSync('shared/config.yaml');
+      await expectNoticed(fixture, '''
+import 'package:test/test.dart';
+
+void main() => test('it', () => Future<void>.delayed(const Duration(seconds: 3)));
+''', () => fixture.write('shared/config.yaml', 'timeout: 1s\n'));
+    }, skip: Platform.isWindows ? 'Symlinks need extra rights there.' : null);
+
+    test('for a dependency that moved', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('a/lib/dep.dart', 'const it = 1;')
+        ..write('b/lib/dep.dart', 'const it = 1;');
+      final config = File('${fixture.root}/.dart_tool/package_config.json');
+      final before = jsonDecode(config.readAsStringSync()) as Map<String, dynamic>;
+      void use(String directory) => config.writeAsStringSync(
+        jsonEncode({
+          ...before,
+          'packages': [
+            ...before['packages'] as List,
+            {'name': 'dep', 'rootUri': '../$directory', 'packageUri': 'lib/', 'languageVersion': '3.5'},
+          ],
+        }),
+      );
+      const test = '''
+import 'package:dep/dep.dart';
+import 'package:test/test.dart';
+
+void main() => test('it', () => expect(it, 1));
+''';
+      // Not written again, its imports are only read again when it changes.
+      use('a');
+      fixture.write('test/it_test.dart', test);
+      await _pause();
+      await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      use('b');
+      final moved = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      expect(moved.exitCode, 0, reason: moved.combined);
+      fixture.write('b/lib/dep.dart', 'const it = 2;');
+      final changed = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      expect(changed.exitCode, 1, reason: changed.combined);
+    });
+
+    test('for a library that a build hook built again', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('pubspec.yaml', '''
+name: fixture
+environment:
+  sdk: ^3.12.0
+dependencies:
+  code_assets: any
+  hooks: ^2.0.0
+dev_dependencies:
+  test: any
+''')
+        // No real library, as no test loads it.
+        ..write('hook/build.dart', '''
+import 'dart:io';
+import 'package:code_assets/code_assets.dart';
+import 'package:hooks/hooks.dart';
+
+Future<void> main(List<String> args) => build(args, (input, output) async {
+  final source = input.packageRoot.resolve('src/it.c');
+  final library = input.outputDirectory.resolve('it.lib');
+  File.fromUri(source).copySync(library.toFilePath());
+  output.dependencies.add(source);
+  output.assets.code.add(
+    CodeAsset(package: 'fixture', name: 'it.dart', linkMode: DynamicLoadingBundled(), file: library),
+  );
+});
+''')
+        ..write('src/it.c', '1');
+      final get = await Process.run(Platform.resolvedExecutable, [
+        'pub',
+        'get',
+        '--offline',
+      ], workingDirectory: fixture.root);
+      expect(get.exitCode, 0, reason: '${get.stderr}');
+      await _pause();
+      await _run(fixture, ['--skip-unchanged']);
+      final same = await _run(fixture, ['--skip-unchanged']);
+      expect(same.stdout, contains('nothing to run'), reason: same.combined);
+      fixture
+        ..runCounts()
+        ..write('src/it.c', '2');
+      final next = await _run(fixture, ['--skip-unchanged']);
+      expect(next.exitCode, 0, reason: next.combined);
+      expect(fixture.runCounts(), hasLength(4));
+    });
+
+    test('with two tests of the same name', () async {
+      final fixture = await _fixture();
+      fixture.write('test/it_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  test('same', () => fail('it'));
+  test('same', () {});
+}
+''');
+      for (int i = 0; i < 2; i++) {
+        final run = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+        expect(run.exitCode, 1, reason: run.combined);
+      }
+    });
+
+    test('that deleted the directory of a file it read', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('gone/deep/data.txt', '1')
+        ..write('test/it_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('it', () {
+  expect(File('gone/deep/data.txt').existsSync(), isTrue);
+  Directory('gone').deleteSync(recursive: true);
+});
+''');
+      await _pause();
+      final first = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      expect(first.exitCode, 0, reason: first.combined);
+      final next = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      expect(next.exitCode, 1, reason: next.combined);
+    });
+
+    test('that starts a program when a directory of the project is unreadable', () async {
+      final fixture = await _fixture();
+      final data = Directory('${fixture.root}/data')..createSync();
+      addTearDown(() => Process.runSync('chmod', ['755', data.path]));
+      fixture
+        ..write('bin/tool.dart', 'void main() {}')
+        ..write('test/it_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('starts', () async {
+  recordRun('starts');
+  await Process.run(Platform.resolvedExecutable, ['bin/tool.dart']);
+});
+''');
+      Process.runSync('chmod', ['000', data.path]);
+      await _run(fixture, ['--skip-unchanged']);
+      fixture.runCounts();
+      final next = await _run(fixture, ['--skip-unchanged']);
+      expect(next.exitCode, 0, reason: next.combined);
+      expect(fixture.runCounts().keys, ['starts']);
+    }, skip: Platform.isWindows ? 'It has no chmod.' : null);
+  });
+
+  test('knows the assets that the first run bundled', () async {
+    final fixture = await Fixture.flutter('hottest_skip_assets_');
+    addTearDown(fixture.dispose);
+    final pubspec = File('${fixture.root}/pubspec.yaml');
+    pubspec.writeAsStringSync('flutter:\n  assets:\n    - assets/data.txt\n', mode: FileMode.append);
+    final get = await Process.run(
+      flutterExecutable!,
+      ['pub', 'get', '--offline'],
+      workingDirectory: fixture.root,
+      runInShell: Platform.isWindows,
+    );
+    expect(get.exitCode, 0, reason: '${get.stderr}');
+    // Apart from the reports that the fixture writes, their directory counts too.
+    fixture
+      ..write('assets/data.txt', '1')
+      ..write('test/asset_test.dart', '''
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() => testWidgets('asset', (tester) async {
+  expect(await tester.runAsync(() => rootBundle.loadString('assets/data.txt')), '1');
+});
+''');
+    await _pause();
+    final first = await _run(fixture, ['--skip-unchanged']);
+    expect(first.exitCode, 0, reason: first.combined);
+    final same = await _run(fixture, ['--skip-unchanged']);
+    expect(same.stdout, contains('nothing to run'), reason: same.combined);
+    fixture.write('assets/data.txt', '2');
+    final changed = await _run(fixture, ['--skip-unchanged']);
+    expect(changed.exitCode, 1, reason: changed.combined);
+  }, skip: skipWithoutFlutter);
+
+  test('keeps the results of two that save at the same time', () async {
+    final fixture = await _fixture();
+    final files = ['test/alone_test.dart', 'test/reads_test.dart', 'test/imports_test.dart'];
+    await _run(fixture, ['--skip-unchanged', files.first]);
+    final lock = File('${fixture.root}/build/hottest/results.json.lock').openSync(mode: FileMode.append)
+      ..lockSync(FileLock.blockingExclusive);
+    addTearDown(lock.closeSync);
+    final waiting = await fixture.start(['--workers=1', '--skip-unchanged', files[1]]);
+    final log = File('${fixture.root}/build/runs.log');
+    final waited = Stopwatch()..start();
+    while (!log.readAsStringSync().contains('reads a')) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: waiting.log);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    final results = File('${fixture.root}/build/hottest/results.json');
+    expect(results.readAsStringSync(), isNot(contains('reads_test.dart')), reason: waiting.log);
+    lock.unlockSync();
+    await waiting.next('passed');
+    final next = await _run(fixture, ['--skip-unchanged', ...files.take(2)]);
+    expect(next.stdout, contains('nothing to run'), reason: next.combined);
+  });
+
   test('says when a source changed during the run', () async {
     final fixture = await _fixture();
     fixture.write('test/alone_test.dart', '''
@@ -201,6 +565,39 @@ void main() => test('slow', () async {
     }, skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null);
   }
 
+  test('forgets a file whose tearDownAll failed when Ctrl+C is pressed twice', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/a_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() => fail('tearDownAll'));
+  test('a', () {});
+}
+''')
+      ..write('test/z_slow_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('slow', () async {
+  recordRun('slow');
+  await Future<void>.delayed(const Duration(seconds: 60));
+});
+''');
+    final session = await fixture.start(['--workers=1', '--skip-unchanged']);
+    final log = File('${fixture.root}/build/runs.log');
+    final waited = Stopwatch()..start();
+    while (!log.existsSync() || !log.readAsStringSync().contains('slow')) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 60)), reason: session.log);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    session.signal(ProcessSignal.sigint).ignore();
+    expect(await session.signal(ProcessSignal.sigint), 130, reason: session.log);
+    final next = await _run(fixture, ['--skip-unchanged', 'test/a_test.dart']);
+    expect(next.exitCode, 1, reason: next.combined);
+  }, skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null);
+
   test('--watch starts with what is left, and saves its results', () async {
     final fixture = await _fixture();
     final before = await _run(fixture, ['--skip-unchanged', 'test/alone_test.dart', 'test/reads_test.dart']);
@@ -244,6 +641,18 @@ void main() => test('slow', () async {
     expect(Options.parse(['--skip-unchanged']).skipUnchanged, isTrue);
   });
 
+  test('a source that changed or is gone since the compile started is not compiled', () {
+    final directory = Directory.systemTemp.createTempSync('hottest_compiled_');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final source = File('${directory.path}/a.dart')..createSync();
+    final sources = File('${directory.path}/sources')..writeAsStringSync(source.path);
+    final written = source.lastModifiedSync();
+    expect(changedWhileCompiling(sources, written.add(const Duration(minutes: 1))), isFalse);
+    expect(changedWhileCompiling(sources, written), isTrue);
+    source.deleteSync();
+    expect(changedWhileCompiling(sources, written.add(const Duration(minutes: 1))), isTrue);
+  });
+
   group('the hash of a test file', () {
     late Directory directory;
     late SourceHashes sources;
@@ -252,7 +661,7 @@ void main() => test('slow', () async {
     void write(String name, String content) => File(path(name))
       ..createSync(recursive: true)
       ..writeAsStringSync(content);
-    String hash() => sources.hashOf([path('a_test.dart')]);
+    String? hash() => sources.hashOf([path('a_test.dart')]);
 
     setUp(() {
       directory = Directory.systemTemp.createTempSync('hottest_hashes_');
@@ -268,6 +677,8 @@ void main() => test('slow', () async {
       ('an export', "export 'lib/used.dart' show used;"),
       ('a part', 'part "lib/used.dart";'),
       ('a conditional import', "import 'stub.dart'\n    if (dart.library.io) 'lib/used.dart' as it;"),
+      ('one after a semicolon in a comment', "import 'stub.dart' // web; or\n if (dart.library.io) 'lib/used.dart';"),
+      ('one next to text that is no path', "import '%FF.dart'; import '//host/it.dart'; import 'lib/used.dart';"),
       ('one after a comment', "/* part of what doesn't*.dart' */ import 'package:app/used.dart';"),
       ('one through another file', "import 'between.dart';"),
     ]) {
@@ -290,6 +701,13 @@ void main() => test('slow', () async {
       });
     }
 
+    test('finds imports fast next to many comments', () {
+      write('a_test.dart', "import 'used.dart';\n// import\n${'/* a * b */ /' * 20000}");
+      final watch = Stopwatch()..start();
+      sources.refresh([path('a_test.dart')]);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
     test('covers a file that is missing first', () {
       write('a_test.dart', "import 'later.dart';");
       sources.refresh([path('a_test.dart')]);
@@ -298,6 +716,49 @@ void main() => test('slow', () async {
       expect(sources.changed(), {path('later.dart')});
       sources.refresh([path('later.dart')]);
       expect(hash(), isNot(before));
+    });
+
+    test('is not of a source that changed before it compiled', () {
+      write('a_test.dart', "import 'used.dart';");
+      write('used.dart', '1');
+      sources.refresh([path('a_test.dart')]);
+      write('used.dart', '10');
+      sources.settle();
+      expect(sources.isSettled, isFalse);
+      sources
+        ..refresh([path('used.dart')])
+        ..settle();
+      expect(sources.isSettled, isTrue);
+      // While the tests run.
+      write('used.dart', '100');
+      sources.settle();
+      expect(sources.isSettled, isTrue);
+    });
+
+    test('does not trust the time of a file that changed right before it was read', () {
+      write('a_test.dart', '1');
+      final file = File(path('a_test.dart'));
+      final time = file.lastModifiedSync();
+      sources.refresh([path('a_test.dart')]);
+      final before = hash();
+      final json = jsonDecode(jsonEncode(sources)) as Map<String, dynamic>;
+      write('a_test.dart', '2');
+      file.setLastModifiedSync(time);
+      final later = SourceHashes(PackageConfig([]), (_) => false)
+        ..restore(json)
+        ..refresh([path('a_test.dart')]);
+      expect(later.hashOf([path('a_test.dart')]), isNot(before));
+    });
+
+    test('takes nothing from a damaged file', () {
+      expect(
+        () => sources.restore({
+          'a': ['1:1', '1', false, <String>[]],
+          'b': ['1:1', '1', false, <String>[], 1],
+        }),
+        throwsA(isA<TypeError>()),
+      );
+      expect(jsonEncode(sources), '{}');
     });
 
     test('leaves out packages that never change', () {
