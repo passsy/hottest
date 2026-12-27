@@ -577,23 +577,20 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// Runs the test files that read what changed, and those that an interrupted
   /// run left.
-  Future<void> rerunReaders() async {
-    final carried = {...carriedFiles};
-    carriedFiles.clear();
-    await readReruns.rerunReaders(
-      carried: carried,
-      onTaken: onTaken,
-      declareAgain: redeclare,
-      run: (files, changed) async {
-        if (changed.isNotEmpty) {
-          final more = changed.length > 3 ? ' and ${changed.length - 3} more' : '';
-          stdout.writeln('${changed.take(3).map(_relative).join(', ')}$more changed');
-        }
-        // As in affectedBy, a new test can move others into this shard.
-        await runAffected(options.totalShards > 1 ? null : files);
-      },
-    );
-  }
+  Future<void> rerunReaders() => readReruns.rerunReaders(
+    carried: {...carriedFiles},
+    onTaken: onTaken,
+    declareAgain: redeclare,
+    run: (files, changed) async {
+      carriedFiles.clear();
+      if (changed.isNotEmpty) {
+        final more = changed.length > 3 ? ' and ${changed.length - 3} more' : '';
+        stdout.writeln('${changed.take(3).map(_relative).join(', ')}$more changed');
+      }
+      // As in affectedBy, a new test can move others into this shard.
+      await runAffected(options.totalShards > 1 ? null : files);
+    },
+  );
 
   /// Returns a short reason to soft-cancel the active run when queued work
   /// would be superseded by a real change that just settled.
@@ -744,13 +741,15 @@ Future<({String? filter, bool restart})> _watchSession(
               _contentOf(it) == compiled[it],
         );
         changedInRun.clear();
-        if (changed.isEmpty && !readReruns.hasReaders) {
-          if (failedBefore) {
+        if (changed.isEmpty) {
+          if (!failedBefore) {
+            await rerunReaders();
+            return;
+          }
+          if (!readReruns.hasReaders) {
             // The carried tests would run the code of before.
             return;
           }
-          await rerunReaders();
-          return;
         }
         for (final path in changed) {
           pending
@@ -1130,7 +1129,13 @@ String _relative(String path) {
   return path.startsWith(project) ? path.substring(project.length).replaceAll(r'\', '/') : path;
 }
 
-String? _contentOf(String path) => File(path).existsSync() ? File(path).readAsStringSync() : null;
+String? _contentOf(String path) {
+  try {
+    return File(path).readAsStringSync();
+  } on FileSystemException {
+    return null;
+  }
+}
 
 /// Directories to watch recursively for [sourcePaths]: each compiled package's
 /// root, the directory of each compiled file outside any package (such as test

@@ -59,6 +59,8 @@ void main() {
     await watch.start({'a.txt': '1', 'late.txt': '1'});
     expect(await watch.save('late.txt', '2'), isEmpty);
     isReading = true;
+    watch.change('late.txt', '3');
+    expect(await watch.settle(carried: {'late'}), {'late': 1});
     expect(await watch.save('a.txt', '2'), {'late': 1});
   });
 
@@ -115,7 +117,8 @@ void main() {
         'setup': (it) {},
         'other': (it) {},
       }, declare: (it) => it.write('setup.json', it.unique(), source: 'setup'));
-      await watch.start({});
+      expect(await watch.start({}), {'setup': 1});
+      expect(watch.renewals, 1);
       expect(watch.skipped, {'setup': 'setup.json'});
       // Enter runs it without another rerun.
       expect(await watch.enter(carried: {'other'}), {'other': 1});

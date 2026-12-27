@@ -49,6 +49,25 @@ void main() {
     expect(reads, [(ReadKind.path, '$root/.tool/config')]);
   });
 
+  test('ignores outside absolute paths on Windows too', () {
+    final recorder = ReadRecorder([r'C:\app'], isWindows: true);
+    for (int i = 0; i < 25000; i++) {
+      recorder
+        ..note(ReadKind.path, 'C:\\Temp\\item_$i')
+        ..note(ReadKind.path, 'd:/elsewhere/item_$i');
+    }
+    expect(recorder.take().isComplete, isTrue);
+
+    // Paths in scope with different case/slashes, parent segments, or non-drive
+    // forms are kept (and thus hit the raw limit when there are too many).
+    for (final prefix in ['c:/app/item_', r'C:\Temp\..\app\item_', 'C:item_', r'\\?\C:\app\item_']) {
+      for (int i = 0; i < 20001; i++) {
+        recorder.note(ReadKind.path, '$prefix$i');
+      }
+      expect(recorder.take().isComplete, isFalse, reason: prefix);
+    }
+  });
+
   test('a file behind a symlink matters before it exists', () {
     final root = _tempDirectory();
     Directory('$root/one').createSync();

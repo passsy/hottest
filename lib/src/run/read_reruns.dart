@@ -172,7 +172,11 @@ class ReadReruns {
     }
     _isRunning = true;
     _runStart = now();
-    windows.beginRun();
+    // Keep the startup declaration window for the first run, which follows
+    // [declare] outside of this call.
+    if (_runEnd != null) {
+      windows.beginRun();
+    }
     try {
       return await body();
     } finally {

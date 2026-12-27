@@ -48,11 +48,17 @@ bool isVisibleBelow(String directory, String path, {required bool isDirectory}) 
 /// in the tests. A [Directory] is also made for each `File.parent`, so it is
 /// wrapped to note only what is read of it.
 final class ReadRecorder extends IOOverrides {
-  ReadRecorder(this._roots) {
+  ReadRecorder(this._roots, {bool? isWindows})
+    : _isWindows = isWindows ?? Platform.isWindows,
+      _windowsRoots = (isWindows ?? Platform.isWindows)
+          ? [for (final root in _roots) root.replaceAll('/', r'\').toLowerCase()]
+          : const [] {
     resetDirectory();
   }
 
   final List<String> _roots;
+  final bool _isWindows;
+  final List<String> _windowsRoots;
   final Set<(ReadKind, String)> _reads = {};
 
   /// The working directories since [resetDirectory] or [take]. A relative path belongs
@@ -66,13 +72,27 @@ final class ReadRecorder extends IOOverrides {
   /// the project.
   static const _rawLimit = 10 * _limit;
 
+  static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
+
   void note(ReadKind kind, String path) {
     // Tests that work in a temp directory can make thousands of those.
-    final isAbsolute = !Platform.isWindows && path.startsWith('/');
-    final isOutside = isAbsolute && !path.contains('..') && !_roots.any(path.startsWith);
-    if (!isOutside && _reads.length <= _rawLimit) {
+    if (!_isOutside(path) && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
     }
+  }
+
+  bool _isOutside(String path) {
+    if (path.contains('..')) {
+      return false;
+    }
+    if (_isWindows) {
+      if (!_windowsAbsolute.hasMatch(path)) {
+        return false;
+      }
+      final normalized = path.replaceAll('/', r'\').toLowerCase();
+      return !_windowsRoots.any(normalized.startsWith);
+    }
+    return path.startsWith('/') && !_roots.any(path.startsWith);
   }
 
   /// The next file starts in the working directory of now.
