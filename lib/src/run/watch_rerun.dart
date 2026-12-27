@@ -37,7 +37,7 @@ class RunCancellation {
 class FileRunWindows {
   final Map<String, int> _active = {};
   final Map<String, List<({DateTime start, DateTime? end})>> _intervals = {};
-  var _declaringActive = 0;
+  int _declaringActive = 0;
   final List<({DateTime start, DateTime? end})> _declaringIntervals = [];
 
   /// Whether any test file or declaration phase is currently active.
@@ -180,8 +180,8 @@ FileDigest? digestOfFile(String path) {
   } on FileSystemException {
     return null;
   }
-  var hash = 0x14650fb0739d0383;
-  for (var i = 0; i < bytes.length; i++) {
+  int hash = 0x14650fb0739d0383;
+  for (int i = 0; i < bytes.length; i++) {
     hash ^= bytes[i];
     hash = (hash * 0x100000001b3) & 0x7fffffffffffffff;
   }

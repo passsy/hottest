@@ -76,6 +76,12 @@ class FileReads {
   /// Everything read so far.
   Iterable<(ReadKind, String)> get paths => _readers.keys;
 
+  /// Those read while a file declared its tests.
+  Iterable<String> get declaringPaths => {
+    for (final MapEntry(key: (_, path), value: readers) in _readers.entries)
+      if (readers.containsValue(true)) path,
+  };
+
   bool isInScope(String path) => isReadInScope(path, roots) || isReadInScope(realPath(path), roots);
 
   /// The test files and configs that a change of [path] can matter to, and
@@ -94,7 +100,7 @@ class FileReads {
         addAll(_readers[(kind, changed)]);
       }
       addAll(_readers[(ReadKind.list, File(changed).parent.path)]);
-      for (var it = changed; it != File(it).parent.path; it = File(it).parent.path) {
+      for (String it = changed; it != File(it).parent.path; it = File(it).parent.path) {
         final directory = File(it).parent.path;
         if (isVisible(directory, changed)) {
           addAll(_readers[(ReadKind.tree, directory)]);
