@@ -225,17 +225,24 @@ void _noteReads(Iterable<String> sources, {required bool declaring}) {
 
 /// Unless it [isComplete], [source] read more than [reads].
 void _addReads(String source, List<(ReadKind, String)> reads, {required bool isComplete, required bool declaring}) {
-  _reads.add({
-    'source': source,
-    'declaring': declaring,
-    'isComplete': isComplete,
-    for (final kind in ReadKind.values)
-      kind.name: [
-        for (final (it, path) in reads)
-          if (it == kind) path,
-      ],
-  });
+  _reads.add(_readsMessage(source, reads, isComplete: isComplete, declaring: declaring));
 }
+
+Map<Object?, Object?> _readsMessage(
+  String source,
+  List<(ReadKind, String)> reads, {
+  required bool isComplete,
+  required bool declaring,
+}) => {
+  'source': source,
+  'declaring': declaring,
+  'isComplete': isComplete,
+  for (final kind in ReadKind.values)
+    kind.name: [
+      for (final (it, path) in reads)
+        if (it == kind) path,
+    ],
+};
 
 /// Moves what an engine attached to its message, the font sources and the
 /// files it read, to that of this process.
@@ -1017,6 +1024,23 @@ Future<void> _runWorker(
   final SendPort? worker = engineReplies;
   if (engineFile != null) {
     _declaring = {engineFile};
+    // Not through the worker, which waits for the result of the test. A test can
+    // replace stdout later.
+    final output = stdout;
+    _recorder?.onFile = (path) {
+      final read = _readsMessage(engineFile, [(ReadKind.path, path)], isComplete: true, declaring: false);
+      final message = jsonEncode({
+        'reads': [read],
+      });
+      try {
+        output.writeln('${protocolPrefix}READS $message');
+        return true;
+        // The test streams into stdout right now.
+        // ignore: avoid_catching_errors
+      } on StateError {
+        return false;
+      }
+    };
     _locate = engineLocate;
     _singleTestPosition = singleTest?.position;
   } else {

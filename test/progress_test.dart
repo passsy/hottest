@@ -515,6 +515,75 @@ void main() {
       expect(lines[4], contains('\x1B[33mcheckout_page_test.dart\x1B[2m (slow)'));
       expect(_plain(colored(100)[4]), contains('checkout_page (slow)'));
       expect(colored(60)[4], allOf(contains('\x1B[33mcheckout'), isNot(contains('slow'))));
+      // Truncated footer keeps the slow note in dim yellow.
+      expect(colored(60).last, contains('\x1B[33m\x1B[2m (slow)\x1B[0m'));
+
+      // Exactly 5 seconds is not slow; 5.001 seconds is.
+      live.running[7] = RunningTest(
+        file: 'scenarios/navigation_test.dart',
+        name: 'at threshold',
+        since: now.subtract(const Duration(seconds: 5)),
+      );
+      live.running[3] = RunningTest(
+        file: 'widgets/checkout_page_test.dart',
+        name: 'just over threshold',
+        since: now.subtract(const Duration(milliseconds: 5001)),
+      );
+      final boundary = colored(160);
+      expect(
+        boundary[3],
+        allOf(contains(' navigation_test.dart '), isNot(contains('\x1B[33m')), isNot(contains('slow'))),
+      );
+      expect(boundary[4], contains('\x1B[33mcheckout_page_test.dart\x1B[2m (slow)'));
+    });
+
+    test('a file named _test.dart is not shortened to empty', () {
+      live.running[3] = RunningTest(
+        file: 'dir/_test.dart',
+        name: 'slow test',
+        since: now.subtract(const Duration(seconds: 12)),
+      );
+      live.fileTotals['dir/_test.dart'] = 2;
+      // At width 55, fileWidth is 14: '_test.dart (slow)' (17) does not fit,
+      // while ' (slow)' (7) would fit if stripping '_test.dart' produced ''.
+      final line = render(width: 55)[4];
+      expect(line, contains('_test.dart'));
+      expect(line, isNot(contains('(slow)')));
+    });
+
+    test('compact view keeps slow styling, normalizes line breaks and never slices (slow)', () {
+      final compact = state();
+      compact.running[3] = RunningTest(
+        file: 'widgets/checkout_page_test.dart',
+        name: 'Checkout Page\nmultiline name that overflows',
+        since: now.subtract(const Duration(seconds: 12)),
+      );
+      for (var width = 24; width <= 45; width++) {
+        final lines = renderLiveView(
+          compact,
+          width: width,
+          maxWorkerLines: 10,
+          elapsed: const Duration(seconds: 18),
+          now: now,
+        );
+        final slowLine = lines[1];
+        final plain = _plain(slowLine);
+        expect(plain, isNot(contains('\n')));
+        expect(plain, isNot(contains('……')), reason: 'width=$width: $plain');
+        expect(plain.runes.length, lessThanOrEqualTo(width), reason: 'width=$width: $plain');
+        if (plain.contains('(')) {
+          expect(plain, contains(' (slow)'), reason: 'width=$width: $plain');
+          expect(slowLine, contains('\x1B[33m\x1B[2m (slow)\x1B[0m'), reason: 'width=$width');
+        }
+      }
+      final wide = renderLiveView(
+        compact,
+        width: 45,
+        maxWorkerLines: 10,
+        elapsed: const Duration(seconds: 18),
+        now: now,
+      );
+      expect(wide[1], contains('\x1B[33m\x1B[2m (slow)\x1B[0m'));
     });
 
     test('after the final exit only the summary remains', () {
@@ -524,18 +593,58 @@ void main() {
       expect(render().last, contains('1 off'));
     });
 
-    test('workers that share a file split its tests', () {
+    test('workers that share a file split its tests across stable slots', () {
       final file = live.running[3]!.file;
       live.running[7] = live.running[3]!;
-      live.workerDone.addAll({(worker: 7, file: file): 5, (worker: 3, file: file): 2});
+      live.fileDone[file] = 0;
+      live.timeline = LiveTimeline(now: () => 0);
+      for (var i = 0; i < 5; i++) {
+        live.timeline!.start(0);
+        live.finishTest(0, file, TestOutcome.passed);
+      }
+      for (var i = 0; i < 2; i++) {
+        live.timeline!.start(1);
+        live.finishTest(1, file, TestOutcome.passed);
+      }
       final lines = render();
       // 7 of 18 are done.
-      expect(lines[3], matches('5/11 +6 +1[.]4/32'));
-      expect(lines[4], matches('2/7 +5 +0[.]1/32'));
+      expect(lines[3], matches('5/11 +6 +5 +1[.]4/32'));
+      expect(lines[4], matches('2/7 +5 +2 +0[.]1/32'));
+
+      // Replacing the process in slot 0 keeps its completed count and timeline marks
+      // while dropping stale per-process CPU/RSS.
+      live.running
+        ..remove(7)
+        ..[99] = live.running[3]!;
+      live.snapshot = () => [
+        const WorkerRow(99, 'idle'),
+        const WorkerRow(3, 'idle'),
+        const WorkerRow(12, 'parked'),
+        const WorkerRow(14, 'off'),
+        const WorkerRow(15, 'idle'),
+      ];
+      final recycled = render();
+      expect(recycled[3], matches('w01 ╴╴╴╴╴.*5/11 +6 +5 +— +—'));
+      expect(recycled[4], matches('w02 ╴╴.*2/7 +5 +2 +0[.]1/32'));
+
+      // Three workers share 11 left as 4, 4, 3; an exited ('off') worker is excluded
+      // while a height-hidden active worker still gets its share.
+      live.running[12] = live.running[3]!;
+      live.running[14] = live.running[3]!;
+      final three = render();
+      expect(three[3], matches('5/9 +4'));
+      expect(three[4], matches('2/6 +4'));
+      expect(three[5], matches('0/3 +3'));
+      final short = render(height: 6);
+      expect(short[3], matches('5/9 +4'));
+      expect(short[4], matches('2/6 +4'));
 
       // A recheck takes none of them, and who is left has the whole file.
-      live.running[3] = RunningTest(file: file, name: 'recheck', since: now, recheck: true);
-      expect(render()[3], matches('7/18 +11 +1[.]4/32'));
+      live.running
+        ..remove(12)
+        ..remove(14)
+        ..[3] = RunningTest(file: file, name: 'recheck', since: now, recheck: true);
+      expect(render()[3], matches('7/18 +11'));
     });
 
     test('replacing a process keeps the slot and drops stale per-process usage', () {

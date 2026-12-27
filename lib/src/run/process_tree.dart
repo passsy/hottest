@@ -1,39 +1,49 @@
+import 'dart:convert';
 import 'dart:io';
 
 /// Kills the processes [roots] and everything they started, like the
 /// programs a test waits for. Those would run on without them, and take CPU
 /// and network from the next tests.
 ///
-/// A process that was started detached is not found, it is meant to stay.
+/// Finds what still descends from the roots. A process whose parent exited
+/// is missed, like one that was started detached on Linux and macOS.
 Future<void> killTrees(Iterable<int> roots) async {
   if (Platform.isWindows) {
     for (final pid in roots) {
+      var killed = false;
       try {
-        await Process.run('taskkill', ['/PID', '$pid', '/T', '/F']);
+        killed = (await Process.run('taskkill', ['/PID', '$pid', '/T', '/F'])).exitCode == 0;
       } on ProcessException {
+        // Killed below.
+      }
+      if (!killed) {
         Process.killPid(pid);
       }
     }
     return;
   }
-  final stopped = <int>{};
+  final seen = <int>{};
+  final killed = roots.toSet();
   var found = roots.toSet();
   try {
     // Stopped first, a process could start another one after the look.
     while (found.isNotEmpty) {
       for (final pid in found) {
-        Process.killPid(pid, ProcessSignal.sigstop);
+        // One that can't be stopped has exited, or belongs to another user.
+        if (Process.killPid(pid, ProcessSignal.sigstop)) {
+          killed.add(pid);
+        }
       }
-      stopped.addAll(found);
+      seen.addAll(found);
       found = {
         for (final MapEntry(key: pid, value: parent) in (await _parents()).entries)
-          if (stopped.contains(parent) && !stopped.contains(pid)) pid,
+          if (seen.contains(parent) && !seen.contains(pid)) pid,
       };
     }
-  } on ProcessException {
-    // Without ps, only those known by now.
+  } on IOException {
+    // Without ps or /proc, only those known by now.
   } finally {
-    for (final pid in stopped) {
+    for (final pid in killed) {
       Process.killPid(pid, ProcessSignal.sigkill);
     }
   }
@@ -50,8 +60,8 @@ Future<Map<int, int>> _parents() async {
         continue;
       }
       try {
-        final stat = File('/proc/$pid/stat').readAsStringSync();
-        // The name before it, in parentheses, can have spaces.
+        final stat = File('/proc/$pid/stat').readAsStringSync(encoding: latin1);
+        // The name before it, in parentheses, can have spaces and any bytes.
         parents[pid] = int.parse(stat.substring(stat.lastIndexOf(')') + 2).split(' ')[1]);
       } on FileSystemException {
         // Just exited.
