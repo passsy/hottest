@@ -503,7 +503,7 @@ class WatchSession {
       // Another change can be part of the same run, with tests after this one,
       // or the summary is that of a run before.
       Fixture._addRuns(reruns, _fixture.runCounts());
-      final isOnlyChange = _lines.sublist(before, _cursor).contains('quiet.txt changed');
+      final isOnlyChange = _lines.sublist(before, _cursor).any((it) => it.endsWith('  quiet.txt changed'));
       Fixture._addRuns(runs, reruns);
       if (isOnlyChange && reruns.length == 1) {
         return runs..remove('none');
