@@ -130,9 +130,10 @@ final class ReadRecorder extends IOOverrides {
   /// The next file starts in the working directory of now.
   void resetDirectory() {
     _looked.clear();
-    _workingDirectories
-      ..clear()
-      ..addAll([?_currentDirectory()]);
+    _workingDirectories.clear();
+    if (_currentDirectory() case final directory?) {
+      _workingDirectories.add(directory);
+    }
   }
 
   /// Null once the test deleted it, no relative path leads anywhere then.
