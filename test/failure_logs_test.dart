@@ -48,7 +48,7 @@ void main() {
         ),
         isolation: Isolation.file,
         flutter: false,
-      );
+      )!;
       expect(failPath, endsWith('.log'));
       expect(failPath, isNot(endsWith('.recheck.log')));
 
@@ -68,7 +68,7 @@ void main() {
         becameFlaky: true,
         passedAlone: false,
         diagnosis: 'It failed as the first test of its file, and passed on a rerun in a fresh isolate.',
-      );
+      )!;
       expect(recheckPath, endsWith('.recheck.log'));
       expect(recheckPath, isNot(failPath));
       expect(dir.listSync(), hasLength(2));
@@ -100,13 +100,13 @@ void main() {
         result: TestResult(1, ['err 1'], null),
         isolation: Isolation.test,
         flutter: false,
-      );
+      )!;
       final second = logs.writeFailure(
         fullName: 'test/a_test.dart foo [1]',
         result: TestResult(1, ['err 2'], null),
         isolation: Isolation.test,
         flutter: false,
-      );
+      )!;
       expect(first, isNot(second));
       expect(File(first).existsSync(), isTrue);
       expect(File(second).existsSync(), isTrue);
@@ -121,21 +121,93 @@ void main() {
       expect(Directory('${temp.path}/failures').listSync(), isEmpty);
     });
 
-    test('writes and clears tearDownAll failure and crash logs', () {
-      final failPath = logs.writeTearDownFailure(testFile: 'test/a_test.dart', errors: ['tearDown boom']);
+    test('keeps the tearDownAll failure and crash of one file apart', () {
+      final failPath = logs.writeTearDownFailure(testFile: 'test/a_test.dart', errors: ['tearDown boom'])!;
       expect(File(failPath).readAsStringSync(), contains('tearDown boom'));
 
       final crashPath = logs.writeTearDownCrash(
-        testFile: 'test/b_test.dart',
-        crashes: [(file: 'test/b_test.dart', exitCode: 139, log: 'segfault log')],
-      );
+        testFile: 'test/a_test.dart',
+        crashes: [(file: 'test/a_test.dart', exitCode: 139, log: 'segfault log')],
+      )!;
+      expect(File(failPath).readAsStringSync(), contains('tearDown boom'));
       expect(File(crashPath).readAsStringSync(), contains('WORKER CRASHED (exit code 139)'));
       expect(File(crashPath).readAsStringSync(), contains('segfault log'));
 
-      logs
-        ..clearTearDown('test/a_test.dart')
-        ..clearTearDown('test/b_test.dart');
+      logs.retainTests(['test/a_test.dart passes']);
+      expect(Directory('${temp.path}/failures').listSync(), hasLength(2));
+
+      logs.clearTearDownFailure('test/a_test.dart');
+      expect(File(failPath).existsSync(), isFalse);
+      expect(File(crashPath).existsSync(), isTrue);
+      logs.clearTearDownCrash('test/a_test.dart');
       expect(Directory('${temp.path}/failures').listSync(), isEmpty);
+    });
+
+    test('gives tests with the same name their own logs', () {
+      const name = 'test/a_test.dart same';
+      String write(int occurrence) => logs.writeFailure(
+        fullName: name,
+        occurrence: occurrence,
+        result: TestResult(1, ['err $occurrence'], null),
+        isolation: Isolation.file,
+        flutter: false,
+      )!;
+      final first = write(0);
+      final second = write(1);
+      expect(File(first).readAsStringSync(), contains('err 0'));
+      expect(File(second).readAsStringSync(), contains('err 1'));
+
+      logs.retainTests([name, 'test/a_test.dart other', name]);
+      expect(File(first).existsSync(), isTrue);
+      expect(File(second).existsSync(), isTrue);
+
+      logs.clearTest(name, occurrence: 1);
+      expect(File(first).existsSync(), isTrue);
+      expect(File(second).existsSync(), isFalse);
+    });
+
+    test('says how a test that passed alone differs, and reruns its whole file', () {
+      final path = logs.writeRecheck(
+        fullName: 'test/a_test.dart leaks',
+        retry: TestResult(1, const [], null),
+        flutter: true,
+        becameFlaky: false,
+        passedAlone: true,
+        diagnosis: 'It passed alone.',
+        differingSettings: ['view.physicalSize: 1 instead of 2'],
+      )!;
+      final content = File(path).readAsStringSync();
+      expect(content, contains('Status:    PASSED ALONE (possible state leak)'));
+      expect(content, contains('It passed alone.'));
+      expect(content, contains('  view.physicalSize: 1 instead of 2'));
+      expect(content, contains('Rerun:     hottest test/a_test.dart\n'));
+    });
+
+    test('keeps the name of a test file deep in folders', () {
+      final path = logs.writeTearDownFailure(
+        testFile: 'test/features/authentication/presentation/widgets/login_form_test.dart',
+        errors: ['boom'],
+      );
+      expect(path, contains('login_form_test__tearDownAll'));
+    });
+
+    test('prints a log it cannot write', () {
+      File('${temp.path}/failures').writeAsStringSync('not a folder');
+      final printed = _BufferSink();
+      final path = IOOverrides.runZoned(() {
+        logs
+          ..clearAll()
+          ..retainTests(const [])
+          ..clearTest('test/a_test.dart fails');
+        return logs.writeFailure(
+          fullName: 'test/a_test.dart fails',
+          result: TestResult(1, ['the error'], 'the output'),
+          isolation: Isolation.file,
+          flutter: false,
+        );
+      }, stderr: () => printed);
+      expect(path, isNull);
+      expect(printed.text, allOf(contains('Could not write'), contains('the error'), contains('the output')));
     });
   });
 
@@ -173,6 +245,20 @@ void main() {
       expect(plain, contains('⚠ flaky test/a_test.dart "fails" (8ms)'));
       expect(plain, contains('build/hottest/failures/test_a_test__fails_123456.recheck.log'));
       expect(plain, isNot(contains('SECRET_ERROR_BODY_SHOULD_NOT_APPEAR')));
+    });
+
+    test('a warning stays on screen above the live view', () {
+      final sink = _BufferSink();
+      final progress = LiveProgress(sink, workers: 4);
+      progress
+        ..queued(const PoolId(0), 1, const Duration(milliseconds: 10), 1)
+        ..started(const WorkerId(0), 'test/a_test.dart', 'fails')
+        ..message('before');
+      warn('the error\nthe output');
+      progress
+        ..message('after')
+        ..done();
+      expect(_onScreen(sink.text), 'before\nthe error\nthe output\nafter\n');
     });
   });
 
@@ -286,54 +372,152 @@ void main() => test('breaks', () => expect(2, 2));
 
       await watch.quit();
     }, testOn: 'posix');
+
+    test('keeps every failure of tests with the same name and of tearDownAll', () async {
+      final fixture = await Fixture.dart('hottest_tty_same_name_');
+      addTearDown(fixture.dispose);
+      fixture
+        ..write('test/same_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  test('fails then passes', () => throw StateError('FIRST_OF_PASS'));
+  test('fails then passes', () {});
+  test('fails twice', () => throw StateError('FIRST_OF_TWO'));
+  test('fails twice', () {
+    print('SECOND_OUTPUT');
+    throw StateError('SECOND_OF_TWO');
   });
+}
+''')
+        ..write('test/tear_down_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  tearDownAll(() {
+    final marker = File('build/tear_down_marker');
+    if (marker.existsSync()) exit(3);
+    marker.createSync(recursive: true);
+    throw StateError('TEAR_DOWN_ERROR');
+  });
+  test('one', () {});
+  test('two', () {});
+}
+''');
+      final command = [
+        Platform.resolvedExecutable,
+        '--packages=${File('.dart_tool/package_config.json').absolute.path}',
+        fixture.hottest,
+        '--workers=1',
+        '--isolation=test',
+      ];
+      final env = Map<String, String>.from(fixture.environment)..remove('CI');
+      env['TERM'] = 'xterm-256color';
+
+      final run = await _runInPty(command, workingDirectory: fixture.root, environment: env);
+      expect(run.exitCode, 1, reason: run.output);
+      final failures = Directory('${fixture.root}/build/hottest/failures');
+      final logs = [
+        for (final file in failures.listSync().whereType<File>())
+          if (!file.path.endsWith('.recheck.log')) file,
+      ];
+      final contents = logs.map((file) => file.readAsStringSync()).join();
+      for (final error in ['FIRST_OF_PASS', 'FIRST_OF_TWO', 'SECOND_OF_TWO', 'TEAR_DOWN_ERROR', 'WORKER CRASHED']) {
+        expect(contents, contains(error), reason: run.output);
+      }
+      expect(logs, hasLength(5), reason: run.output);
+
+      // Without the folder the run still ends, and prints the errors.
+      failures
+        ..deleteSync(recursive: true)
+        ..parent.createSync(recursive: true);
+      File(failures.path).writeAsStringSync('not a folder');
+      final unwritable = await _runInPty(command, workingDirectory: fixture.root, environment: env);
+      final printed = _onScreen(unwritable.output);
+      expect(unwritable.exitCode, 1, reason: printed);
+      expect(
+        printed,
+        allOf(contains('FIRST_OF_PASS'), contains('SECOND_OF_TWO'), contains('SECOND_OUTPUT'), contains('3 failed')),
+      );
+    }, testOn: 'posix');
+  });
+}
+
+/// What a terminal shows after [output], without what was erased.
+String _onScreen(String output) {
+  final lines = [''];
+  for (final match in RegExp(r'\x1B\[([0-9;?]*)([A-Za-z])|\r|\n|[^\x1B\r\n]+').allMatches(output)) {
+    switch (match[2] ?? match[0]!) {
+      case 'A':
+        // The live view moves up only to erase all below.
+        lines
+          ..length -= int.parse(match[1]!)
+          ..last = '';
+      case 'K':
+        lines.last = '';
+      case '\n':
+        lines.add('');
+      case '\r' || 'J' || 'm' || 'h' || 'l':
+        break;
+      case final text:
+        lines.last += text;
+    }
+  }
+  return lines.join('\n');
 }
 
 String _stripAnsi(String input) => input.replaceAll(RegExp(r'\x1B\[[0-9;?]*[A-Za-z]'), '');
 
 const _ptyHelper = '''
-import fcntl, os, pty, select, struct, subprocess, sys, termios
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 
 m, s = pty.openpty()
 fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True)
-os.close(s)
-stdin_fd = sys.stdin.fileno()
-stdin_open = True
-while True:
-    rlist = [m] + ([stdin_fd] if stdin_open else [])
-    ready, _, _ = select.select(rlist, [], [], 0.05)
-    if m in ready:
-        try:
-            data = os.read(m, 4096)
-        except OSError:
-            data = b""
-        if not data:
-            break
-        sys.stdout.buffer.write(data)
-        sys.stdout.buffer.flush()
-    if stdin_open and stdin_fd in ready:
-        data = os.read(stdin_fd, 4096)
-        if not data:
-            stdin_open = False
-        else:
-            os.write(m, data)
-    if p.poll() is not None and not ready:
-        try:
-            while True:
-                r, _, _ = select.select([m], [], [], 0.05)
-                if not r:
-                    break
+p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True, start_new_session=True)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+try:
+    os.close(s)
+    stdin_fd = sys.stdin.fileno()
+    stdin_open = True
+    while True:
+        rlist = [m] + ([stdin_fd] if stdin_open else [])
+        ready, _, _ = select.select(rlist, [], [], 0.05)
+        if m in ready:
+            try:
                 data = os.read(m, 4096)
-                if not data:
-                    break
-                sys.stdout.buffer.write(data)
-                sys.stdout.buffer.flush()
-        except OSError:
-            pass
-        break
-os.close(m)
-sys.exit(p.wait())
+            except OSError:
+                data = b""
+            if not data:
+                break
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+        if stdin_open and stdin_fd in ready:
+            data = os.read(stdin_fd, 4096)
+            if not data:
+                stdin_open = False
+            else:
+                os.write(m, data)
+        if p.poll() is not None and not ready:
+            try:
+                while True:
+                    r, _, _ = select.select([m], [], [], 0.05)
+                    if not r:
+                        break
+                    data = os.read(m, 4096)
+                    if not data:
+                        break
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+            except OSError:
+                pass
+            break
+    os.close(m)
+    sys.exit(p.wait())
+finally:
+    # hottest, its compiler and its workers.
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
 ''';
 
 Future<({int exitCode, String output})> _runInPty(
@@ -377,11 +561,12 @@ class _PtySession {
       _wake();
     }
 
-    _process.stdout.transform(utf8.decoder).listen(collect);
-    _process.stderr.transform(utf8.decoder).listen(collect);
+    final stdoutDone = _process.stdout.transform(utf8.decoder).listen(collect).asFuture<void>();
+    final stderrDone = _process.stderr.transform(utf8.decoder).listen(collect).asFuture<void>();
+    // Output can come after the exit code, a failure should show all of it.
     unawaited(
-      _process.exitCode.then((code) {
-        _exitCode = code;
+      Future.wait([stdoutDone, stderrDone]).then((_) async {
+        _exitCode = await _process.exitCode;
         _wake();
       }),
     );
@@ -427,12 +612,24 @@ class _PtySession {
 
   Future<void> kill() async {
     if (_exitCode != null) return;
-    _process.kill(ProcessSignal.sigkill);
+    _process.stdin.writeln('q');
+    // SIGTERM makes the helper end hottest and its workers, SIGKILL can't.
+    for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigkill]) {
+      try {
+        await _process.exitCode.timeout(const Duration(seconds: 10));
+        return;
+      } on TimeoutException {
+        _process.kill(signal);
+      }
+    }
     await _process.exitCode;
   }
 }
 
-class _BufferSink implements IOSink {
+class _BufferSink implements Stdout {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+
   final _buffer = StringBuffer();
   String get text => _buffer.toString();
 
