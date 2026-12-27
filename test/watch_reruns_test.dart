@@ -189,7 +189,7 @@ void main() {
       fixture.runCounts();
       watch.send('');
       await watch.next('Rerun requested');
-      await _waitForRun(fixture, watch, 'last');
+      await fixture.waitForRun('last');
       final interrupted = matches(RegExp(r'  interrupted: .*\(data\.txt changed\)'));
       expect(watch.log, name.isEmpty ? isNot(interrupted) : interrupted);
       expect(await watch.quit(), 0, reason: watch.log);
@@ -351,7 +351,7 @@ void main() => test('t$i', () async {
     fixture.write('solo.txt', '1');
     await watch.next(RegExp(r'  interrupted: .*\(solo\.txt changed\)'));
     fixture.runFast();
-    await watch.next(RegExp('^✓ .*passed'));
+    await watch.next(RegExp('  done: ✓ .*passed'));
     final flaky = runs.keys.singleWhere((it) => it.endsWith(' true')).split(' ').first;
     expect(fixture.runCounts(), containsPair('$flaky false', 1), reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
@@ -556,7 +556,8 @@ void main() => test('fails', () async {
     final state = RegExp('  (done|interrupted|outdated): ');
     expect(await watch.next(state), contains('  interrupted: '), reason: watch.log);
     expect(await watch.next(state), allOf(contains('  done: '), endsWith('  => 1 test fails')));
-    expect(fixture.runCounts(), isEmpty, reason: watch.log);
+    // Again and its recheck, which the interrupted run did not get to.
+    expect(fixture.runCounts(), {'fails': 2}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
