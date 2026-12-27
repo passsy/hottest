@@ -107,6 +107,13 @@ String? _targetOf(String path) {
     return withoutSlash(link.uri.resolveUri(Uri.file(link.targetSync())).toFilePath());
   } on FileSystemException {
     return null;
+    // Windows has targets that Uri does not take, like a volume without a letter.
+    // ignore: avoid_catching_errors
+  } on ArgumentError {
+    return null;
+    // ignore: avoid_catching_errors
+  } on UnsupportedError {
+    return null;
   }
 }
 
@@ -115,7 +122,7 @@ String? _targetOf(String path) {
 Set<String> linksTo(String path) {
   final links = <String>{};
   void find(String path) {
-    for (var it = path; it != File(it).parent.path; it = File(it).parent.path) {
+    for (String it = path; it != File(it).parent.path; it = File(it).parent.path) {
       final link = inRealDirectory(it);
       if (_targetOf(link) case final target? when links.add(link)) {
         find(target);

@@ -27,12 +27,12 @@ Future<void> main(List<String> args) async {
 }
 """);
     final process = await Process.start(Platform.resolvedExecutable, [script.path, '2']);
-    final pids = await process.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .take(3)
-        .map(int.parse)
-        .toList();
+    final pids = <int>[];
+    _killAfterwards(pids);
+    final lines = process.stdout.transform(utf8.decoder).transform(const LineSplitter()).take(3);
+    await for (final line in lines) {
+      pids.add(int.parse(line));
+    }
     expect(pids.every(_isRunning), isTrue);
 
     await killTrees([process.pid]);
@@ -42,24 +42,56 @@ Future<void> main(List<String> args) async {
 
   for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
     test('$signal ends --watch with a blocked worker and what its test started', () async {
-      final fixture = await Fixture.dart('hottest_kill_');
-      addTearDown(fixture.dispose);
-      fixture.write('test/blocks_test.dart', r'''
-import 'dart:io';
-import 'package:test/test.dart';
-
-void main() => test('blocks', () => Process.runSync('sh', ['-c', r'echo $PPID $$ > pids.tmp; mv pids.tmp pids; sleep 300; true']));
-''');
-      final watch = await fixture.watch(['--workers=1']);
-      final file = File('${fixture.root}/pids');
-      while (!file.existsSync()) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      final pids = file.readAsStringSync().trim().split(' ').map(int.parse).toList();
+      final (watch, pids) = await _watchBlocked();
       expect(await watch.signal(signal), signal == ProcessSignal.sigint ? 130 : 143, reason: watch.log);
       await _expectGone(pids);
     }, testOn: 'posix');
   }
+
+  test('Ctrl+C in a terminal, which interrupts the worker too, reports no failure', () async {
+    final (watch, pids) = await _watchBlocked();
+    for (final pid in pids) {
+      Process.killPid(pid, ProcessSignal.sigint);
+    }
+    expect(await watch.signal(ProcessSignal.sigint), 130, reason: watch.log);
+    expect(watch.log, isNot(contains('exited with')));
+    await _expectGone(pids);
+  }, testOn: 'posix');
+}
+
+/// Runs --watch until its only test waits for a process that waits for
+/// another one, and returns the pids of the worker and of those two.
+Future<(WatchSession, List<int>)> _watchBlocked() async {
+  final fixture = await Fixture.dart('hottest_kill_');
+  addTearDown(fixture.dispose);
+  fixture.write('test/blocks_test.dart', r'''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('blocks', () => Process.runSync('sh', ['-c', r'W=$PPID sh -c "echo \$W \$PPID \$\$ > pids.tmp; mv pids.tmp pids; exec sleep 300"; true']));
+''');
+  final watch = await fixture.watch(['--workers=1']);
+  final file = File('${fixture.root}/pids');
+  final waited = Stopwatch()..start();
+  while (!file.existsSync()) {
+    if (waited.elapsed > const Duration(seconds: 90)) {
+      fail('The test did not start:\n${watch.log}');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+  final pids = file.readAsStringSync().trim().split(' ').map(int.parse).toList();
+  expect(pids, hasLength(3));
+  _killAfterwards(pids);
+  return (watch, pids);
+}
+
+/// So a failed test leaves none of [pids] behind.
+void _killAfterwards(List<int> pids) {
+  addTearDown(() {
+    for (final pid in pids.where(_isRunning)) {
+      Process.killPid(pid, ProcessSignal.sigkill);
+    }
+  });
 }
 
 /// Not for a zombie, which nobody waited for yet.

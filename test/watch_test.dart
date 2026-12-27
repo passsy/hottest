@@ -18,6 +18,27 @@ void main() {
     await _editReloadRerun(fixture, testImport: 'package:test/test.dart', testFunction: 'test');
   });
 
+  test('keeps watching while the pubspec has no name', () async {
+    final fixture = await Fixture.dart('hottest_watch_pubspec_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/a_test.dart', '''
+import 'package:test/test.dart';
+
+void main() => test('a', () {});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    fixture.write('pubspec.yaml', '');
+    watch.send('');
+    await watch.nextSummary(passed: 1);
+    // The prompt after the run is the one that needs the name.
+    watch.send('');
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('Dart: watches test files outside test/ with no test/ folder or lib/ import', () async {
     final fixture = await Fixture.dart('hottest_watch_outside_test_');
     addTearDown(fixture.dispose);
