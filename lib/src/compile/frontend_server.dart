@@ -105,18 +105,27 @@ List<String> flutterVersionDefines(String flutterRoot) {
 
 class FrontendServer {
   FrontendServer._(this._process, this._virtual) {
+    // Ctrl+C in a terminal ends the compiler too, maybe right before a
+    // command. Its exit code tells, the write error would crash hottest while
+    // it quits.
+    _process.stdin.done.ignore();
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_output.write);
     // Without this, a compiler that crashed left the compile waiting with
     // nothing else to do, and the Dart VM ended the run with exit code 0.
     _process.exitCode.then((code) {
+      _exitCode = code;
       final result = _result;
       if (result != null && !result.isCompleted) {
-        _output.writeln('The frontend server exited with $code.');
-        result.complete(null);
+        _failExited(result, code);
       }
       _rejected();
     });
+  }
+
+  void _failExited(Completer<String?> result, int code) {
+    _output.writeln('The frontend server exited with $code.');
+    result.complete(null);
   }
 
   static Future<FrontendServer> start(Sdk sdk, File dill, Options options) async {
@@ -146,6 +155,7 @@ class FrontendServer {
 
   final Process _process;
   final _output = StringBuffer();
+  int? _exitCode;
   String? _boundary;
   Completer<String?>? _result;
 
@@ -232,11 +242,20 @@ class FrontendServer {
     _output.writeln(_virtual?.inPaths(line) ?? line);
   }
 
+  /// The answer to the next compile, null already when the server is gone.
+  Completer<String?> _startResult() {
+    _output.clear();
+    final result = _result = Completer();
+    if (_exitCode case final code?) {
+      _failExited(result, code);
+    }
+    return result;
+  }
+
   /// Full compile, returns the written dill.
   Future<String> compile(File entry) async {
     await _rejecting?.future;
-    _output.clear();
-    final result = _result = Completer();
+    final result = _startResult();
     _process.stdin.writeln('compile ${entry.path}');
     final dill = await result.future;
     if (dill == null) {
@@ -249,8 +268,7 @@ class FrontendServer {
   /// Compiles only [invalidated], returns the delta dill or null on errors.
   Future<String?> recompile(File entry, List<Uri> invalidated) async {
     await _rejecting?.future;
-    _output.clear();
-    final result = _result = Completer();
+    final result = _startResult();
     const key = 'hottest-recompile';
     _process.stdin
       ..writeln('recompile ${entry.absolute.uri} $key')
@@ -274,6 +292,10 @@ class FrontendServer {
   }
 
   void reject() {
+    if (_exitCode != null) {
+      // Nobody answers.
+      return;
+    }
     _rejecting = Completer();
     _process.stdin.writeln('reject');
   }
