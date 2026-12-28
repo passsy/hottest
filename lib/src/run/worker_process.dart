@@ -73,7 +73,7 @@ class Worker {
         stdoutDone.future,
         stderrDone.future,
       ]).timeout(const Duration(seconds: 2), onTimeout: () => []);
-      if (!_quitting && code == -ProcessSignal.sigint.signalNumber) {
+      if (!_quitting && wasInterrupted(code)) {
         // Ctrl+C in a terminal interrupts the worker and hottest, which may
         // notice the exit of the worker first.
         await Future<void>.delayed(const Duration(seconds: 1));
@@ -692,7 +692,7 @@ class Worker {
   /// this looks, what its tests started and ignores the interrupt runs on.
   static Future<void> killAll() {
     _quitting = true;
-    return killTrees([for (final worker in _running) worker._process.pid]);
+    return killTrees([for (final worker in _running) worker._process]);
   }
 
   /// Kills the worker and what its tests started. Completes once it is gone.
@@ -703,7 +703,7 @@ class Worker {
     _disposed = true;
     if (!_exited) {
       _killed = true;
-      await killTrees([_process.pid]);
+      await killTrees([_process]);
     }
     await _process.exitCode;
     await _disposeService();
