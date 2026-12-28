@@ -1,7 +1,3 @@
-@Timeout.factor(4)
-library;
-
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -241,7 +237,7 @@ void main() {
         )
         ..done();
 
-      final plain = _stripAnsi(sink.text);
+      final plain = _onScreen(sink.text);
       expect(plain, contains('✗ test/a_test.dart "fails" (12ms)'));
       expect(plain, contains('build/hottest/failures/test_a_test__fails_123456.log'));
       expect(plain, contains('⚠ flaky test/a_test.dart "fails" (8ms)'));
@@ -264,214 +260,170 @@ void main() {
     });
   });
 
-  group('Interactive TTY end-to-end', () {
-    test('writes failure + recheck logs, skips post-run dump, and empties folder on fix in --watch', () async {
-      final fixture = await Fixture.dart('hottest_tty_failures_');
-      addTearDown(fixture.dispose);
-      fixture
-        ..write('test/ok_test.dart', '''
-import 'package:test/test.dart';
-void main() => test('passes', () => expect(1, 1));
-''')
-        ..write('test/flaky_test.dart', '''
+  test('an interactive run links every failure to its log instead of printing it', testOn: 'posix', () async {
+    final fixture = await Fixture.dart('hottest_tty_failures_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('test/flaky_test.dart', '''
 import 'dart:io';
 import 'package:test/test.dart';
 void main() => test('flaky once', () {
   final marker = File('build/flaky_marker');
-  if (!marker.existsSync()) {
-    marker.createSync(recursive: true);
-    print('FLAKY_STDOUT_MARKER');
-    throw StateError('FLAKY_ERROR_MARKER');
+  if (marker.existsSync()) {
+    return;
   }
-  print('FLAKY_RECHECK_STDOUT');
+  marker.createSync(recursive: true);
+  throw StateError('FLAKY_ERROR');
 });
 ''')
-        ..write('test/fail_test.dart', '''
-import 'package:test/test.dart';
-void main() => test('breaks', () {
-  print('FAIL_STDOUT_MARKER');
-  throw StateError('FAIL_ERROR_MARKER');
-});
-''');
-
-      // 1. Single interactive run via pseudo-TTY.
-      final env = Map<String, String>.from(fixture.environment)..remove('CI');
-      env['TERM'] = 'xterm-256color';
-      final runResult = await _runInPty(
-        [
-          Platform.resolvedExecutable,
-          '--packages=${File('.dart_tool/package_config.json').absolute.path}',
-          fixture.hottest,
-          '--workers=1',
-        ],
-        workingDirectory: fixture.root,
-        environment: env,
-      );
-      expect(runResult.exitCode, 1, reason: runResult.output);
-      final plain = _stripAnsi(runResult.output);
-      expect(plain, contains('test/fail_test.dart "breaks"'));
-      expect(plain, contains('build/hottest/failures/'));
-      expect(plain, contains('.recheck.log'));
-      // Error details live in the log files, not dumped after the run.
-      expect(plain, isNot(contains('FAIL_ERROR_MARKER')));
-      expect(plain, isNot(contains('FAIL_STDOUT_MARKER')));
-      expect(plain, isNot(contains('FLAKY_ERROR_MARKER')));
-
-      final failuresDir = Directory('${fixture.root}/build/hottest/failures');
-      expect(failuresDir.existsSync(), isTrue);
-      final logFiles = failuresDir.listSync().whereType<File>().toList();
-      // Both fail_test and flaky_test have a primary .log AND a .recheck.log.
-      expect(
-        logFiles.where((f) => f.path.endsWith('.recheck.log')),
-        hasLength(2),
-        reason: '${logFiles.map((f) => f.path)}',
-      );
-      expect(logFiles.where((f) => f.path.endsWith('.log') && !f.path.endsWith('.recheck.log')), hasLength(2));
-
-      final failLog = logFiles.singleWhere((f) => f.path.contains('fail_test') && !f.path.endsWith('.recheck.log'));
-      expect(failLog.readAsStringSync(), allOf(contains('FAIL_ERROR_MARKER'), contains('FAIL_STDOUT_MARKER')));
-      final failRecheck = logFiles.singleWhere((f) => f.path.contains('fail_test') && f.path.endsWith('.recheck.log'));
-      expect(
-        failRecheck.readAsStringSync(),
-        allOf(contains('FAILED ON RECHECK'), contains('FAIL_ERROR_MARKER'), contains('FAIL_STDOUT_MARKER')),
-      );
-      final flakyRecheck = logFiles.singleWhere(
-        (f) => f.path.contains('flaky_test') && f.path.endsWith('.recheck.log'),
-      );
-      expect(
-        flakyRecheck.readAsStringSync(),
-        allOf(contains('FLAKY (passed on recheck)'), contains('Original:  build/hottest/failures/')),
-      );
-
-      // 2. Interactive --watch: fixing fail_test clears build/hottest/failures/.
-      fixture.delete('test/flaky_test.dart');
-      final watch = await _startWatchInPty(
-        [
-          Platform.resolvedExecutable,
-          '--packages=${File('.dart_tool/package_config.json').absolute.path}',
-          fixture.hottest,
-          '--watch',
-          '--workers=1',
-          '--isolation=test',
-        ],
-        workingDirectory: fixture.root,
-        environment: env,
-      );
-      addTearDown(watch.kill);
-
-      await watch.waitFor('Watching fixture (');
-      expect(failuresDir.listSync().whereType<File>(), hasLength(1), reason: watch.plain);
-      expect(watch.plain, isNot(contains('FAIL_ERROR_MARKER')));
-
-      // Fix fail_test.dart: once it passes, the failures folder becomes empty.
-      fixture.write('test/fail_test.dart', '''
-import 'package:test/test.dart';
-void main() => test('breaks', () => expect(2, 2));
-''');
-      await watch.waitFor('fail_test.dart changed (compiled');
-      await watch.waitFor('(1 of 2 test files)');
-      expect(failuresDir.listSync().whereType<File>(), isEmpty, reason: watch.plain);
-      // The prompt of the first round was erased before the second one.
-      expect(watch.raw, matches(RegExp(r'Watching fixture[^\n]*\r?\n\r\x1B\[2A\x1B\[J')));
-
-      await watch.waitFor('Watching fixture (');
-      expect(await watch.interrupt(), 130, reason: watch.plain);
-      expect(watch.raw, endsWith('A\x1B[J'), reason: 'the prompt is gone');
-    }, testOn: 'posix');
-
-    test('Ctrl+C in --watch ends a running test and brings the cursor back', () async {
-      final fixture = await Fixture.dart('hottest_watch_interrupt_');
-      addTearDown(fixture.dispose);
-      fixture.write('test/slow_test.dart', '''
-import 'package:test/test.dart';
-void main() => test('sleeps', () => Future<void>.delayed(const Duration(seconds: 60)));
-''');
-      final watch = await _startWatchInPty(
-        [
-          Platform.resolvedExecutable,
-          '--packages=${File('.dart_tool/package_config.json').absolute.path}',
-          fixture.hottest,
-          '--watch',
-          '--workers=1',
-        ],
-        workingDirectory: fixture.root,
-        environment: Map.of(fixture.environment)
-          ..remove('CI')
-          ..['TERM'] = 'xterm-256color',
-      );
-      addTearDown(watch.kill);
-
-      await watch.waitFor('sleeps');
-      expect(await watch.interrupt(), 130, reason: watch.plain);
-      expect(watch.raw, endsWith('\x1B[?25h'));
-    }, testOn: 'posix');
-
-    test('keeps every failure of tests with the same name and of tearDownAll', () async {
-      final fixture = await Fixture.dart('hottest_tty_same_name_');
-      addTearDown(fixture.dispose);
-      fixture
-        ..write('test/same_test.dart', '''
+      ..write('test/same_test.dart', '''
 import 'package:test/test.dart';
 void main() {
-  test('fails then passes', () => throw StateError('FIRST_OF_PASS'));
-  test('fails then passes', () {});
-  test('fails twice', () => throw StateError('FIRST_OF_TWO'));
   test('fails twice', () {
-    print('SECOND_OUTPUT');
-    throw StateError('SECOND_OF_TWO');
+    print('FIRST_OUTPUT');
+    throw StateError('FIRST_ERROR');
   });
+  test('fails twice', () => throw StateError('SECOND_ERROR'));
+  test('fails twice', () {});
 }
 ''')
-        ..write('test/tear_down_test.dart', '''
+      ..write('test/tear_down_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  tearDownAll(() => throw StateError('TEAR_DOWN_ERROR'));
+  test('passes', () {});
+}
+''')
+      ..write('test/crash_test.dart', '''
 import 'dart:io';
 import 'package:test/test.dart';
 void main() {
-  tearDownAll(() {
-    final marker = File('build/tear_down_marker');
-    if (marker.existsSync()) exit(3);
-    marker.createSync(recursive: true);
-    throw StateError('TEAR_DOWN_ERROR');
-  });
-  test('one', () {});
-  test('two', () {});
+  tearDownAll(() => exit(3));
+  test('passes', () {});
 }
 ''');
-      final command = [
-        Platform.resolvedExecutable,
-        '--packages=${File('.dart_tool/package_config.json').absolute.path}',
-        fixture.hottest,
-        '--workers=1',
-        '--isolation=test',
-      ];
-      final env = Map<String, String>.from(fixture.environment)..remove('CI');
-      env['TERM'] = 'xterm-256color';
+    final run = await fixture.runInTerminal(['--workers=1']);
+    final printed = _onScreen(run.output);
+    expect(run.exitCode, 1, reason: printed);
 
-      final run = await _runInPty(command, workingDirectory: fixture.root, environment: env);
-      expect(run.exitCode, 1, reason: run.output);
-      final failures = Directory('${fixture.root}/build/hottest/failures');
-      final logs = [
-        for (final file in failures.listSync().whereType<File>())
-          if (!file.path.endsWith('.recheck.log')) file,
-      ];
-      final contents = logs.map((file) => file.readAsStringSync()).join();
-      for (final error in ['FIRST_OF_PASS', 'FIRST_OF_TWO', 'SECOND_OF_TWO', 'TEAR_DOWN_ERROR', 'WORKER CRASHED']) {
-        expect(contents, contains(error), reason: run.output);
-      }
-      expect(logs, hasLength(5), reason: run.output);
-
-      // Without the folder the run still ends, and prints the errors.
-      failures
-        ..deleteSync(recursive: true)
-        ..parent.createSync(recursive: true);
-      File(failures.path).writeAsStringSync('not a folder');
-      final unwritable = await _runInPty(command, workingDirectory: fixture.root, environment: env);
-      final printed = _onScreen(unwritable.output);
-      expect(unwritable.exitCode, 1, reason: printed);
-      expect(
-        printed,
-        allOf(contains('FIRST_OF_PASS'), contains('SECOND_OF_TWO'), contains('SECOND_OUTPUT'), contains('3 failed')),
+    final logs = {
+      for (final file in Directory('${fixture.root}/build/hottest/failures').listSync().whereType<File>())
+        file.uri.pathSegments.last: file.readAsStringSync(),
+    };
+    Matcher logOf(String file, List<String> texts, {bool recheck = false}) {
+      return contains(
+        predicate<MapEntry<String, String>>(
+          (it) => it.key.contains(file) && it.key.endsWith('.recheck.log') == recheck && texts.every(it.value.contains),
+          '${recheck ? 'recheck log' : 'log'} of $file with $texts',
+        ),
       );
-    }, testOn: 'posix');
+    }
+
+    expect(
+      logs.entries,
+      allOf([
+        logOf('same_test', ['FIRST_ERROR', 'FIRST_OUTPUT']),
+        logOf('same_test', ['SECOND_ERROR']),
+        logOf('same_test', ['FAILED ON RECHECK', 'FIRST_ERROR'], recheck: true),
+        logOf('same_test', ['FAILED ON RECHECK', 'SECOND_ERROR'], recheck: true),
+        logOf('tear_down_test', ['TEAR_DOWN_ERROR']),
+        logOf('crash_test', ['WORKER CRASHED (exit code 3)']),
+        logOf('flaky_test', ['FLAKY_ERROR']),
+        logOf('flaky_test', ['FLAKY (passed on recheck)', 'Original:  build/hottest/failures/'], recheck: true),
+      ]),
+      reason: printed,
+    );
+    for (final name in logs.keys) {
+      expect(printed, contains('build/hottest/failures/$name'));
+    }
+    expect(printed, isNot(anyOf(contains('_ERROR'), contains('FIRST_OUTPUT'))));
+
+    // Where it can't write logs, the run still ends, and prints the errors.
+    Directory('${fixture.root}/build/hottest/failures').deleteSync(recursive: true);
+    fixture.write('build/hottest/failures', 'not a folder');
+    final unwritable = await fixture.runInTerminal(['--workers=1', 'test/same_test.dart']);
+    final onScreen = _onScreen(unwritable.output);
+    expect(unwritable.exitCode, 1, reason: onScreen);
+    expect(
+      onScreen,
+      allOf(contains('FIRST_ERROR'), contains('FIRST_OUTPUT'), contains('SECOND_ERROR'), contains('2 failed')),
+    );
+  });
+
+  test('--watch deletes the logs of what no longer fails, and keeps the others', testOn: 'posix', () async {
+    final fixture = await Fixture.dart('hottest_tty_watch_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('build/hottest/failures/of_an_earlier_run.log', '')
+      ..write('test/fail_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  tearDownAll(() => throw StateError('TEAR_DOWN_ERROR'));
+  test('fixed', () => throw StateError('FIXED_ERROR'));
+  test('removed', () => throw StateError('REMOVED_ERROR'));
+}
+''')
+      ..write('test/crash_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  tearDownAll(() => exit(3));
+  test('passes', () {});
+}
+''');
+    List<String> logs() {
+      return [
+        for (final file in Directory('${fixture.root}/build/hottest/failures').listSync().whereType<File>())
+          if (!file.path.endsWith('.recheck.log')) file.readAsStringSync(),
+      ];
+    }
+
+    final watch = await fixture.watch(['--workers=1'], inTerminal: true);
+    await watch.next('Watching fixture (');
+    expect(
+      logs(),
+      unorderedEquals([
+        contains('FIXED_ERROR'),
+        contains('REMOVED_ERROR'),
+        contains('TEAR_DOWN_ERROR'),
+        contains('WORKER CRASHED'),
+      ]),
+    );
+    expect(watch.log, isNot(contains('_ERROR')));
+
+    fixture.write('test/fail_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('fixed', () {});
+''');
+    await watch.next('fail_test.dart changed (compiled');
+    await watch.next('  (filter: all)');
+    expect(logs(), [contains('WORKER CRASHED')]);
+
+    fixture.write('test/crash_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('passes', () {});
+''');
+    await watch.next('(1 of 2 test files)  (filter: all)');
+    expect(Directory('${fixture.root}/build/hottest/failures').listSync(), isEmpty);
+    // The prompt of each round was erased before the next one.
+    expect(watch.raw, matches(RegExp(r'Watching fixture[^\n]*\r?\n\r\x1B\[2A\x1B\[J')));
+
+    await watch.next('Watching fixture (');
+    expect(await watch.interrupt(), 130);
+    expect(watch.raw, endsWith('A\x1B[J'), reason: 'the prompt is gone');
+  });
+
+  test('Ctrl+C in --watch ends a running test and brings the cursor back', testOn: 'posix', () async {
+    final fixture = await Fixture.dart('hottest_watch_interrupt_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/slow_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('sleeps', () => Future<void>.delayed(const Duration(seconds: 60)));
+''');
+    final watch = await fixture.watch(['--workers=1'], inTerminal: true);
+    await watch.next('sleeps');
+    expect(await watch.interrupt(), 130);
+    expect(watch.raw, endsWith('\x1B[?25h'));
   });
 }
 
@@ -496,179 +448,6 @@ String _onScreen(String output) {
     }
   }
   return lines.join('\n');
-}
-
-String _stripAnsi(String input) => input.replaceAll(RegExp(r'\x1B\[[0-9;?]*[A-Za-z]'), '');
-
-const _ptyHelper = '''
-import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
-
-m, s = pty.openpty()
-fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-def control():
-    # Ctrl+C only interrupts the processes of a controlling terminal.
-    os.setsid()
-    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True, preexec_fn=control)
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-try:
-    os.close(s)
-    stdin_fd = sys.stdin.fileno()
-    stdin_open = True
-    while True:
-        rlist = [m] + ([stdin_fd] if stdin_open else [])
-        ready, _, _ = select.select(rlist, [], [], 0.05)
-        if m in ready:
-            try:
-                data = os.read(m, 4096)
-            except OSError:
-                data = b""
-            if not data:
-                break
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
-        if stdin_open and stdin_fd in ready:
-            data = os.read(stdin_fd, 4096)
-            if not data:
-                stdin_open = False
-            else:
-                os.write(m, data)
-        if p.poll() is not None and not ready:
-            try:
-                while True:
-                    r, _, _ = select.select([m], [], [], 0.05)
-                    if not r:
-                        break
-                    data = os.read(m, 4096)
-                    if not data:
-                        break
-                    sys.stdout.buffer.write(data)
-                    sys.stdout.buffer.flush()
-            except OSError:
-                pass
-            break
-    os.close(m)
-    sys.exit(p.wait())
-finally:
-    # hottest, its compiler and its workers.
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except OSError:
-        pass
-''';
-
-Future<({int exitCode, String output})> _runInPty(
-  List<String> command, {
-  required String workingDirectory,
-  required Map<String, String> environment,
-}) async {
-  final result = await Process.run(
-    'python3',
-    ['-c', _ptyHelper, ...command],
-    workingDirectory: workingDirectory,
-    // [environment] leaves out CI, which the parent can have.
-    environment: environment,
-    includeParentEnvironment: false,
-    stdoutEncoding: utf8,
-    stderrEncoding: utf8,
-  );
-  return (exitCode: result.exitCode, output: '${result.stdout}${result.stderr}');
-}
-
-Future<_PtySession> _startWatchInPty(
-  List<String> command, {
-  required String workingDirectory,
-  required Map<String, String> environment,
-}) async {
-  final process = await Process.start(
-    'python3',
-    ['-c', _ptyHelper, ...command],
-    workingDirectory: workingDirectory,
-    environment: environment,
-    includeParentEnvironment: false,
-  );
-  return _PtySession(process);
-}
-
-class _PtySession {
-  _PtySession(this._process) {
-    _process.stdin.done.ignore();
-    void collect(String chunk) {
-      _buffer.write(chunk);
-      _wake();
-    }
-
-    _outputDone = Future.wait([
-      _process.stdout.transform(utf8.decoder).listen(collect).asFuture<void>(),
-      _process.stderr.transform(utf8.decoder).listen(collect).asFuture<void>(),
-    ]);
-    // Output can come after the exit code, a failure should show all of it.
-    unawaited(
-      _outputDone.then((_) async {
-        _exitCode = await _process.exitCode;
-        _wake();
-      }),
-    );
-  }
-
-  final Process _process;
-  late final Future<void> _outputDone;
-  final _buffer = StringBuffer();
-  int? _exitCode;
-  Completer<void>? _waiter;
-  var _cursor = 0;
-
-  String get raw => _buffer.toString();
-
-  String get plain => _stripAnsi(_buffer.toString());
-
-  void _wake() {
-    _waiter?.complete();
-    _waiter = null;
-  }
-
-  Future<void> waitFor(String needle, {Duration timeout = const Duration(seconds: 60)}) async {
-    final deadline = DateTime.now().add(timeout);
-    while (true) {
-      final text = plain;
-      final index = text.indexOf(needle, _cursor);
-      if (index >= 0) {
-        _cursor = index + needle.length;
-        return;
-      }
-      final left = deadline.difference(DateTime.now());
-      if (left.isNegative || _exitCode != null) {
-        fail('PTY process did not print "$needle" (exit $_exitCode):\n$text');
-      }
-      final waiter = _waiter = Completer<void>();
-      final timer = Timer(left, _wake);
-      await waiter.future;
-      timer.cancel();
-    }
-  }
-
-  /// Presses Ctrl+C once and waits for the exit and the last output.
-  Future<int> interrupt() async {
-    _process.stdin.write('\x03');
-    final code = await _process.exitCode.timeout(const Duration(seconds: 20));
-    await _outputDone.timeout(const Duration(seconds: 20));
-    return code;
-  }
-
-  Future<void> kill() async {
-    if (_exitCode != null) return;
-    _process.stdin.writeln('q');
-    // SIGTERM makes the helper end hottest and its workers, SIGKILL can't.
-    for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigkill]) {
-      try {
-        await _process.exitCode.timeout(const Duration(seconds: 10));
-        return;
-      } on TimeoutException {
-        _process.kill(signal);
-      }
-    }
-    await _process.exitCode;
-  }
 }
 
 class _BufferSink implements Stdout {
