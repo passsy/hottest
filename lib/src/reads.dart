@@ -65,6 +65,9 @@ final class ReadRecorder extends IOOverrides {
   /// to the one at the time of the read, which nothing tells.
   final Set<String> _workingDirectories = {};
 
+  /// The one of now, also after a test deleted it.
+  String _workingDirectory = '';
+
   /// More would cost more than running the file again on every change.
   static const _limit = 2000;
 
@@ -97,7 +100,7 @@ final class ReadRecorder extends IOOverrides {
     if (onFile == null || _announced.length >= _limit || _looked.contains(path) || _isOutside(path)) {
       return;
     }
-    final normalized = _normalized(_currentDirectory(), path);
+    final normalized = _normalized(_workingDirectory, path);
     if (normalized != null && !_announced.contains(normalized) && isReadInScope(normalized, _roots)) {
       if (!onFile(normalized)) {
         return;
@@ -126,9 +129,10 @@ final class ReadRecorder extends IOOverrides {
   /// The next file starts in the working directory of now.
   void resetDirectory() {
     _looked.clear();
+    _workingDirectory = _currentDirectory();
     _workingDirectories
       ..clear()
-      ..add(_currentDirectory());
+      ..add(_workingDirectory);
   }
 
   /// The project once the test deleted it. No relative path leads anywhere
@@ -206,7 +210,7 @@ final class ReadRecorder extends IOOverrides {
   void setCurrentDirectory(String path) {
     super.setCurrentDirectory(path);
     _looked.clear();
-    _workingDirectories.add(super.getCurrentDirectory().path);
+    _workingDirectories.add(_workingDirectory = super.getCurrentDirectory().path);
   }
 
   @override
