@@ -296,6 +296,40 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('restarts again for a lockfile that a run between did not change', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('pubspec.lock', 'packages: {}\n')
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('a', () async {
+  final waits = File('waits').existsSync();
+  if (waits) File('waits').deleteSync();
+  recordRun('a \$waits');
+  if (waits) await Future<void>.delayed(const Duration(seconds: 25));
+});
+''')
+      ..write('waits', '');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'a true');
+    fixture.write('pubspec.lock', 'packages: {} # 1\n');
+    await watch.next('pubspec.lock changed, restarting.');
+    await watch.nextSummary(passed: 1);
+
+    fixture
+      ..runCounts()
+      ..write('waits', '');
+    watch.send('');
+    await _waitForRun(fixture, watch, 'a true');
+    fixture.write('pubspec.lock', 'packages: {} # 2\n');
+    await watch.next('pubspec.lock changed, restarting.');
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('a restart keeps the filter that waits for the run before', () async {
     final fixture = await _fixture();
     fixture

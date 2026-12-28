@@ -140,7 +140,8 @@ final hotReloads = <String>[];
 final assetsChangedByRuns = <String>{};
 
 /// The lockfile and package config, when they restarted a session because they
-/// changed while its tests ran, as in [assetsChangedByRuns].
+/// changed while its tests ran, as in [assetsChangedByRuns]. Until a run ends
+/// that did not change them.
 final dependenciesChangedByRuns = <String>{};
 
 /// Locks this process holds while it runs, see [watchDill].
@@ -394,6 +395,9 @@ Future<({String? filter, bool restart})> _watchSession(
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
   final interruptStreaks = InterruptStreaks();
+  // Whether an asset or a dependency changed that the session did not restart
+  // for.
+  var needsRestart = false;
   // Whether a change interrupts the active run.
   bool isInterruptible = true;
   // Files left unrun when a run was soft-cancelled.
@@ -560,6 +564,11 @@ Future<({String? filter, bool restart})> _watchSession(
           reads.addUnknown(file);
         }
       }
+    }
+    if (!cancellation.isCancelled && !needsRestart) {
+      // No test of this run changes them, so the next change is the user's.
+      final contents = _dependencyContents();
+      dependenciesChangedByRuns.removeWhere((path) => contents[path] == dependenciesBefore[path]);
     }
     if (options.timelinePath case final path?) {
       writeTimeline(path, pool.timeline, monitor, pool.workersUsed);
@@ -742,9 +751,6 @@ Future<({String? filter, bool restart})> _watchSession(
     },
   );
 
-  // Whether an asset or a dependency changed that the session did not restart
-  // for.
-  var needsRestart = false;
   void skipRestart(String path) {
     if (!needsRestart) {
       prompt.log('${baseName(path)} changed again while tests ran, not restarting. Enter restarts with it.');
