@@ -24,7 +24,8 @@ abstract interface class Progress {
   void busy(WorkerId worker, String file, String what);
 
   /// [expected] is what earlier runs took, zero when unknown. [errors] say
-  /// why a failed test failed.
+  /// why a failed test failed. [failureLog] is the path to the written log
+  /// file in interactive mode, null in log/CI mode.
   void finished(
     WorkerId worker,
     String file,
@@ -34,6 +35,19 @@ abstract interface class Progress {
     required PoolId pool,
     required Duration expected,
     List<String> errors = const [],
+    String? failureLog,
+  });
+
+  /// Prints what became of a test after it [finished], above the live view
+  /// with the path of its [failureLog]: a recheck, or a tearDownAll that timed
+  /// out.
+  void rechecked(
+    String file,
+    String name, {
+    required String status,
+    required Duration took,
+    required bool flaky,
+    String? failureLog,
   });
 
   /// The tests run on [to] workers instead of [from], because of [why].
@@ -218,6 +232,7 @@ class LogProgress implements Progress {
     required PoolId pool,
     required Duration expected,
     List<String> errors = const [],
+    String? failureLog,
   }) {
     _running.remove(worker);
     _state.finish(outcome);
@@ -229,6 +244,16 @@ class LogProgress implements Progress {
       }
     }
   }
+
+  @override
+  void rechecked(
+    String file,
+    String name, {
+    required String status,
+    required Duration took,
+    required bool flaky,
+    String? failureLog,
+  }) {}
 
   @override
   void scaled(int from, int to, String why) => message('workers $from → $to, $why');
@@ -360,9 +385,17 @@ class StatusLine {
 /// The status line on screen, which [warn] steps around.
 StatusLine? _active;
 
+/// The live view on screen, which [warn] prints above.
+LiveProgress? _liveView;
+
 /// Writes [line] to stderr on a line of its own, also while a [StatusLine]
-/// is drawn.
+/// is drawn. Above a [LiveProgress] it goes to the output of the view, which
+/// would erase it otherwise.
 void warn(String line) {
+  if (_liveView case final view?) {
+    view.message(line);
+    return;
+  }
   _active?._interrupt();
   stderr.writeln(line);
 }
@@ -371,6 +404,7 @@ void warn(String line) {
 /// place. Failures are printed above it as they happen.
 class LiveProgress implements Progress {
   LiveProgress(this._out, {required this.workers}) : _start = DateTime.now() {
+    _liveView = this;
     _out.write(_hideCursor);
     _timer = Timer.periodic(const Duration(milliseconds: 200), (_) => _render());
   }
@@ -412,14 +446,31 @@ class LiveProgress implements Progress {
     required PoolId pool,
     required Duration expected,
     List<String> errors = const [],
+    String? failureLog,
   }) {
     stopped(worker);
     state.fileDone[file] = (state.fileDone[file] ?? 0) + 1;
     state.finish(outcome);
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
-      message('$_red✗$_reset $_dim$file$_reset ${quoteTestName(name)} $_dim(${formatDuration(took)})$_reset');
+      final header = '$_red✗$_reset $_dim$file$_reset ${quoteTestName(name)} $_dim(${formatDuration(took)})$_reset';
+      message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
     }
+  }
+
+  @override
+  void rechecked(
+    String file,
+    String name, {
+    required String status,
+    required Duration took,
+    required bool flaky,
+    String? failureLog,
+  }) {
+    final badge = flaky ? '$_yellow⚠ $status$_reset' : '$_red✗$_reset';
+    final detail = flaky ? formatDuration(took) : '$status, ${formatDuration(took)}';
+    final header = '$badge $_dim$file$_reset ${quoteTestName(name)} $_dim($detail)$_reset';
+    message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
   }
 
   @override
@@ -457,6 +508,9 @@ class LiveProgress implements Progress {
       return;
     }
     _isDone = true;
+    if (identical(_liveView, this)) {
+      _liveView = null;
+    }
     _timer?.cancel();
     _clear();
     _out.write(_showCursor);
