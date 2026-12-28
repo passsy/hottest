@@ -18,6 +18,29 @@ void main() {
     await _editReloadRerun(fixture, testImport: 'package:test/test.dart', testFunction: 'test');
   });
 
+  test('keeps watching while the pubspec has no name', () async {
+    final fixture = await Fixture.dart('hottest_watch_pubspec_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/a_test.dart', '''
+import 'package:test/test.dart';
+
+void main() => test('a', () {});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.next(RegExp(r'^\d\d:\d\d:\d\d  Watch started$'));
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    fixture.write('pubspec.yaml', '');
+    watch.send('');
+    await watch.next('  Rerun requested');
+    await watch.nextSummary(passed: 1);
+    // The prompt after the run is the one that needs the name.
+    watch.send('');
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('Dart: watches test files outside test/ with no test/ folder or lib/ import', () async {
     final fixture = await Fixture.dart('hottest_watch_outside_test_');
     addTearDown(fixture.dispose);
@@ -44,7 +67,7 @@ void main() {
   });
 }
 ''');
-    await watch.next(RegExp(r'^flow_test\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+    await watch.next(RegExp(r'^\d\d:\d\d:\d\d  flow_test\.dart changed \(compiled in \d+ms, reloaded in \d+ms\)$'));
     await watch.nextSummary(passed: 1);
     expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
     expect(await watch.quit(), 0, reason: watch.log);
@@ -162,7 +185,7 @@ void main() {
   // Each edit hot reloads into the running workers, a restart of the watch
   // session would run the new code too, without any reload.
   fixture.write('lib/answer.dart', 'int answer() {\n  return 2;\n}\n');
-  await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+  await watch.next(RegExp(r'^\d\d:\d\d:\d\d  answer\.dart changed \(compiled in \d+ms, reloaded in \d+ms\)$'));
   await watch.nextSummary(passed: 2);
 
   // A name filter typed in reruns, in fresh engines or isolates that see the
@@ -171,15 +194,17 @@ void main() {
   watch.send('starts with fresh statics');
   await watch.nextSummary(passed: 1, filter: 'starts with fresh statics');
   watch.send('answers');
+  await watch.next('  Filter "answers" requested');
   await watch.nextSummary(passed: 1, filter: 'answers');
   expect(timeline.readAsStringSync(), isNot(contains('starts with fresh statics')));
   expect(timeline.readAsStringSync(), contains('answers 2'));
 
   fixture.write('lib/answer.dart', 'int answer() {\n  return 3;\n}\n');
-  await watch.next(RegExp(r'^answer\.dart: compiled in \d+ms, reloaded in \d+ms$'));
+  await watch.next(RegExp(r'^\d\d:\d\d:\d\d  answer\.dart changed \(compiled in \d+ms, reloaded in \d+ms\)$'));
   await watch.nextSummary(failed: 1, passed: 0, filter: 'answers');
   // Back to all tests.
   watch.send('a');
+  await watch.next('  All tests requested');
   await watch.nextSummary(failed: 1, passed: 1);
   expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
   expect(RegExp('Watching ').allMatches(watch.log), hasLength(1), reason: watch.log);

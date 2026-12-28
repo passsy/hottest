@@ -395,6 +395,7 @@ void main() {
 import 'package:test/test.dart';
 void main() => test('fixed', () {});
 ''');
+    await watch.next('fail_test.dart changed (compiled');
     await watch.next('  (filter: all)');
     expect(logs(), [contains('WORKER CRASHED')]);
 
@@ -402,9 +403,27 @@ void main() => test('fixed', () {});
 import 'package:test/test.dart';
 void main() => test('passes', () {});
 ''');
-    await watch.next('  (filter: all)');
+    await watch.next('(1 of 2 test files)  (filter: all)');
     expect(Directory('${fixture.root}/build/hottest/failures').listSync(), isEmpty);
-    expect(await watch.quit(), 0);
+    // The prompt of each round was erased before the next one.
+    expect(watch.raw, matches(RegExp(r'Watching fixture[^\n]*\r?\n\r\x1B\[2A\x1B\[J')));
+
+    await watch.next('Watching fixture (');
+    expect(await watch.interrupt(), 130);
+    expect(watch.raw, endsWith('A\x1B[J'), reason: 'the prompt is gone');
+  });
+
+  test('Ctrl+C in --watch ends a running test and brings the cursor back', testOn: 'posix', () async {
+    final fixture = await Fixture.dart('hottest_watch_interrupt_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/slow_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('sleeps', () => Future<void>.delayed(const Duration(seconds: 60)));
+''');
+    final watch = await fixture.watch(['--workers=1'], inTerminal: true);
+    await watch.next('sleeps');
+    expect(await watch.interrupt(), 130);
+    expect(watch.raw, endsWith('\x1B[?25h'));
   });
 }
 

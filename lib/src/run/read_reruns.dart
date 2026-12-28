@@ -135,7 +135,7 @@ class ReadReruns {
       }
       return;
     }
-    final changed = _changedReads;
+    final changed = changedReads();
     final taken = take(const {});
     onTaken(taken);
     if (taken.files.isNotEmpty) {
@@ -221,12 +221,15 @@ class ReadReruns {
   bool get hasReaders =>
       _changes.entries.any((it) => !_isUnchanged(it.key) && _directReadersOf(it.key, it.value).isNotEmpty);
 
-  /// The changed files that tests read, without the goldens they updated.
-  Set<ChangedRead> get _changedReads => {
+  /// The changed files that tests read, but for those at [except]. Without the
+  /// goldens they updated, and what they write in every run.
+  Set<ChangedRead> changedReads({Set<String> except = const {}}) => {
     for (final MapEntry(key: path, value: change) in _changes.entries)
-      if (!_isUnchanged(path))
+      if (!except.contains(path) && !_isUnchanged(path))
         if (_readersOf(path, change) case final readers
-            when readers.isNotEmpty && !_isGoldenUpdate(path, change, readers))
+            when readers.isNotEmpty &&
+                !_isGoldenUpdate(path, change, readers) &&
+                !_isSelfWritten(path, change, readers))
           _named(path, change),
   };
 
@@ -472,6 +475,11 @@ class ReadReruns {
   bool _isKnownWriter(String source, String path, ReadChange change) =>
       _writerKeys(source, path, change).any((it) => _writers.contains(it) || _reruns.contains(it)) ||
       (_rerunsInARow[source] ?? 0) >= 5;
+
+  /// Whether only tests that write [path] in every run changed it.
+  bool _isSelfWritten(String path, ReadChange change, Map<String, bool> readers) =>
+      _isChangeOfRun(change, readers) &&
+      readers.keys.where(testFiles.contains).every((it) => _isKnownWriter(it, path, change));
 }
 
 /// The test files to run, those that did not rerun for a change of their own

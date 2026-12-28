@@ -38,7 +38,11 @@ import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 m, s = pty.openpty()
 fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True, start_new_session=True)
+def control():
+    # Ctrl+C only interrupts the processes of a controlling terminal.
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True, preexec_fn=control)
 try:
     os.close(s)
     inputs = [m, 0]
@@ -442,6 +446,10 @@ class WatchSession {
     _process.stdin.done.ignore();
     final stdoutDone = _process.stdout
         .transform(utf8.decoder)
+        .map((chunk) {
+          _raw.write(chunk);
+          return chunk;
+        })
         .transform(const LineSplitter())
         .listen(collect)
         .asFuture<void>();
@@ -454,7 +462,7 @@ class WatchSession {
     // code, so a failure shows all it printed.
     unawaited(
       Future.wait([stdoutDone, stderrDone]).then((_) async {
-        _exitCode = await _process.exitCode;
+        _exited.complete(_exitCode = await _process.exitCode);
         _wake();
       }),
     );
@@ -463,7 +471,11 @@ class WatchSession {
   final Process _process;
   final Fixture _fixture;
   final _lines = <String>[];
+  final _raw = StringBuffer();
   int? _exitCode;
+
+  /// The exit code, once [log] is complete.
+  final _exited = Completer<int>();
 
   /// Completes on the next line or the exit, while [next] waits for one.
   Completer<void>? _waiter;
@@ -477,6 +489,9 @@ class WatchSession {
   var _cursor = 0;
 
   String get log => _lines.join('\n');
+
+  /// All of stdout, with the escape codes and line ends that [log] splits.
+  String get raw => _raw.toString();
 
   /// The next line that contains [pattern], after the last one this
   /// returned. Fails the test when none comes.
@@ -531,7 +546,7 @@ class WatchSession {
       // Another change can be part of the same run, with tests after this one,
       // or the summary is that of a run before.
       Fixture._addRuns(reruns, _fixture.runCounts());
-      final isOnlyChange = _lines.sublist(before, _cursor).contains('quiet.txt changed');
+      final isOnlyChange = _lines.sublist(before, _cursor).any((it) => it.endsWith('  quiet.txt changed'));
       Fixture._addRuns(runs, reruns);
       if (isOnlyChange && reruns.length == 1) {
         return runs..remove('none');
@@ -549,6 +564,16 @@ class WatchSession {
     return _process.exitCode.timeout(
       const Duration(seconds: 30),
       onTimeout: () => fail('hottest --watch did not quit'),
+    );
+  }
+
+  /// Presses Ctrl+C in a terminal and returns the exit code, once [log] is
+  /// complete.
+  Future<int> interrupt() {
+    _process.stdin.write('\x03');
+    return _exited.future.timeout(
+      const Duration(seconds: 30),
+      onTimeout: () => fail('Ctrl+C did not end hottest --watch'),
     );
   }
 

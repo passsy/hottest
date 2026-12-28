@@ -253,6 +253,40 @@ void main() {
     expect(await watch.settle(), {'t0': 1, 't1': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
+
+  test('does not name a file that its test writes in every run as the cause of a run', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/writes_test.dart', r'''
+import 'dart:io';
+import 'package:fixture/a.dart';
+import 'package:test/test.dart';
+
+void main() => test('writes', () async {
+  a();
+  File('out.txt').writeAsStringSync('${DateTime.now().microsecondsSinceEpoch}');
+  await Future<void>.delayed(const Duration(milliseconds: 1500));
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.next('test/writes_test.dart did not rerun, though out.txt changed while tests ran.');
+
+    await _pause();
+    final out = File('${fixture.root}/out.txt');
+    final before = out.readAsStringSync();
+    watch.send('');
+    final waited = Stopwatch()..start();
+    while (out.readAsStringSync() == before) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 30)), reason: watch.log);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    final cause = await watch.next('changed (compiled');
+    expect(cause, matches(RegExp(r'^\d\d:\d\d:\d\d  a\.dart changed \(')), reason: watch.log);
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
 }
 
 Future<Fixture> _fixture() async {
