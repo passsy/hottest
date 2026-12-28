@@ -37,6 +37,8 @@ Select tests
 
 Run
   --watch                       Keep running: hot reload saved files and rerun.
+                                In a pipe or file, each run ends with a line
+                                that says done.
   -j, --workers=<n>             Maximum workers. Low memory can reduce this.
                                 Default starts at 3 per 4 cores and adapts.
                                 Watch mode aims for 80% of the CPU.
@@ -65,7 +67,8 @@ Report
   --live=<timeline|workers|log> Show worker progress with their latest tests
                                 (default) or without, in interactive terminals.
                                 log prints the plain log of CI and pipes, a line
-                                per second, failures, scaling and slow tests.
+                                per second, failures, scaling and slow tests,
+                                or their short log of --watch.
   --timeline                    Write build/hottest/timeline.html with test spans,
                                 worker CPU and memory. Refreshes on watch runs.
   --timeline-path=<path>        Write the timeline there instead.

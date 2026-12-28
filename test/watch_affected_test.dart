@@ -52,7 +52,7 @@ void main() {
     // Before Dart 3.14, the VM does not know a part without declarations, and
     // all tests run.
     fixture.write('lib/b_part.dart', "part of 'b.dart';\nint c() => 1;\n");
-    await watch.next(RegExp('^✓ [13] passed  in '));
+    await watch.next(RegExp('  done: ✓ [13] passed  in '));
     expect(fixture.runCounts(), containsPair('b', 1), reason: watch.log);
     fixture.write('lib/b_part.dart', "part of 'b.dart';\nint c() => 2;\n");
     await expectRuns({'b'});
@@ -76,16 +76,14 @@ void main() {
     expect(watch.log, isNot(contains('failed before')));
 
     fixture.write('lib/a.dart', 'int a() => 2;\n');
-    await watch.nextSummary(passed: 1);
     await watch.next('1 test failed before and did not run again');
+    expect(await watch.nextSummary(passed: 1), endsWith('  => 1 of 2 tests fail'));
 
     // Only what matches the filter runs.
     watch.send('b runs');
     await watch.nextSummary(passed: 0, failed: 1, filter: 'b runs');
     fixture.write('lib/a.dart', 'int a() => 3;\n');
-    await watch.next(
-      'The change affects no test that matches the filter "b runs". Enter runs all matching tests, a runs all tests.',
-    );
+    await watch.next('The change affects no test that matches the filter "b runs".');
 
     fixture.write('test/b_test.dart', _test('b'));
     await watch.nextSummary(passed: 1, filter: 'b runs');
@@ -117,7 +115,7 @@ void main() {
     await watch.next('Watching ');
 
     fixture.write('test/old_test.dart', 'void main() {}\n');
-    await watch.next('The change affects no test. Enter runs all tests.');
+    await watch.next('The change affects no test.');
     fixture.runCounts();
     fixture.write('test/leaf_test.dart', _test('leaf', body: '// edited'));
     await watch.nextSummary(passed: 1);
@@ -177,8 +175,8 @@ void main() {
     expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
 
     fixture.write('lib/b.dart', 'int b() => 2;\n');
-    await watch.nextSummary(passed: 0, failed: 2);
     await watch.next('1 test failed before');
+    await watch.nextSummary(passed: 0, failed: 2);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -474,10 +472,73 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     fixture.write('lib/a.dart', 'int a() => missing;\n');
     await watch.next('compile failed');
     File('${fixture.root}/test/a_test.dart').deleteSync();
-    await watch.next('compile failed, fix the error and press Enter.');
+    expect(await watch.next('  done: compile failed'), endsWith('fix the error and press Enter.'));
     fixture.write('lib/a.dart', 'int a() => 2;\n');
     watch.send('');
     await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('ends when it restarts with a compile error and nobody can press Enter', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/b_test.dart', _test('b', imports: ['package:fixture/a.dart']));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.closeInput();
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+
+    fixture.write('lib/a.dart', 'int a() => missing;\n');
+    await watch.next('compile failed');
+    File('${fixture.root}/test/a_test.dart').deleteSync();
+    await watch.next('  stopped');
+    expect(await watch.exitCode, isNot(0), reason: watch.log);
+  });
+
+  test('restarts also after its input ended', () async {
+    final fixture = await _fixture();
+    fixture.write('test/a_test.dart', _test('a'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.closeInput();
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    fixture.write('test/b_test.dart', _test('b'));
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 2);
+    expect(await watch.signal(ProcessSignal.sigterm), Platform.isWindows ? isNot(0) : 143, reason: watch.log);
+  });
+
+  test('says that it stopped when it ends with an error', () async {
+    final fixture = await _fixture();
+    fixture.write('test/a_test.dart', _test('a'));
+    final watch = await fixture.watch(['--workers=1', 'test/missing_test.dart']);
+    await watch.next('  stopped');
+    expect(await watch.exitCode, 64, reason: watch.log);
+    expect(watch.log, contains('stderr: test/missing_test.dart does not exist'));
+  });
+
+  test('a filter after a failed compile says that it runs the old code', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/b_test.dart', _test('b'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+
+    fixture.write('lib/a.dart', 'int a() => missing;\n');
+    await watch.next('  done: compile failed');
+    watch.send('runs');
+    await watch.next(
+      RegExp(r'  done: ✓ 2 passed .*  \(old code, the last change does not compile\)  \(filter: runs\)$'),
+    );
+
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    expect(await watch.nextSummary(passed: 1, filter: 'runs'), endsWith('  => all 2 tests pass'));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -513,7 +574,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
       );
     final watch = await fixture.watch(['--workers=1']);
     await watch.next(RegExp(r'\.txt changed, restarting\.'));
-    await watch.next('changed again while tests ran, not restarting. Enter restarts with it.');
+    await watch.next('changed again while tests ran, not restarting.');
     fixture.runCounts();
     // Longer than a restart takes.
     await Future<void>.delayed(const Duration(seconds: 4));
@@ -616,7 +677,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     fixture.write('lib/a.dart', 'int a() => 2;\n');
-    await watch.next('(interrupted: a.dart changed)');
+    await watch.next(RegExp(r'  interrupted: .*\(a\.dart changed\)'));
     await watch.next('a.dart changed (compiled');
     await watch.nextSummary(passed: 1);
     expect(await watch.quit(), 0, reason: watch.log);

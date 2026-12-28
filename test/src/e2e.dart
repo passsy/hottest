@@ -444,15 +444,15 @@ class WatchSession {
 
     // Writing to a process that exited throws, its exit code says enough.
     _process.stdin.done.ignore();
-    final stdoutDone = _process.stdout
+    _output = _process.stdout
         .transform(utf8.decoder)
         .map((chunk) {
           _raw.write(chunk);
           return chunk;
         })
         .transform(const LineSplitter())
-        .listen(collect)
-        .asFuture<void>();
+        .listen(collect);
+    final stdoutDone = _output.asFuture<void>();
     final stderrDone = _process.stderr
         .transform(utf8.decoder)
         .transform(const LineSplitter())
@@ -470,6 +470,7 @@ class WatchSession {
 
   final Process _process;
   final Fixture _fixture;
+  late final StreamSubscription<String> _output;
   final _lines = <String>[];
   final _raw = StringBuffer();
   int? _exitCode;
@@ -518,10 +519,18 @@ class WatchSession {
 
   /// The summary line of a run with exactly [passed] passed and [failed]
   /// failed tests, none skipped or flaky, with [filter]:
-  /// `✗ 1 failed  ✓ 1 passed  in 12ms on 1 workers  (filter: all)`.
-  Future<String> nextSummary({required int passed, int failed = 0, String filter = 'all'}) {
+  /// `12:16:42  done: ✗ 1 failed  ✓ 1 passed  in 12ms on 1 workers  (filter: all)  => 1 of 2 tests fail`.
+  Future<String> nextSummary({
+    required int passed,
+    int failed = 0,
+    String filter = 'all',
+    Iterable<String> states = const ['done'],
+  }) {
     final failures = failed == 0 ? '' : '✗ $failed failed  ';
-    return next(RegExp('^$failures✓ $passed passed  in .*\\(filter: ${RegExp.escape(filter)}\\)\$'));
+    final state = states.map(RegExp.escape).join('|');
+    return next(
+      RegExp('^[0-9:]{8}  ($state): $failures✓ $passed passed  in .*\\(filter: ${RegExp.escape(filter)}\\)(  =>.*)?\$'),
+    );
   }
 
   int _quietSaves = 0;
@@ -568,6 +577,16 @@ class WatchSession {
   }
 
   int get pid => _process.pid;
+
+  /// Ends stdin, as when nobody can type anything anymore.
+  Future<void> closeInput() => _process.stdin.close();
+
+  /// Stops reading stdout, as `| head -1` does. Nothing more is in [log].
+  Future<void> closeOutput() => _output.cancel();
+
+  /// The exit code, once hottest ends by itself.
+  Future<int> get exitCode =>
+      _process.exitCode.timeout(const Duration(seconds: 30), onTimeout: () => fail('hottest --watch did not end'));
 
   /// Sends [signal] and returns the exit code, once [log] is complete.
   Future<int> signal(ProcessSignal signal) {

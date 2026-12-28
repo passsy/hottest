@@ -10,7 +10,8 @@ import 'package:hottest/src/run/worker_process.dart';
 
 /// Writes per-test failure and recheck logs into `build/hottest/failures/` for
 /// interactive terminal runs so failures appear as compact, clickable links
-/// above the live view instead of dumping stack traces after the run.
+/// above the live view instead of dumping stack traces after the run, and for
+/// `--watch`, where the log stays short.
 ///
 /// Holds the tests that failed, also those that passed on a recheck. Files that
 /// don't compile or load get no log.
@@ -289,3 +290,13 @@ List<int> nameOccurrences(List<String> names) {
   final seen = <String, int>{};
   return [for (final name in names) seen.update(name, (count) => count + 1, ifAbsent: () => 0)];
 }
+
+/// The [names], each one unique: those that several tests share get their
+/// [testKey].
+List<String> testKeys(List<String> names) {
+  final occurrences = nameOccurrences(names);
+  return [for (final (index, name) in names.indexed) testKey(name, occurrences[index])];
+}
+
+/// Tells tests with the same [name] apart, see [nameOccurrences]. Not to show.
+String testKey(String name, int occurrence) => occurrence == 0 ? name : '$name\u0000$occurrence';

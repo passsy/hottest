@@ -338,7 +338,24 @@ In an interactive terminal, exited workers disappear from the table and count to
 
 Each failed test shows up above the live view with the path of its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. The recheck of a failed test gets its own `.recheck.log`. Failures of `tearDownAll` get a log too, listed after the run. Files that don't compile or load have no log, their errors are printed in full. A new run empties the folder, also when another one in the same project still runs, and `--watch` removes the logs of a test once it passes.
 
-On CI (`CI` is set) and when the output is redirected, hottest prints a log instead, which `--live=log` also shows in a terminal. Each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores and how busy the machine is, memory used, and free memory. Failures print with their errors as they happen, worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (also available in interactive terminals with `--verbose`).
+`--watch` prints a short log when its output is redirected, for scripts and coding agents. Save a file once the last run is done, then wait for the next line with `done:`:
+
+```
+12:16:12  cart.dart changed (compiled in 7ms, reloaded in 151ms)
+✗ test/cart_test.dart:14 "total adds the shipping" (8ms)
+  Expected: <12>
+    Actual: <10>
+  build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
+fixed: 3 in test/cart_test.dart
+still failing: 1 in test/cart_test.dart
+12:16:13  done: ✗ 1 failed  ✓ 11 passed  in 0.9s on 4 workers  (2 of 8 test files)  (filter: all)  => 1 of 96 tests fail
+```
+
+The end after `=>` is the state of all tests that match the filter, also of those that did not need to run again. It is missing while some have no result yet, as with `--total-shards`, and when Enter ran the old code because the last change does not compile. Tests that failed for the first time since they last passed count in a line `new failures:`.
+
+After `interrupted:` or `outdated:`, as a file changed during the run, a line with `done:` always follows, usually after another run. Only the end of hottest can come first: `stopped` is the last line then, also after an error. Saving a file that no test imports or reads prints nothing.
+
+On CI (`CI` is set) and when the output is redirected, hottest without `--watch` prints a longer log instead, which `--live=log` also shows in a terminal, as it shows the short log with `--watch`. Each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores and how busy the machine is, memory used, and free memory. Failures print with their errors as they happen, worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (also available in interactive terminals with `--verbose`).
 
 Standard flags match `flutter test` and `dart test`: `-n`/`--name`, `-t`/`--tags`, `-x`/`--exclude-tags`, `--exclude`, `-j`/`--workers` (`--concurrency`), `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage` (`--coverage-path`), `--dart-define`, `--dart-flags`, `--allow-network`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.
 
@@ -398,7 +415,8 @@ Report
   --live=<timeline|workers|log> Show worker progress with their latest tests
                                 (default) or without, in interactive terminals.
                                 log prints the plain log of CI and pipes, a line
-                                per second, failures, scaling and slow tests.
+                                per second, failures, scaling and slow tests,
+                                or their short log of --watch.
   --timeline                    Write build/hottest/timeline.html with test spans,
                                 worker CPU and memory. Refreshes on watch runs.
   --timeline-path=<path>        Write the timeline there instead.

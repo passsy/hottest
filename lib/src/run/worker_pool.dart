@@ -342,7 +342,7 @@ class WorkerPool {
     if (seed != null) {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
     }
-    final progress = createProgress(workers: slots, timeline: _options.liveTimeline);
+    final progress = createProgress(workers: slots, timeline: _options.liveTimeline, watch: _options.watch);
     // Fixed worker counts and watch runs have no adaptive sampler.
     ResourceMonitor? displayMonitor;
     final Map<int, TestResult> results;
@@ -702,6 +702,7 @@ class WorkerPool {
                 took: Duration(milliseconds: timedOut.ms),
                 flaky: false,
                 failureLog: logPath,
+                occurrence: occurrences[lastIdx],
               );
             }
           }
@@ -996,6 +997,7 @@ class WorkerPool {
                 expected: expected(index),
                 errors: result.errors,
                 failureLog: failureLog,
+                occurrence: occurrences[index],
               );
               engineEnded = _isolateFonts && result.infraFailure && !hung;
               if (hung || engineEnded || worker.hasExited) {
@@ -1276,6 +1278,7 @@ class WorkerPool {
             took: Duration(milliseconds: retry.ms),
             flaky: becameFlaky,
             failureLog: failureLog,
+            occurrence: occurrences[index],
           );
         }
 

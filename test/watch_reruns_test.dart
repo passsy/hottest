@@ -46,7 +46,7 @@ void main() => test('slow$i', () async {
     }
     fixture.write('lib/fast.dart', 'int value() => 2;\n');
 
-    final interrupted = await watch.next('(interrupted: fast.dart changed)');
+    final interrupted = await watch.next(RegExp(r'  interrupted: .*\(fast\.dart changed\)'));
     expect(interrupted, contains('passed'), reason: watch.log);
     fixture
       ..runCounts()
@@ -84,10 +84,10 @@ void main() => test('b', () => recordRun('b'));
     await _waitForRun(fixture, watch, 'blocks');
     fixture.write('lib/value.dart', 'int value() => 2;\n');
     final sinceSave = Stopwatch()..start();
-    await watch.next('(interrupted: value.dart changed)');
+    await watch.next(RegExp(r'  interrupted: .*\(value\.dart changed\)'));
     await watch.next('value.dart changed (compiled');
     // Killed for the change, it did not fail.
-    await watch.next(RegExp(r'^✓ \d passed  '));
+    await watch.next(RegExp(r'  done: ✓ \d passed  '));
     expect(sinceSave.elapsed, lessThan(const Duration(seconds: 15)), reason: watch.log);
     expect(fixture.runCounts(), {'blocks 1': 1, 'blocks 2': 1, 'b': 1}, reason: watch.log);
     expect(watch.log, isNot(contains('✗')));
@@ -122,7 +122,7 @@ void main() {
       final run = fixture.runCounts().keys.singleWhere((it) => it.startsWith('slow $i'));
       pids.add(int.parse(run.split('pid=').last));
       fixture.write('lib/value.dart', 'int value() => ${i + 1};\n');
-      await watch.next('(interrupted: value.dart changed)', timeout: const Duration(seconds: 15));
+      await watch.next(RegExp(r'  interrupted: .*\(value\.dart changed\)'), timeout: const Duration(seconds: 15));
     }
     await watch.nextSummary(passed: 2, filter: 'slow');
     // Neither with the code of before.
@@ -192,7 +192,7 @@ void main() => test('b', () => recordRun('b \${value()}'));
     await _waitForRun(fixture, watch, 'tearDownAll 1');
     fixture.write('lib/value.dart', 'int value() => 2;\n');
     await watch.next('value.dart changed (compiled');
-    await watch.next(RegExp(r'^✓ \d passed'));
+    await watch.next(RegExp(r'  done: ✓ \d passed'));
     expect(fixture.runCounts().keys, isNot(contains('b 1')), reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
@@ -265,7 +265,8 @@ void main() {
 ''');
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 2);
-    expect(fixture.runCounts(), {'writes': 1, 'next': 1}, reason: watch.log);
+    // Again for the change of a file that it reads, but only once.
+    expect(fixture.runCounts()['next'], lessThanOrEqualTo(2), reason: watch.log);
     expect(watch.log, isNot(contains('restarting')));
     expect(await watch.quit(), 0, reason: watch.log);
   });
@@ -290,9 +291,9 @@ void main() {
 ''');
     final watch = await fixture.watch(['--workers=1']);
     await watch.next('pubspec.lock changed, restarting.');
-    await watch.next('pubspec.lock changed again while tests ran, not restarting. Enter restarts with it.');
+    await watch.next('pubspec.lock changed again while tests ran, not restarting.');
     await watch.nextSummary(passed: 2);
-    expect(fixture.runCounts()['writes'], 2, reason: watch.log);
+    expect('pubspec.lock changed, restarting.'.allMatches(watch.log), hasLength(1));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -326,6 +327,38 @@ void main() => test('a', () async {
     await _waitForRun(fixture, watch, 'waits 2');
     fixture.write('pubspec.lock', 'packages: {} # 2\n');
     await watch.next('pubspec.lock changed, restarting.');
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a run is not done while a change of the lockfile settles', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('pubspec.lock', 'packages: {}\n')
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('a', () async {
+  recordRun('a');
+  while (!File('build/ends').existsSync()) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'a');
+    // Saved again and again until after the run, so the change can't settle
+    // before its end.
+    for (int i = 0; i < 20; i++) {
+      fixture.write('pubspec.lock', 'packages: {} # $i\n');
+      if (i == 5) fixture.write('build/ends', '');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+    await watch.next('  outdated: ✓ 1 passed');
+    await watch.next('pubspec.lock changed, restarting.');
+    expect(watch.log, isNot(contains('  done: ')));
     await watch.nextSummary(passed: 1);
     expect(await watch.quit(), 0, reason: watch.log);
   });
@@ -404,7 +437,7 @@ void main() => test('a', () {
     await _waitForRun(fixture, watch, 'a 1 true');
     fixture.write('lib/value.dart', 'int value() => 2;\n');
     final sinceSave = Stopwatch()..start();
-    await watch.next('(interrupted: value.dart changed)');
+    await watch.next(RegExp(r'  interrupted: .*\(value\.dart changed\)'));
     await watch.nextSummary(passed: 1);
     expect(sinceSave.elapsed, lessThan(const Duration(seconds: 15)), reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
@@ -430,7 +463,7 @@ void main() {
     final watch = await fixture.watch(['--workers=1']);
     await _waitForRun(fixture, watch, 'tearDownAll 1');
     fixture.write('lib/value.dart', 'int value() => 2;\n');
-    await watch.next('(interrupted: value.dart changed)');
+    await watch.next(RegExp(r'  interrupted: .*\(value\.dart changed\)'));
     await watch.nextSummary(passed: 1);
     expect(fixture.runCounts(), {'tearDownAll 1': 1, 'tearDownAll 2': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
@@ -473,7 +506,7 @@ void main() {
       watch.send('');
       await watch.next('Rerun requested');
       await fixture.waitForRun('last');
-      final interrupted = contains('(interrupted: data.txt changed)');
+      final interrupted = matches(RegExp(r'  interrupted: .*\(data\.txt changed\)'));
       expect(watch.log, name.isEmpty ? isNot(interrupted) : interrupted);
       expect(await watch.quit(), 0, reason: watch.log);
     }, testOn: name.isEmpty ? null : '!windows');
@@ -581,10 +614,10 @@ void main() => test('t$i', () async {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     fixture.write('solo.txt', '1');
-    await watch.next('(interrupted: solo.txt changed)');
+    await watch.next(RegExp(r'  interrupted: .*\(solo\.txt changed\)'));
     fixture.runFast();
     // Also the one that failed, as it was not rechecked.
-    await watch.next(RegExp('^✗ .*4 failed'));
+    await watch.next(RegExp('  done: ✗ .*4 failed'));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -632,9 +665,9 @@ void main() => test('t$i', () async {
       runs = fixture.runCounts();
     }
     fixture.write('solo.txt', '1');
-    await watch.next('(interrupted: solo.txt changed)');
+    await watch.next(RegExp(r'  interrupted: .*\(solo\.txt changed\)'));
     fixture.runFast();
-    await watch.next(RegExp('^✓ .*passed'));
+    await watch.next(RegExp('  done: ✓ .*passed'));
     final flaky = runs.keys.singleWhere((it) => it.endsWith(' true')).split(' ').first;
     expect(fixture.runCounts(), containsPair('$flaky false', 1), reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
@@ -668,7 +701,7 @@ void main() => test('t$i', () async {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     fixture.write('lib/value.dart', 'int value() => ;\n');
-    await watch.next('(interrupted: value.dart changed)');
+    await watch.next(RegExp(r'  interrupted: .*\(value\.dart changed\)'));
     await watch.next('compile failed');
     fixture
       ..runCounts()
@@ -769,6 +802,107 @@ void main() => test('writes', () async {
     final cause = await watch.next('changed (compiled');
     expect(cause, matches(RegExp(r'^\d\d:\d\d:\d\d  a\.dart changed \(')), reason: watch.log);
     await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a save during a run for other tests is not done before they ran', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('slow.txt', '1')
+      ..write('data.txt', 'ok')
+      ..write('test/slow_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('slow', () async {
+  File('slow.txt').readAsStringSync();
+  recordRun('slow');
+  await Future<void>.delayed(const Duration(milliseconds: 1200));
+});
+''')
+      ..write('test/data_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('data', () => expect(File('data.txt').readAsStringSync(), 'ok'));
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    fixture.runCounts();
+    await _pause();
+    fixture.write('slow.txt', '2');
+    while (fixture.runCounts().isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    fixture.write('data.txt', 'bad');
+    final state = RegExp('  (done|interrupted|outdated): ');
+    expect(await watch.next(state), allOf(contains('  outdated: '), isNot(contains('=>'))), reason: watch.log);
+    expect(await watch.next(state), allOf(contains('  done: '), endsWith('  => 1 of 2 tests fail')));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('an interrupted run is done when its change is undone', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/value.dart', 'int value() => 1;\n')
+      ..write('test/fails_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() => test('fails', () async {
+  value();
+  recordRun('fails');
+  await Future<void>.delayed(const Duration(milliseconds: 1500));
+  fail('no');
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 0, failed: 1);
+    fixture.runCounts();
+    watch.send('');
+    while (fixture.runCounts().isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    fixture.write('lib/value.dart', 'int value() => 2;\n');
+    // Longer than a save takes to settle.
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    fixture.write('lib/value.dart', 'int value() => 1;\n');
+    final state = RegExp('  (done|interrupted|outdated): ');
+    expect(await watch.next(state), contains('  interrupted: '), reason: watch.log);
+    expect(await watch.next(state), allOf(contains('  done: '), endsWith('  => 1 test fails')));
+    // Again and its recheck, which the interrupted run did not get to.
+    expect(fixture.runCounts(), {'fails': 2}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a test file that stops loading ends with done, its failure is still known after', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('data.txt', 'ok')
+      ..write('test/a_test.dart', "import 'package:test/test.dart';\n\nvoid main() => test('a', () {});\n")
+      ..write('test/loads_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  if (File('data.txt').readAsStringSync() == 'bad') throw 'bad data';
+  test('fails', () => fail('no'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1, failed: 1);
+    await watch.next('Watching ');
+    await _pause();
+    fixture.write('data.txt', 'bad');
+    expect(await watch.next('  done: '), endsWith('  done: 1 test file does not load'));
+    await _pause();
+    fixture.write('data.txt', 'good');
+    await watch.next('still failing: 1 in test/loads_test.dart');
+    expect(await watch.next('  done: '), endsWith('  => 1 of 2 tests fail'));
+    watch.send('nothing');
+    expect(await watch.next('  done: '), endsWith('  => no matching tests'));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 }

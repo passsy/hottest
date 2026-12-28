@@ -3,10 +3,13 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:hottest/src/live_timeline.dart';
+import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -25,7 +28,8 @@ abstract interface class Progress {
 
   /// [expected] is what earlier runs took, zero when unknown. [errors] say
   /// why a failed test failed. [failureLog] is the path to the written log
-  /// file in interactive mode, null in log/CI mode.
+  /// file in interactive mode, null in log/CI mode. [occurrence] tells tests
+  /// with the same name apart, see [nameOccurrences].
   void finished(
     WorkerId worker,
     String file,
@@ -36,6 +40,7 @@ abstract interface class Progress {
     required Duration expected,
     List<String> errors = const [],
     String? failureLog,
+    int occurrence = 0,
   });
 
   /// Prints what became of a test after it [finished], above the live view
@@ -48,6 +53,7 @@ abstract interface class Progress {
     required Duration took,
     required bool flaky,
     String? failureLog,
+    int occurrence = 0,
   });
 
   /// The tests run on [to] workers instead of [from], because of [why].
@@ -69,9 +75,9 @@ abstract interface class Progress {
 
 /// The live view when stdout is a terminal that understands ANSI escapes and
 /// no CI runs, the log otherwise.
-Progress createProgress({required int workers, bool timeline = false}) {
+Progress createProgress({required int workers, bool timeline = false, bool watch = false}) {
   if (!isInteractiveTerminal()) {
-    return LogProgress(stdout);
+    return watch ? WatchLogProgress(stdout) : LogProgress(stdout);
   }
   final progress = LiveProgress(stdout, workers: workers);
   if (timeline) progress.state.timeline = LiveTimeline();
@@ -123,9 +129,10 @@ class LogProgress implements Progress {
     this.now = DateTime.now,
     this.slowAfter = const Duration(seconds: 20),
     this.slowEvery = const Duration(seconds: 10),
+    Duration interval = const Duration(seconds: 1),
   }) : _waiting = StatusLine(_out, live: false) {
     _start = now();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => tick());
+    _timer = Timer.periodic(interval, (_) => tick());
   }
 
   final IOSink _out;
@@ -233,15 +240,20 @@ class LogProgress implements Progress {
     required Duration expected,
     List<String> errors = const [],
     String? failureLog,
+    int occurrence = 0,
   }) {
     _running.remove(worker);
     _state.finish(outcome);
     _state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed || outcome == TestOutcome.flaky) {
-      message('✗ $file ${quoteTestName(name)} (${formatDuration(took)})');
-      for (final error in errors) {
-        message(error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n'));
-      }
+      reportFailure(file, name, took, errors, failureLog);
+    }
+  }
+
+  void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
+    message('✗ $file ${quoteTestName(name)} (${formatDuration(took)})');
+    for (final error in errors) {
+      message(error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n'));
     }
   }
 
@@ -253,6 +265,7 @@ class LogProgress implements Progress {
     required Duration took,
     required bool flaky,
     String? failureLog,
+    int occurrence = 0,
   }) {}
 
   @override
@@ -282,6 +295,214 @@ class LogProgress implements Progress {
     _waiting.clear();
     reportCounts();
   }
+}
+
+/// The log of `--watch`, which scripts and agents read while they edit.
+///
+/// A failure is a few lines, its log file has the rest. Counts come only every
+/// ten seconds. The end of a run is up to `--watch`, which says `done:`.
+class WatchLogProgress extends LogProgress {
+  WatchLogProgress(super._out, {super.now, KnownFailures? known})
+    : _known = known ?? knownFailures,
+      super(interval: const Duration(seconds: 10));
+
+  final KnownFailures _known;
+
+  // What this run found out about the failures from before, by file.
+  final _fixed = <String, int>{};
+  final _stillFailing = <String, Set<String>>{};
+  final _new = <String, Set<String>>{};
+
+  // The failures from before that did not run again yet, by file.
+  late final Map<String, Set<String>> _open = {
+    for (final MapEntry(key: file, value: names) in _known.byFile.entries) file: {...names},
+  };
+
+  static void _removeName(Map<String, Set<String>> byFile, String file, String name) {
+    final names = byFile[file];
+    if (names != null) {
+      names.remove(name);
+      if (names.isEmpty) {
+        byFile.remove(file);
+      }
+    }
+  }
+
+  @override
+  void finished(
+    WorkerId worker,
+    String file,
+    String name,
+    TestOutcome outcome,
+    Duration took, {
+    required PoolId pool,
+    required Duration expected,
+    List<String> errors = const [],
+    String? failureLog,
+    int occurrence = 0,
+  }) {
+    super.finished(
+      worker,
+      file,
+      name,
+      outcome,
+      took,
+      pool: pool,
+      expected: expected,
+      errors: errors,
+      failureLog: failureLog,
+      occurrence: occurrence,
+    );
+    final key = testKey(name, occurrence);
+    final open = _open[file];
+    final wasFailing = open?.remove(key) ?? false;
+    if (outcome == TestOutcome.failed) {
+      (_known.byFile[file] ??= {}).add(key);
+      ((wasFailing ? _stillFailing : _new)[file] ??= {}).add(key);
+    } else if (wasFailing) {
+      _removeName(_known.byFile, file, key);
+      if (outcome == TestOutcome.passed) {
+        _fixed.update(file, (it) => it + 1, ifAbsent: () => 1);
+      }
+    }
+    if (open != null && open.isEmpty) {
+      _open.remove(file);
+      _reportFixed(file);
+    }
+  }
+
+  /// Right away, the slowest test of the run can take minutes longer.
+  void _reportFixed(String file) {
+    if (_fixed.remove(file) case final count?) {
+      message('fixed: $count in $file');
+    }
+  }
+
+  @override
+  void reportCounts() {
+    if (_state.total == 0 || _state.done == _state.total && _running.isEmpty) {
+      return;
+    }
+    final left = _remaining(_state);
+    message(
+      '${_state.done}/${_state.total} done, ${_state.failed} failed, ${_running.length} running'
+      '${left == null ? '' : '  ~${formatDuration(left)} left'}  (${formatDuration(now().difference(_start))})',
+    );
+  }
+
+  @override
+  void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
+    final line = lineInFile(file, errors);
+    message('✗ $file${line == null ? '' : ':$line'} ${quoteTestName(name)} (${formatDuration(took)})');
+    for (final text in shortErrors(errors)) {
+      message(text.isEmpty ? '' : '  $text');
+    }
+    if (failureLog != null) {
+      message('  $failureLog');
+    }
+  }
+
+  @override
+  void rechecked(
+    String file,
+    String name, {
+    required String status,
+    required Duration took,
+    required bool flaky,
+    String? failureLog,
+    int occurrence = 0,
+  }) {
+    if (flaky) {
+      final key = testKey(name, occurrence);
+      _removeName(_known.byFile, file, key);
+      _removeName(_new, file, key);
+      _removeName(_stillFailing, file, key);
+    }
+    // That it failed again is no news.
+    if (status != 'recheck failed') {
+      message('⚠ $file ${quoteTestName(name)} $status${failureLog == null ? '' : '\n  $failureLog'}');
+    }
+  }
+
+  @override
+  void scaled(int from, int to, String why) {}
+
+  @override
+  void done() {
+    _timer.cancel();
+    _waiting.clear();
+    [..._fixed.keys].forEach(_reportFixed);
+    if (_known.hasRun) {
+      for (final (what, byFile) in [('still failing', _stillFailing), ('new failures', _new)]) {
+        if (byFile.isNotEmpty) {
+          final rest = byFile.length - 5;
+          final more = rest > 0 ? ' and $rest more ${rest == 1 ? 'file' : 'files'}' : '';
+          message('$what: ${byFile.entries.take(5).map((it) => '${it.value.length} in ${it.key}').join(', ')}$more');
+        }
+      }
+    }
+    _known.hasRun = true;
+  }
+}
+
+/// The tests whose last result is a failure, by their [testKey] in the file.
+class KnownFailures {
+  final byFile = <String, Set<String>>{};
+
+  /// Whether there was a run at all, before it every failure is a new one.
+  bool hasRun = false;
+
+  /// Drops failures for tests that are no longer declared, but for those of
+  /// [unloaded] files, which can load again.
+  void retainTests(List<String> names, {Set<String> unloaded = const {}}) {
+    final declared = <String, Set<String>>{};
+    for (final fullName in testKeys(names)) {
+      final (file, name) = splitTestName(fullName);
+      (declared[file] ??= {}).add(name);
+    }
+    byFile.removeWhere((file, failed) {
+      if (unloaded.contains(file)) {
+        return false;
+      }
+      final current = declared[file];
+      if (current == null) {
+        return true;
+      }
+      failed.retainAll(current);
+      return failed.isEmpty;
+    });
+  }
+}
+
+/// Those of this `--watch`, also of the sessions before a restart.
+final knownFailures = KnownFailures();
+
+/// The line of [file] closest to where [errors] happened, from their stack
+/// traces.
+String? lineInFile(String file, List<String> errors) {
+  final path = RegExp.escape(file.replaceAll(r'\', '/'));
+  final text = errors.join('\n').replaceAll(r'\', '/');
+  return RegExp('(?:^|[/(\\s])$path[ :]+(\\d+)', multiLine: true).firstMatch(text)?[1];
+}
+
+// Of the VM, like `#0 main (file:///a_test.dart:7:3)`, and of
+// package:stack_trace, like `a_test.dart 7:3  main` or `dart:async  _run`.
+final _stackFrame = RegExp(
+  r'^\s*(?:#\d+\s|.+\.dart \d+(?::\d+)?\s{2,}\S|(?:dart|package):\S+(?: \d+(?::\d+)?)?\s{2,}\S|=+ asynchronous gap =+)',
+);
+
+/// The lines of [errors] without their stack traces, at most [max].
+List<String> shortErrors(List<String> errors, {int max = 12}) {
+  final lines = <String>[];
+  for (final error in errors) {
+    final body = LineSplitter.split(
+      error.trimRight(),
+    ).takeWhile((it) => !_stackFrame.hasMatch(it)).join('\n').trimRight();
+    if (body.isNotEmpty) {
+      lines.addAll(body.split('\n'));
+    }
+  }
+  return lines.length <= max ? lines : [...lines.take(max - 1), '…'];
 }
 
 /// What hottest does before the first test runs, like compiling.
@@ -533,6 +754,7 @@ class LiveProgress implements Progress {
     required Duration expected,
     List<String> errors = const [],
     String? failureLog,
+    int occurrence = 0,
   }) {
     stopped(worker);
     state.finish(outcome);
@@ -551,6 +773,7 @@ class LiveProgress implements Progress {
     required Duration took,
     required bool flaky,
     String? failureLog,
+    int occurrence = 0,
   }) {
     final badge = flaky ? '$_yellow⚠ $status$_reset' : '$_red✗$_reset';
     final detail = flaky ? formatDuration(took) : '$status, ${formatDuration(took)}';

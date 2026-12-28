@@ -34,12 +34,26 @@ import 'package:hottest/src/test_report.dart';
 /// dependencies, the pub cache and the Flutter SDK. A changed lockfile or
 /// package config restarts compiler and workers.
 Future<void> runWatch(Options options) async {
+  final inputClosed = Completer<void>();
   // Paused between sessions, so what is typed then waits for the next one.
-  final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen(null)..pause();
+  final input =
+      stdin
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(
+            null,
+            onDone: () {
+              _keepStdinOpen();
+              inputClosed.complete();
+            },
+          )
+        ..pause();
   var filter = options.name;
   final dill = watchDill();
   var isQuitting = false;
-  // Without waiting for the running tests.
+  var isOutputClosed = false;
+
+  /// Exits without waiting for the running tests.
   Future<void> quitNow(int code) async {
     if (isQuitting) {
       return;
@@ -48,46 +62,78 @@ Future<void> runWatch(Options options) async {
     try {
       // First, the others can fail.
       await Worker.killAll();
-      clearScreen();
       deleteOwnKernels(dill);
-      await stdout.flush();
+      if (!isOutputClosed) {
+        clearScreen();
+        if (!isInteractiveTerminal()) {
+          // Whoever waits for the end of the run in the log.
+          stdout.writeln('${_timeOfDay()}  stopped');
+        }
+        await stdout.flush();
+      }
     } finally {
       exit(code);
     }
   }
 
-  final interrupts = [
-    ProcessSignal.sigint.watch().listen((_) => quitNow(130)),
-    // Windows has none.
-    if (!Platform.isWindows) ProcessSignal.sigterm.watch().listen((_) => quitNow(143)),
-  ];
-  var isRestart = false;
-  while (true) {
-    ({String? filter, bool restart}) session;
-    try {
-      session = await watchSession(options, input, filter, dill);
-    } on CompileError catch (error) {
-      if (isQuitting) {
-        // Ctrl+C ended the compiler too, quitNow exits.
-        await Completer<Never>().future;
-      }
-      if (!isRestart) {
-        for (final it in interrupts) {
-          await it.cancel();
-        }
-        rethrow;
-      }
-      stdout.writeln('$error\ncompile failed, fix the error and press Enter. q or Ctrl+C quits.');
-      final line = await _nextLine(input);
-      session = (filter: _filterFrom(line, filter), restart: line != 'q');
-    }
-    isRestart = true;
-    filter = session.filter;
-    if (!session.restart) {
-      deleteOwnKernels(dill);
-      exit(0);
-    }
+  // Nobody reads the output anymore, as with `| head -1`. The code is that of
+  // a program that SIGPIPE ends.
+  for (final sink in [stdout, stderr]) {
+    unawaited(
+      sink.done.then(
+        (_) {},
+        onError: (_) {
+          isOutputClosed = true;
+          return quitNow(141);
+        },
+      ),
+    );
   }
+  ProcessSignal.sigint.watch().listen((_) => quitNow(130));
+  // Windows has none.
+  if (!Platform.isWindows) {
+    ProcessSignal.sigterm.watch().listen((_) => quitNow(143));
+  }
+  var isRestart = false;
+  try {
+    while (true) {
+      ({String? filter, bool restart}) session;
+      try {
+        session = await watchSession(options, input, filter, dill);
+      } on CompileError catch (error) {
+        // Without an input nobody can press Enter.
+        if (!isRestart || isQuitting || inputClosed.isCompleted) {
+          rethrow;
+        }
+        stdout.writeln(error);
+        const message = 'compile failed, fix the error and press Enter.';
+        stdout.writeln(isInteractiveTerminal() ? '$message q or Ctrl+C quits.' : '${_timeOfDay()}  done: $message');
+        final line = await Future.any([_nextLine(input), inputClosed.future.then((_) => null)]);
+        if (line == null) {
+          rethrow;
+        }
+        session = (filter: _filterFrom(line, filter), restart: line != 'q');
+      }
+      isRestart = true;
+      filter = session.filter;
+      if (!session.restart) {
+        break;
+      }
+    }
+  } on Object catch (error, stackTrace) {
+    if (isQuitting) {
+      // Ctrl+C ended the compiler too, quitNow exits.
+      await Completer<Never>().future;
+    }
+    // Before the log says that it stopped, both can go to one file.
+    warn(switch (error) {
+      UsageException() => error.message,
+      CompileError() => '$error',
+      _ => 'Unhandled exception:\n$error\n$stackTrace',
+    });
+    await quitNow(error is UsageException ? 64 : 255);
+  }
+  await quitNow(0);
 }
 
 /// Deletes the kernels of this process, unless the next session starts from
@@ -144,8 +190,20 @@ final assetsChangedByRuns = <String>{};
 /// that did not change them.
 final dependenciesChangedByRuns = <String>{};
 
-/// Locks this process holds while it runs, see [watchDill].
-final heldLocks = <RandomAccessFile>[];
+/// Takes the place of stdin once it ended, as with `< /dev/null`.
+///
+/// Dart closes it then, and the pipe to the next process it starts gets its
+/// descriptor 0, which breaks that process: the compiler of a restart would
+/// hang.
+void _keepStdinOpen() {
+  if (!Platform.isWindows) {
+    heldFiles.add(File('/dev/null').openSync());
+  }
+}
+
+/// Files this process keeps open while it runs: its locks, see [watchDill],
+/// and what [_keepStdinOpen] opens.
+final heldFiles = <RandomAccessFile>[];
 
 /// The kernel of this watch session: `watch.dill`, which a session in this
 /// project starts from again, or a kernel of its own while another session
@@ -158,7 +216,7 @@ File watchDill() {
   try {
     lock.parent.createSync(recursive: true);
     // Released when this process ends, also when it is killed.
-    heldLocks.add(lock.openSync(mode: FileMode.append)..lockSync());
+    heldFiles.add(lock.openSync(mode: FileMode.append)..lockSync());
     return File('$outDir/watch.dill');
   } on FileSystemException {
     return File('$outDir/watch-$pid.dill');
@@ -304,6 +362,7 @@ Future<({String? filter, bool restart})> _watchSession(
     isAsCompiled: (path) => compiled.containsKey(path) && _contentOf(path) == compiled[path],
   );
   List<String> names = await readReruns.declare(({required inNewWorkers}) => pool.start());
+  knownFailures.retainTests(names, unloaded: {...broken.keys, ...pool.undeclarable.keys});
   status.clear();
   reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   final why = workerCountReason(options, started: pool.slots, processors: availableCpuCapacity());
@@ -370,28 +429,49 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// Starts the log of a run with the time and what caused it.
   void logRun(String cause) {
-    String two(int it) => '$it'.padLeft(2, '0');
-    final now = DateTime.now();
     prompt.hide();
-    prompt.log('${two(now.hour)}:${two(now.minute)}:${two(now.second)}  $cause');
+    prompt.log('${_timeOfDay()}  $cause');
+  }
+
+  // Scripts and agents read the log of a pipe or file. It says at the end of
+  // each run that nothing else comes until the next change.
+  final isLog = !isInteractiveTerminal();
+
+  // What the log says after `done:` once no change waits. After an interrupted
+  // or outdated run the change can turn out to need no other run.
+  String? owedDone;
+
+  /// Logs why no test runs for a change.
+  void logNoRun(String text) {
+    if (isLog) {
+      owedDone = text;
+    } else {
+      prompt.log(text);
+    }
   }
 
   var filter = initialFilter;
   // The one that the user asked for last, which [filter] becomes when its run
   // starts. A restart before that continues with it.
   var requestedFilter = initialFilter;
-  String enterRunsAll() =>
-      filter == null ? 'Enter runs all tests.' : 'Enter runs all matching tests, a runs all tests.';
+  String enterRunsAll() => switch (filter) {
+    // Nobody is there to press it.
+    _ when !stdout.hasTerminal => '',
+    null => ' Enter runs all tests.',
+    _ => ' Enter runs all matching tests, a runs all tests.',
+  };
   // Names of tests, and files for their tearDownAll, that failed in the last
   // run they were part of.
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
+  // Latest outcome of each test that has run, by its testKey.
+  final testOutcomes = <String, TestOutcome>{};
 
   // Set once the initial run completes, from when on the prompt is shown.
   bool isWatching = false;
-  // Interactive terminal runs write per-test failure logs here instead of
-  // dumping stack traces after each run.
-  final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
+  // Runs write per-test failure logs here instead of dumping stack traces.
+  // Empty folder == no current failures.
+  final failureLogs = FailureLogs()..clearAll();
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
   final interruptStreaks = InterruptStreaks();
@@ -414,21 +494,40 @@ Future<({String? filter, bool restart})> _watchSession(
     if (isWatching && !done.isCompleted) {
       prompt.show(
         'Watching $package (${watchedRoots.length} package roots). '
-        'Enter reruns, a + Enter runs all tests, q + Enter or Ctrl+C quits, any other text filters by name.',
+        '${stdout.hasTerminal ? 'Enter reruns, a + Enter runs all tests, q + Enter or Ctrl+C quits, any other text filters by name.' : 'Each run ends with a line that says done.'}',
       );
     }
   }
 
+  Timer? debounce;
+  Timer? dependencyDebounce;
   int queued = 0;
   // Those of them that the user asked for with a key.
   int requests = 0;
+
+  /// Logs what [owedDone] holds, unless something still waits that comes back
+  /// here.
+  void logOwedDone() {
+    final isSettled = !(debounce?.isActive ?? false) && !(dependencyDebounce?.isActive ?? false);
+    if (owedDone case final text? when queued == 0 && isSettled && !done.isCompleted) {
+      owedDone = null;
+      prompt.log('${_timeOfDay()}  done: $text');
+    }
+  }
+
   void serialize(Future<void> Function() action) {
     queued++;
     busy = busy
         .then((_) => done.isCompleted ? null : action())
-        .catchError((Object e, StackTrace s) => warn('$e\n$s'))
+        .catchError((Object e, StackTrace s) {
+          warn('$e\n$s');
+          if (isLog) {
+            logNoRun('hottest failed, see the error');
+          }
+        })
         .whenComplete(() {
           if (--queued == 0) {
+            logOwedDone();
             showPrompt();
           }
         });
@@ -461,6 +560,16 @@ Future<({String? filter, bool restart})> _watchSession(
 
   Set<String> namesOf(Iterable<ChangedRead> changed) => {for (final read in changed) nameOfRead(read)};
 
+  /// The state of all tests that match the filter after a run of only some,
+  /// where the others still have the result of an earlier run.
+  String overallState() => formatWatchOverallState(
+    names: names,
+    filter: filter,
+    outcomes: testOutcomes,
+    failedTearDowns: failedTearDowns,
+    unloadedFiles: {...broken.keys, ...pool.undeclarable.keys}.length,
+  );
+
   /// Returns a short reason to soft-cancel the active run when a real change
   /// that just settled supersedes it.
   String? softCancelReason() {
@@ -482,6 +591,48 @@ Future<({String? filter, bool restart})> _watchSession(
       return '${nameOfRead(read)} changed';
     }
     return null;
+  }
+
+  void skipRestart(String path) {
+    if (!needsRestart) {
+      prompt.log(
+        '${baseName(path)} changed again while tests ran, not restarting.'
+        '${stdout.hasTerminal ? ' Enter restarts with it.' : ''}',
+      );
+    }
+    needsRestart = true;
+  }
+
+  /// Restarts when the lockfile or the package config changed.
+  void checkDependencies() {
+    final contents = _dependencyContents();
+    // Written again as it was, or changed shortly before the watch, which
+    // macOS also reports.
+    final changed = [
+      for (final MapEntry(key: path, value: content) in contents.entries)
+        if (content != dependenciesBefore[path]) path,
+    ];
+    if (changed.isEmpty || done.isCompleted) {
+      logOwedDone();
+      return;
+    }
+    final ofRun = changed.where(readReruns.isOfRun).toSet();
+    if (ofRun.length == changed.length && ofRun.every(dependenciesChangedByRuns.contains)) {
+      skipRestart(changed.first);
+      logOwedDone();
+      return;
+    }
+    dependenciesChangedByRuns
+      ..removeAll(changed)
+      ..addAll(ofRun);
+    prompt.log('${baseName(changed.first)} changed, restarting.');
+    restartWorkers();
+  }
+
+  /// Not at once, a write is several events and the file is empty first.
+  void checkDependenciesSoon() {
+    dependencyDebounce?.cancel();
+    dependencyDebounce = Timer(const Duration(milliseconds: 100), checkDependencies);
   }
 
   /// Runs the tests of [files], or all, that match the filter.
@@ -565,30 +716,33 @@ Future<({String? filter, bool restart})> _watchSession(
         }
       }
     }
-    if (!cancellation.isCancelled && !needsRestart) {
-      // No test of this run changes them, so the next change is the user's.
+    if (!needsRestart) {
       final contents = _dependencyContents();
-      dependenciesChangedByRuns.removeWhere((path) => contents[path] == dependenciesBefore[path]);
+      final isOutdated = contents.entries.any((it) => it.value != dependenciesBefore[it.key]);
+      if (isOutdated && !(dependencyDebounce?.isActive ?? false)) {
+        // The event is still to come, and this run is not done before.
+        checkDependenciesSoon();
+      }
+      if (!cancellation.isCancelled) {
+        // No test of this run changes them, so the next change is the user's.
+        dependenciesChangedByRuns.removeWhere((path) => contents[path] == dependenciesBefore[path]);
+      }
     }
     if (options.timelinePath case final path?) {
       writeTimeline(path, pool.timeline, monitor, pool.workersUsed);
     }
-    final ran = {for (final index in results.keys) names[index]};
+    final keys = testKeys(names);
+    final ran = {for (final index in results.keys) keys[index]};
     final ranFiles = {for (final name in ran) splitTestName(name).$1};
-    if (failureLogs == null) {
-      reportFailures(names, results, flutter: sdk.isFlutter);
-    }
     final tearDownFailures = takeTearDownFailures();
     reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
     final crashedTearDowns = reportTearDownCrashes(failureLogs: failureLogs);
-    if (failureLogs != null) {
-      for (final file in ranFiles) {
-        if (!tearDownFailures.containsKey(file)) {
-          failureLogs.clearTearDownFailure(file);
-        }
-        if (!crashedTearDowns.contains(file)) {
-          failureLogs.clearTearDownCrash(file);
-        }
+    for (final file in ranFiles) {
+      if (!tearDownFailures.containsKey(file)) {
+        failureLogs.clearTearDownFailure(file);
+      }
+      if (!crashedTearDowns.contains(file)) {
+        failureLogs.clearTearDownCrash(file);
       }
     }
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
@@ -609,40 +763,57 @@ Future<({String? filter, bool restart})> _watchSession(
     final isInterrupted =
         cancellation.isCancelled && (incompleteFiles.isNotEmpty || cancellation.skippedRechecks.isNotEmpty);
     final outdated = <String>[];
-    if (!isInterrupted && ranFiles.isNotEmpty) {
+    if (!isInterrupted && (isLog || ranFiles.isNotEmpty)) {
       final ranPaths = {for (final file in ranFiles) ?testPaths[file]};
       for (final path in changed) {
+        // One that did not compile runs once it does, also when it is undone.
+        if (!pending.contains(path) && compiled.containsKey(path) && _contentOf(path) == compiled[path]) continue;
+        // The log says done only when no change waits, also for other tests.
+        if (isLog) {
+          outdated.add(_relative(path));
+          continue;
+        }
         if (!isSource(path)) continue;
-        if (compiled.containsKey(path) && _contentOf(path) == compiled[path]) continue;
         final affected = affectedBy({path});
         if (affected == null || affected.any(ranPaths.contains)) {
           outdated.add(_relative(path));
         }
       }
-      outdated.addAll(namesOf(readReruns.outdatedFor(ranFiles)));
+      outdated.addAll(namesOf(readReruns.outdatedFor(isLog ? testPaths.keys.toSet() : ranFiles)));
     }
-    final note = switch ((isInterrupted, cancellation.reason, outdated.isNotEmpty)) {
-      (true, final reason?, _) => '  (interrupted: $reason)',
-      (true, null, _) => '  (interrupted)',
-      (false, _, true) => '  (outdated: ${formatChangedNames(outdated)} changed during run)',
-      _ => '',
+    // The log starts the line with the state.
+    String because(String state, String? why) => switch (why) {
+      null => isLog ? '' : '  ($state)',
+      _ => isLog ? '  ($why)' : '  ($state: $why)',
     };
-    prompt.log('$summary$scope$note  (filter: ${filter ?? 'all'})');
+    final note = isInterrupted
+        ? because('interrupted', cancellation.reason)
+        : outdated.isNotEmpty
+        ? because('outdated', '${formatChangedNames(outdated)} changed during run')
+        : '';
+    final shownFilter = '  (filter: ${filter ?? 'all'})';
+    // Enter runs the last code that compiled.
+    final isOldCode = pending.isNotEmpty;
+    final codeNote = isOldCode ? '  (old code, the last change does not compile)' : '';
+    final end = '$summary$scope$note$codeNote$shownFilter';
+    if (!isLog) {
+      prompt.log(end);
+    }
 
     failedTests
       ..removeAll(ran)
-      ..retainAll(names)
+      ..retainAll(keys)
       ..addAll([
         for (final MapEntry(key: index, value: result) in results.entries)
-          if (result.outcome == TestOutcome.failed) names[index],
+          if (result.outcome == TestOutcome.failed) keys[index],
       ]);
     failedTearDowns
       ..removeAll(ranFiles)
       ..addAll(tearDownFailures.keys);
     if (files != null && !isInterrupted) {
       final matching = {
-        for (final name in names)
-          if (filter == null || name.contains(filter!)) name,
+        for (final (index, name) in names.indexed)
+          if (filter == null || name.contains(filter!)) keys[index],
       };
       final matchingFiles = {for (final name in matching) splitTestName(name).$1};
       final notRun = [
@@ -652,9 +823,26 @@ Future<({String? filter, bool restart})> _watchSession(
       if (notRun.isNotEmpty) {
         prompt.log(
           '${notRun.length} ${notRun.length == 1 ? 'test' : 'tests'} failed before and did not run again, '
-          'as the change does not affect them. ${enterRunsAll()}',
+          'as the change does not affect them.${enterRunsAll()}',
         );
       }
+    }
+    for (final MapEntry(key: index, value: result) in results.entries) {
+      testOutcomes[keys[index]] = result.outcome;
+    }
+    if (isLog) {
+      // After interrupted and outdated another run follows, or owedDone.
+      final state = isInterrupted
+          ? 'interrupted'
+          : outdated.isNotEmpty ||
+                cancellation.isCancelled ||
+                done.isCompleted ||
+                (dependencyDebounce?.isActive ?? false)
+          ? 'outdated'
+          : 'done';
+      final overall = isOldCode ? '' : overallState();
+      owedDone = state == 'done' ? null : '$summary$scope$codeNote$shownFilter$overall';
+      prompt.log('${_timeOfDay()}  $state: $end${state == 'done' ? overall : ''}');
     }
     prompt.log('');
     return (incompleteFiles: incompleteFiles, cancelled: cancellation.isCancelled);
@@ -678,11 +866,19 @@ Future<({String? filter, bool restart})> _watchSession(
     if (skipped.isNotEmpty) {
       final MapEntry(key: file, value: path) = skipped.entries.first;
       final more = skipped.length == 1 ? '' : ' and ${skipped.length - 1} more';
-      prompt.log('$file$more did not rerun, though ${_relative(path)} changed while tests ran. ${enterRunsAll()}');
+      prompt.log('$file$more did not rerun, though ${_relative(path)} changed while tests ran.${enterRunsAll()}');
     }
     if (files.isNotEmpty || skipped.isNotEmpty) {
       pool.replaceFontsOf({...files, ...skipped.keys, ...configs});
     }
+  }
+
+  /// Forgets the results of tests that are gone.
+  void forgetUndeclared() {
+    final declared = testKeys(names).toSet();
+    failureLogs.retainTests(names);
+    knownFailures.retainTests(names, unloaded: {...broken.keys, ...pool.undeclarable.keys});
+    testOutcomes.removeWhere((name, _) => !declared.contains(name));
   }
 
   /// Declares the tests again, in new workers when they depend on a file that
@@ -691,7 +887,7 @@ Future<({String? filter, bool restart})> _watchSession(
     prompt.hide();
     if (inNewWorkers) {
       names = await pool.renew();
-      failureLogs?.retainTests(names);
+      forgetUndeclared();
       reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
       return true;
     }
@@ -702,7 +898,7 @@ Future<({String? filter, bool restart})> _watchSession(
       return false;
     }
     names = redeclared;
-    failureLogs?.retainTests(names);
+    forgetUndeclared();
     return true;
   });
 
@@ -724,13 +920,19 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     } else if (files.any(pool.undeclarable.containsKey)) {
       // Reported when it did not declare its tests.
-      prompt.log('');
+      if (isLog) {
+        final count = files.where(pool.undeclarable.containsKey).length;
+        logNoRun('$count ${count == 1 ? 'test file does' : 'test files do'} not load');
+      } else {
+        prompt.log('');
+      }
       readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
     } else {
       final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
-      prompt
-        ..log('The change affects no test$matching. ${enterRunsAll()}')
-        ..log('');
+      logNoRun('The change affects no test$matching.${enterRunsAll()}');
+      if (!isLog) {
+        prompt.log('');
+      }
       // The change can be a new directory of a file that a test reads.
       readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
     }
@@ -750,13 +952,6 @@ Future<({String? filter, bool restart})> _watchSession(
       await runAffected(options.totalShards > 1 ? null : files);
     },
   );
-
-  void skipRestart(String path) {
-    if (!needsRestart) {
-      prompt.log('${baseName(path)} changed again while tests ran, not restarting. Enter restarts with it.');
-    }
-    needsRestart = true;
-  }
 
   void onAssetChange(String path) {
     final directory = File(path).parent.path;
@@ -815,7 +1010,6 @@ Future<({String? filter, bool restart})> _watchSession(
     restartWorkers();
   }
 
-  Timer? debounce;
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
 
@@ -940,9 +1134,9 @@ Future<({String? filter, bool restart})> _watchSession(
           // pubspec save.
           try {
             checkPackageConfigCurrent(packageConfig: packageConfigPath, package: Directory.current.path);
-            prompt.log('compile failed, fix the error and save again');
+            logNoRun('compile failed, fix the error and save again');
           } on UsageException catch (error) {
-            prompt.log(error.message);
+            logNoRun(error.message);
           }
           return;
         }
@@ -1144,30 +1338,6 @@ Future<({String? filter, bool restart})> _watchSession(
   // A save is several file events, on macOS and on Windows. The hint is
   // printed once until it changes.
   String? pubGetHint;
-  Timer? dependencyDebounce;
-  void checkDependencies() {
-    final contents = _dependencyContents();
-    // Written again as it was, or changed shortly before the watch, which
-    // macOS also reports.
-    final changed = [
-      for (final MapEntry(key: path, value: content) in contents.entries)
-        if (content != dependenciesBefore[path]) path,
-    ];
-    if (changed.isEmpty || done.isCompleted) {
-      return;
-    }
-    final ofRun = changed.where(readReruns.isOfRun).toSet();
-    if (ofRun.length == changed.length && ofRun.every(dependenciesChangedByRuns.contains)) {
-      skipRestart(changed.first);
-      return;
-    }
-    dependenciesChangedByRuns
-      ..removeAll(changed)
-      ..addAll(ofRun);
-    prompt.log('${baseName(changed.first)} changed, restarting.');
-    restartWorkers();
-  }
-
   void onDependencies(FileSystemEvent event) {
     final name = baseName(event.path);
     if (name == 'pubspec.yaml' || name == 'pubspec_overrides.yaml') {
@@ -1184,9 +1354,7 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     if (name == 'pubspec.lock' || name == 'package_config.json') {
-      // Not at once, a write is several events and the file is empty first.
-      dependencyDebounce?.cancel();
-      dependencyDebounce = Timer(const Duration(milliseconds: 100), checkDependencies);
+      checkDependenciesSoon();
     }
   }
 
@@ -1279,6 +1447,75 @@ Future<({String? filter, bool restart})> _watchSession(
   await pool.exit();
   await compiler.quit();
   return (filter: requestedFilter, restart: restart && !quits);
+}
+
+/// Formats the aggregate `  => ...` suffix for a `--watch` log summary line.
+///
+/// The [outcomes] are by the [testKeys] of [names].
+String formatWatchOverallState({
+  required List<String> names,
+  required String? filter,
+  required Map<String, TestOutcome> outcomes,
+  required Set<String> failedTearDowns,
+  required int unloadedFiles,
+}) {
+  final keys = testKeys(names);
+  final matching = {
+    for (final (index, name) in names.indexed)
+      if (filter == null || name.contains(filter)) keys[index],
+  };
+  final unloadedNote = unloadedFiles > 0
+      ? '$unloadedFiles ${unloadedFiles == 1 ? 'test file does' : 'test files do'} not load'
+      : null;
+  if (matching.isEmpty) {
+    if (unloadedNote != null) {
+      return '  => $unloadedNote';
+    }
+    return names.isEmpty ? '  => no tests' : '  => no matching tests';
+  }
+  // Some never ran, like those of another shard.
+  if (!matching.every(outcomes.containsKey)) {
+    return '';
+  }
+  var passed = 0;
+  var failed = 0;
+  var skipped = 0;
+  var flaky = 0;
+  for (final name in matching) {
+    switch (outcomes[name]!) {
+      case TestOutcome.passed:
+        passed++;
+      case TestOutcome.failed:
+        failed++;
+      case TestOutcome.skipped:
+        skipped++;
+      case TestOutcome.flaky:
+        flaky++;
+    }
+  }
+  final files = {for (final name in matching) splitTestName(name).$1};
+  final tearDowns = failedTearDowns.intersection(files).length;
+  final String state;
+  if (skipped > 0 || flaky > 0) {
+    state = [
+      if (passed > 0) '$passed passed',
+      if (failed > 0) '$failed failed',
+      if (skipped > 0) '$skipped skipped',
+      if (flaky > 0) '$flaky flaky',
+    ].join(', ');
+  } else if (failed == 0) {
+    state = matching.length == 1 ? '1 test passes' : 'all ${matching.length} tests pass';
+  } else {
+    state = matching.length == 1 ? '1 test fails' : '$failed of ${matching.length} tests fail';
+  }
+  return ['  => $state', if (tearDowns > 0) '$tearDowns tearDownAll failed', ?unloadedNote].join(', ');
+}
+
+/// Like `12:16:42`.
+String _timeOfDay() {
+  String two(int it) => '$it'.padLeft(2, '0');
+  final now = DateTime.now();
+  return '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
 }
 
 /// [path], or the closest directory above it that exists.
