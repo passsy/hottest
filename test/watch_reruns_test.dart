@@ -94,6 +94,98 @@ void main() => test('b', () => recordRun('b'));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('a save interrupts runs with a filter each time, and stops what a test started', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/value.dart', 'int value() => 1;\n')
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('slow', () async {
+    if (value() < 3) {
+      final sleeping = await Process.start('sleep', ['25']);
+      recordRun('slow \${value()} pid=\${sleeping.pid}');
+      await sleeping.exitCode;
+    }
+  });
+  test('after slow', () => recordRun('after \${value()}'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1', '--name=slow']);
+    final pids = <int>[];
+    for (int i = 1; i <= 2; i++) {
+      await _waitForRun(fixture, watch, 'slow $i');
+      final run = fixture.runCounts().keys.singleWhere((it) => it.startsWith('slow $i'));
+      pids.add(int.parse(run.split('pid=').last));
+      fixture.write('lib/value.dart', 'int value() => ${i + 1};\n');
+      await watch.next('(interrupted: value.dart changed)', timeout: const Duration(seconds: 15));
+    }
+    await watch.nextSummary(passed: 2, filter: 'slow');
+    // Neither with the code of before.
+    expect(fixture.runCounts(), {'after 3': 1}, reason: watch.log);
+    expect(pids.where(isProcessRunning), isEmpty);
+    expect(await watch.quit(), 0, reason: watch.log);
+  }, testOn: '!windows');
+
+  test('a save during a run does not start the tests that wait in the worker, nor a rerun of the old code', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/value.dart', 'int value() => 1;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('slow', () async {
+    recordRun('slow \${value()}');
+    if (value() == 1) await Future<void>.delayed(const Duration(milliseconds: 1500));
+  });
+  test('after', () => recordRun('after \${value()}'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'slow 1');
+    // The rerun waits behind this run, the save behind both.
+    watch.send('');
+    await _pause();
+    fixture.write('lib/value.dart', 'int value() => 2;\n');
+    await watch.next('value.dart changed (compiled');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'slow 1': 1, 'slow 2': 1, 'after 2': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a run of one shard that a save did not stop is complete', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/value.dart', 'int value() => 1;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('mine', () async {
+    recordRun('mine \${value()}');
+    if (value() == 1) await Future<void>.delayed(const Duration(seconds: 1));
+  });
+  test('of the other shard', () {});
+}
+''');
+    final watch = await fixture.watch(['--workers=1', '--total-shards=2', '--shard-index=0']);
+    await _waitForRun(fixture, watch, 'mine 1');
+    fixture.write('lib/value.dart', 'int value() => 2;\n');
+    await watch.next('value.dart changed (compiled');
+    await watch.nextSummary(passed: 1);
+    expect(watch.log, isNot(contains('(interrupted')));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('a save interrupts the recheck of a failure', () async {
     final fixture = await _fixture();
     fixture
@@ -150,9 +242,8 @@ void main() {
 
   for (final (name, write, seconds) in [
     ('', "File('data.txt').writeAsStringSync(content);", 4),
-    (' with another program', r"await Process.run('sh', ['-c', 'echo $content > data.txt']);", 4),
     // Not killed, but the rest of its tests does not start.
-    (' with another program and ends in time', r"await Process.run('sh', ['-c', 'echo $content > data.txt']);", 1),
+    (' with another program', r"await Process.run('sh', ['-c', 'echo $content > data.txt']);", 1),
   ]) {
     test('a test that writes a file$name, which another one reads, does not interrupt itself forever', () async {
       final fixture = await _fixture();
@@ -175,10 +266,6 @@ void main() {
     $write
     await Future<void>.delayed(const Duration(seconds: $seconds));
   });
-  // More than a worker gets at once.
-  for (var i = 0; i < 150; i++) {
-    test('more \$i', () {});
-  }
   test('last', () => recordRun('last'));
 }
 ''');

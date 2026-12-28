@@ -46,7 +46,7 @@ const String protocolPrefix = '\u0001HOTTEST ';
 /// on stdin, one at a time, in this warm process:
 ///
 /// - stdin: `FILES <json>` before declaration, then `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
-///   or `EXIT`
+///   or `EXIT`. `CANCEL` skips each `RUN` before it that has not started, with a `RESULT` that says `notRun`
 /// - stdout: `READY <json>` with name and declaration of each test and the
 ///   files whose main threw, `RESULT <json>`
 ///
@@ -1064,6 +1064,12 @@ Future<void> _runWorker(
   // isolate of the file, which runs them.
   final relays = engineFile == null;
 
+  // `RUN` commands that arrived, that were taken, and that arrived before the
+  // last `CANCEL`.
+  var arrivedRuns = 0;
+  var takenRuns = 0;
+  var cancelledRuns = 0;
+
   final pendingDrains = <String, Completer<void>>{};
   late final StreamIterator<String> commandsFromHost;
   if (relays) {
@@ -1080,6 +1086,13 @@ Future<void> _runWorker(
               final id = line.substring('DRAINED '.length);
               pendingDrains.remove(id)?.complete();
               return;
+            }
+            if (line == 'CANCEL') {
+              cancelledRuns = arrivedRuns;
+              return;
+            }
+            if (line.startsWith('RUN ')) {
+              arrivedRuns++;
             }
             controller.add(line);
           },
@@ -1638,6 +1651,10 @@ Future<void> _runWorker(
       final position = int.parse(parts[1]);
       final file = parts.sublist(2).join(' ');
       if (relays) {
+        if (++takenRuns <= cancelledRuns) {
+          send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'notRun': true});
+          continue;
+        }
         try {
           final Map<String, Object?> result;
           if (_isolatePerTest && !_profiling) {
@@ -2029,6 +2046,9 @@ final class ReadRecorder extends IOOverrides {
   /// to the one at the time of the read, which nothing tells.
   final Set<String> _workingDirectories = {};
 
+  /// The one of now, also after a test deleted it.
+  String _workingDirectory = '';
+
   /// More would cost more than running the file again on every change.
   static const _limit = 2000;
 
@@ -2061,7 +2081,7 @@ final class ReadRecorder extends IOOverrides {
     if (onFile == null || _announced.length >= _limit || _looked.contains(path) || _isOutside(path)) {
       return;
     }
-    final normalized = _normalized(super.getCurrentDirectory().path, path);
+    final normalized = _normalized(_workingDirectory, path);
     if (normalized != null && !_announced.contains(normalized) && isReadInScope(normalized, _roots)) {
       if (!onFile(normalized)) {
         return;
@@ -2090,9 +2110,10 @@ final class ReadRecorder extends IOOverrides {
   /// The next file starts in the working directory of now.
   void resetDirectory() {
     _looked.clear();
+    _workingDirectory = super.getCurrentDirectory().path;
     _workingDirectories
       ..clear()
-      ..add(super.getCurrentDirectory().path);
+      ..add(_workingDirectory);
   }
 
   /// What was read since the last call, as absolute paths. When that is too
@@ -2160,7 +2181,7 @@ final class ReadRecorder extends IOOverrides {
   void setCurrentDirectory(String path) {
     super.setCurrentDirectory(path);
     _looked.clear();
-    _workingDirectories.add(super.getCurrentDirectory().path);
+    _workingDirectories.add(_workingDirectory = super.getCurrentDirectory().path);
   }
 
   @override

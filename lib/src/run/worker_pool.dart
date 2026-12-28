@@ -29,6 +29,17 @@ import 'package:hottest/src/windows_resources.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
+/// The indexes of the tests in [names] that this shard runs: those that contain
+/// [filter], only those in [files] when given.
+List<int> selectTests(List<String> names, String? filter, {required Set<String>? files, required Options options}) {
+  final selected = [
+    for (final (i, name) in names.indexed)
+      if (filter == null || name.contains(filter))
+        if (files == null || files.contains(splitTestName(name).$1)) i,
+  ];
+  return [for (var i = options.shardIndex; i < selected.length; i += options.totalShards) selected[i]];
+}
+
 /// Warm workers that pull tests from a shared queue.
 ///
 /// Each worker declares a share of the test files when it starts and any
@@ -343,6 +354,9 @@ class WorkerPool {
           if (hasEnded) {
             return;
           }
+          for (final worker in _allWorkers) {
+            worker.cancelBatch();
+          }
           killing = Timer(cancelGrace, () {
             _killBusy(cancel);
             // A worker can still be on its way to a tearDownAll.
@@ -414,8 +428,8 @@ class WorkerPool {
       if (tearingDown != null) {
         cancel.incompleteFiles.add(tearingDown);
       }
-      cancel.killedFiles.addAll([?tearingDown, ?worker.lastFile]);
-      unawaited(worker.kill());
+      cancel.killedFiles.addAll([?(tearingDown ?? worker.lastFile)]);
+      unawaited(worker.kill(willRunAgain: true));
     }
   }
 
@@ -431,12 +445,7 @@ class WorkerPool {
   }) async {
     bool isCancelled() => cancel?.isCancelled ?? false;
     final occurrences = nameOccurrences(names);
-    final selected = [
-      for (var i = 0; i < names.length; i++)
-        if (filter == null || names[i].contains(filter))
-          if (onlyFiles == null || onlyFiles.contains(splitTestName(names[i]).$1)) i,
-    ];
-    final queue = [for (var i = _options.shardIndex; i < selected.length; i += _options.totalShards) selected[i]];
+    final queue = selectTests(names, filter, files: onlyFiles, options: _options);
     final seed = _options.seed;
     final isolation = _options.isolation;
     // A test costs about a millisecond more than it runs, sending it to a
@@ -708,7 +717,8 @@ class WorkerPool {
         await _salvageCoverage(_workers[slot]);
         return;
       }
-      if (!_workers[slot].isIdle) {
+      // One that still starts has no engine to close.
+      if (!_workers[slot].isReady || !_workers[slot].isIdle) {
         return;
       }
       if (isolation != Isolation.file && !keepsWorkers) {
@@ -721,7 +731,8 @@ class WorkerPool {
       // read before the run ends.
       if (!await closeFileEngine(slot)) {
         // Timed out or crashed in tearDownAll (reported via tearDownCrashes).
-        if (keepsWorkers) {
+        // After a cancelled run, the next one starts the workers it needs.
+        if (keepsWorkers && !isCancelled()) {
           final replacement = _workers[slot] = await _spawn(shard: _replacementShard(slot));
           await replacement.ready;
         }
@@ -853,6 +864,10 @@ class WorkerPool {
             // unit (next test under --isolation=test, next file under
             // --isolation=file).
             await _retire(worker);
+            if (isCancelled()) {
+              scheduler.giveBack(batch);
+              continue;
+            }
             worker = _workers[slot] = await _spawn(shard: keepsWorkers ? _replacementShard(slot) : const {});
             await worker.ready;
           }
@@ -898,6 +913,10 @@ class WorkerPool {
                 live?.timeline?.cancel(slot);
                 progress.stopped(worker.id);
                 scheduler.giveBack(batch.sublist(i));
+                if (!worker.hasExited && !worker.isKilled) {
+                  // Skipped by the worker, as are the ones after it.
+                  await Future.wait(pending.sublist(i));
+                }
                 break;
               }
               // Its worker crashed under it, not after it passed.
@@ -994,7 +1013,7 @@ class WorkerPool {
             // passed in it before keep their coverage.
             await _salvageCoverage(worker, forceCompile: engineEnded);
             await (worker.isIdle ? worker.exit() : worker.kill());
-            if (!keepsWorkers && scheduler.isDrained) {
+            if (isCancelled() || (!keepsWorkers && scheduler.isDrained)) {
               return;
             }
             final replacement = _workers[slot] = await _spawn(shard: _replacementShard(slot));
@@ -1011,7 +1030,7 @@ class WorkerPool {
     // Known times tell how many workers the tests keep busy, those start
     // right away instead of one test at a time.
     final busy = min(slots, scheduler.remainingMs ~/ 1500);
-    while (concurrency.live < busy && !scheduler.isDrained && !filesClaimed()) {
+    while (concurrency.live < busy && !scheduler.isDrained && !filesClaimed() && !isCancelled()) {
       rampUp();
     }
     var decisions = scaleDecisions;
@@ -1193,7 +1212,7 @@ class WorkerPool {
             } else {
               await worker.kill();
               final slotIndex = _workers.indexOf(worker);
-              if (keepsWorkers && slotIndex >= 0) {
+              if (keepsWorkers && slotIndex >= 0 && !isCancelled()) {
                 final replacement = _workers[slotIndex] = await _spawn(shard: _replacementShard(slotIndex));
                 await replacement.ready;
               }
@@ -1285,7 +1304,7 @@ class WorkerPool {
                       return false;
                     }
                     final retry = await runOneOn(worker, i);
-                    if (worker.isKilled) {
+                    if (worker.isKilled || retry.notRun) {
                       return false;
                     }
                     notRechecked.remove(i);
@@ -1347,7 +1366,7 @@ class WorkerPool {
                       return false;
                     }
                     final retry = await runOneOn(worker, i);
-                    if (worker.isKilled) {
+                    if (worker.isKilled || retry.notRun) {
                       return false;
                     }
                     notRechecked.remove(i);
@@ -1412,7 +1431,7 @@ class WorkerPool {
         }
       }
       if (isCancelled()) {
-        cancel!.hasSkippedRechecks = notRechecked.isNotEmpty;
+        cancel!.skippedRechecks.addAll(notRechecked);
       }
       final allRetryWorkers = {...retryWorkers, ...phase2Workers};
       final toRetire = [
@@ -1421,6 +1440,10 @@ class WorkerPool {
       ];
       if (toRetire.isNotEmpty) {
         await Future.wait([for (final worker in toRetire) _retire(worker)]);
+      }
+      if (keepsWorkers && isCancelled()) {
+        // Those killed in a recheck.
+        await _removeGoneWorkers();
       }
     }
     _remember(names, results);

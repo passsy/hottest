@@ -384,10 +384,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
-  // How often in a row each test file started and an interrupt kept it from
-  // completing. One that writes a file in a way nobody notices, like with
-  // another program, would interrupt itself forever.
-  final interruptsInARow = <String, int>{};
+  final interruptStreaks = InterruptStreaks();
   // Whether a change interrupts the active run.
   bool isInterruptible = true;
   // Files left unrun when a run was soft-cancelled.
@@ -449,6 +446,29 @@ Future<({String? filter, bool restart})> _watchSession(
 
   Set<String> namesOf(Iterable<ChangedRead> changed) => {for (final read in changed) nameOfRead(read)};
 
+  /// Returns a short reason to soft-cancel the active run when a real change
+  /// that just settled supersedes it.
+  String? softCancelReason() {
+    if (activeRun == null || activeRun!.isCancelled || !isInterruptible) {
+      return null;
+    }
+    for (final path in changed) {
+      if ((pending.isNotEmpty || isSource(path)) &&
+          (!compiled.containsKey(path) || _contentOf(path) != compiled[path])) {
+        // Don't interrupt while a currently running test is actively writing
+        // a Dart file via dart:io (it may be writing the same content in parts).
+        if (changedInRun.contains(path) && runWindows.isAnySourceActive(reads.namersOf(path))) {
+          continue;
+        }
+        return '${baseName(path)} changed';
+      }
+    }
+    if (readReruns.interruptingRead case final read?) {
+      return '${nameOfRead(read)} changed';
+    }
+    return null;
+  }
+
   /// Runs the tests of [files], or all, that match the filter.
   ///
   /// Returns the selected files whose tests did not all finish (non-empty when
@@ -460,11 +480,8 @@ Future<({String? filter, bool restart})> _watchSession(
       reads.forgetUnknown(targets);
     }
     final expectedCounts = <String, int>{};
-    for (final name in names) {
-      if (filter != null && !name.contains(filter!)) continue;
-      final file = splitTestName(name).$1;
-      if (files != null && !files.contains(file)) continue;
-      expectedCounts.update(file, (n) => n + 1, ifAbsent: () => 1);
+    for (final index in selectTests(names, filter, files: files, options: options)) {
+      expectedCounts.update(splitTestName(names[index]).$1, (n) => n + 1, ifAbsent: () => 1);
     }
     pool.timeline.clear();
     stopwatch
@@ -477,7 +494,13 @@ Future<({String? filter, bool restart})> _watchSession(
     )..start();
     final cancellation = RunCancellation();
     activeRun = cancellation;
-    isInterruptible = !expectedCounts.keys.any((it) => (interruptsInARow[it] ?? 0) >= 5);
+    isInterruptible = interruptStreaks.canInterrupt(expectedCounts.keys);
+    if (queued > 1) {
+      // Another change waits already, this run would be of the code before it.
+      if (softCancelReason() case final reason?) {
+        cancellation.cancel(reason);
+      }
+    }
     final results = await readReruns.run(
       () async {
         try {
@@ -511,23 +534,15 @@ Future<({String? filter, bool restart})> _watchSession(
       for (final MapEntry(key: file, value: expected) in expectedCounts.entries)
         if ((completedCounts[file] ?? 0) < expected || cancellation.incompleteFiles.contains(file)) file,
       // Without the recheck that can show that they are flaky.
-      if (cancellation.hasSkippedRechecks)
-        for (final MapEntry(key: index, value: result) in results.entries)
-          if (result.outcome == TestOutcome.failed && (result.ranAlone || result.infraFailure))
-            splitTestName(names[index]).$1,
+      for (final index in cancellation.skippedRechecks)
+        if (results[index] case final result? when result.ranAlone || result.infraFailure)
+          splitTestName(names[index]).$1,
     };
-    // Another shard can have the rest of a file, which then always looks
-    // incomplete.
-    interruptsInARow.removeWhere(
-      (it, _) => expectedCounts.containsKey(it) && !(cancellation.isCancelled && incompleteFiles.contains(it)),
+    interruptStreaks.addRun(
+      expectedCounts.keys,
+      interrupted: cancellation.isCancelled ? incompleteFiles : const {},
+      started: {...completedCounts.keys, ...cancellation.killedFiles},
     );
-    if (cancellation.isCancelled) {
-      for (final file in incompleteFiles) {
-        if (completedCounts.containsKey(file) || cancellation.killedFiles.contains(file)) {
-          interruptsInARow.update(file, (count) => count + 1, ifAbsent: () => 1);
-        }
-      }
-    }
     if (cancellation.isCancelled && unknownBefore.isNotEmpty) {
       for (final file in unknownBefore) {
         if (incompleteFiles.contains(file)) {
@@ -571,7 +586,8 @@ Future<({String? filter, bool restart})> _watchSession(
     final scope = files == null ? '' : '  (${ranFiles.length} of ${testFiles.length} test files)';
     // A cancelled run whose last tests ended in time is complete, unless it
     // did not get to recheck its failures.
-    final isInterrupted = cancellation.isCancelled && (incompleteFiles.isNotEmpty || cancellation.hasSkippedRechecks);
+    final isInterrupted =
+        cancellation.isCancelled && (incompleteFiles.isNotEmpty || cancellation.skippedRechecks.isNotEmpty);
     final outdated = <String>[];
     if (!isInterrupted && ranFiles.isNotEmpty) {
       final ranPaths = {for (final file in ranFiles) ?testPaths[file]};
@@ -714,32 +730,6 @@ Future<({String? filter, bool restart})> _watchSession(
       await runAffected(options.totalShards > 1 ? null : files);
     },
   );
-
-  /// Returns a short reason to soft-cancel the active run when a real change
-  /// that just settled supersedes it.
-  String? softCancelReason() {
-    if (activeRun == null || activeRun!.isCancelled || !isInterruptible) {
-      return null;
-    }
-    for (final path in changed) {
-      if ((pending.isNotEmpty || isSource(path)) &&
-          (!compiled.containsKey(path) || _contentOf(path) != compiled[path])) {
-        // Don't interrupt while a currently running test is actively writing
-        // a Dart file via dart:io (it may be writing the same content in parts).
-        if (changedInRun.contains(path)) {
-          final readers = reads.readersOf(path, isStructural: false, isDirectory: false);
-          if (runWindows.isAnySourceActive(readers.keys)) {
-            continue;
-          }
-        }
-        return '${baseName(path)} changed';
-      }
-    }
-    if (readReruns.interruptingRead case final read?) {
-      return '${nameOfRead(read)} changed';
-    }
-    return null;
-  }
 
   // Whether an asset changed that the session did not restart for.
   var hasOldAssets = false;
@@ -1150,7 +1140,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (name == 'pubspec.lock' || name == 'package_config.json') {
       if (!done.isCompleted) {
         prompt.log('$name changed, restarting.');
-        done.complete(true);
+        restartWorkers();
       }
     }
   }
@@ -1185,7 +1175,7 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         carriedFiles.clear();
-        interruptsInARow.clear();
+        interruptStreaks.clear();
         await readReruns.rerunAll(
           onTaken: onTaken,
           declareAgain: redeclare,

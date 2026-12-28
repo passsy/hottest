@@ -64,7 +64,7 @@ class Worker {
         .listen(_onLine, onDone: stdoutDone.complete, onError: (Object _) {});
     final stderrDone = Completer<void>();
     _process.stderr.transform(utf8.decoder).listen(_log.write, onDone: stderrDone.complete, onError: (Object _) {});
-    _process.exitCode.then((code) async {
+    _handled = _process.exitCode.then((code) async {
       _exited = true;
       _running.remove(this);
       // The lines it wrote last tell what it did when it exited, they may
@@ -91,7 +91,7 @@ class Worker {
       if (_tearingDown case final file?) {
         windows?.endFile(file);
       }
-      if (_tearingDown ?? lastFile case final file? when _exiting == null) {
+      if (_tearingDown ?? lastFile case final file? when _exiting == null && !_willRunAgain) {
         // What it read went with it.
         fileReads?.addUnknown(file);
       }
@@ -231,6 +231,9 @@ class Worker {
   /// The file whose tearDownAll runs, null when none does.
   String? get tearingDown => _tearingDown;
 
+  /// Completes once its exit is handled.
+  late final Future<void> _handled;
+
   /// Killed by hottest, as it hung or its run was cancelled, which is no crash.
   /// Its process can take a moment to exit, and still send a result.
   bool get isKilled => _killed;
@@ -360,6 +363,10 @@ class Worker {
     }
     final message = line.substring(start + protocolPrefix.length);
     final space = message.indexOf(' ');
+    if (space < 0) {
+      _log.writeln('Cut off: $line');
+      return;
+    }
     final type = message.substring(0, space);
     final dynamic payload;
     try {
@@ -439,6 +446,7 @@ class Worker {
             skipped: map['skipped'] == true,
             ranAlone: map['ranAlone'] == true,
             infraFailure: map['infraFailure'] == true,
+            notRun: map['notRun'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
             flutterSettings: {
               for (final MapEntry(:key, :value) in ((map['flutterSettings'] as Map?) ?? const {}).entries)
@@ -517,6 +525,14 @@ class Worker {
     _pending.addAll(completers);
     _process.stdin.write(addresses.map((it) => 'RUN $it\n').join());
     return [for (final completer in completers) completer.future];
+  }
+
+  /// Skips the tests of [runBatch] that have not started. Their results say
+  /// that they did not run.
+  void cancelBatch() {
+    if (!_exited && !_killed && _pending.isNotEmpty) {
+      _process.stdin.writeln('CANCEL');
+    }
   }
 
   Future<vm.VmService> _connect() => _connecting ??= _connectOnce();
@@ -685,7 +701,16 @@ class Worker {
   }
 
   /// Kills the worker and what its tests started. Completes once it is gone.
-  Future<void> kill() => _killing ??= _kill();
+  ///
+  /// When its file [willRunAgain] anyway, that tells what it reads.
+  Future<void> kill({bool willRunAgain = false}) {
+    if (!_exited) {
+      _willRunAgain |= willRunAgain;
+    }
+    return _killing ??= _kill();
+  }
+
+  bool _willRunAgain = false;
   Future<void>? _killing;
 
   Future<void> _kill() async {
@@ -694,7 +719,8 @@ class Worker {
       _killed = true;
       await killTrees([_process]);
     }
-    await _process.exitCode;
+    // Not only its exit, what follows would count for the next run.
+    await _handled;
     await _disposeService();
     await (await _profiler)?.close();
   }

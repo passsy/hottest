@@ -84,6 +84,12 @@ class FileReads {
 
   bool isInScope(String path) => isReadInScope(path, roots) || isReadInScope(realPath(path), roots);
 
+  /// Those that named [path] itself, without the ones that read too much to
+  /// tell.
+  Iterable<String> namersOf(String path) => {
+    for (final it in {path, realPath(path)}) ...?_readers[(ReadKind.path, it)]?.keys,
+  };
+
   /// The test files and configs that a change of [path] can matter to, and
   /// whether it can change the tests they declare. [isStructural] when it was
   /// created, deleted or moved, with everything below it.
