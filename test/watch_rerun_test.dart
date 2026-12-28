@@ -145,4 +145,27 @@ void main() {
       expect(formatChangedNames(['a.json', 'b.json', 'c.json', 'd.json']), 'a.json, b.json and 2 more');
     });
   });
+
+  group('formatChangedRead', () {
+    test('names the directory, with a capital only at the start of a sentence', () {
+      expect(formatChangedRead('test/vault', isInDirectory: true), 'file in test/vault/');
+      expect(formatChangedRead('test/vault', isInDirectory: true, capitalize: true), 'File in test/vault/');
+    });
+
+    test('leaves the name of a file as it is', () {
+      expect(formatChangedRead('file in progress.txt', isInDirectory: false, capitalize: true), 'file in progress.txt');
+    });
+
+    test('ends a directory with the separator that its path has', () {
+      String name(String path, {required bool isWindows}) {
+        return formatChangedRead(path, isInDirectory: true, isWindows: isWindows);
+      }
+
+      expect(name(r'C:\shared\fixtures', isWindows: true), r'file in C:\shared\fixtures\');
+      expect(name(r'D:\', isWindows: true), r'file in D:\');
+      expect(name('test/vault', isWindows: true), 'file in test/vault/');
+      // Elsewhere a backslash is part of the name.
+      expect(name(r'test/a\b', isWindows: false), r'file in test/a\b/');
+    });
+  });
 }
