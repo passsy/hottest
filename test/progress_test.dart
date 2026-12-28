@@ -532,12 +532,27 @@ void main() {
     });
   });
 
+  test('terminalRows counts the cells that a terminal fills', () {
+    expect(terminalRows('', 10), 1);
+    expect(terminalRows('a' * 10, 10), 1);
+    expect(terminalRows('a' * 11, 10), 2);
+    expect(terminalRows('日本語日本', 10), 1);
+    expect(terminalRows('日本語日本語', 10), 2);
+    // A wide character does not split.
+    expect(terminalRows('日本語日本', 9), 2);
+    expect(terminalRows('e\u0301' * 10, 10), 1);
+    expect(terminalRows('👨‍👩‍👧‍👦' * 5, 10), 1);
+    expect(terminalRows('\t\ta', 10), 1);
+    expect(terminalRows('日', 1), 1);
+    expect(terminalRows('a' * 11, 0), 1);
+  });
+
   group('WatchPrompt', () {
-    Future<String> output(void Function(WatchPrompt prompt) use, {required bool live}) async {
+    Future<String> output(void Function(WatchPrompt prompt) use, {required bool live, int Function()? columns}) async {
       final controller = StreamController<List<int>>();
       final text = controller.stream.transform(utf8.decoder).join();
       final sink = IOSink(controller.sink);
-      final prompt = WatchPrompt(sink, live: live, columns: () => 10);
+      final prompt = WatchPrompt(sink, live: live, columns: columns ?? () => 10);
       use(prompt);
       prompt.hide();
       await sink.close();
@@ -564,6 +579,34 @@ void main() {
           ..log('hint');
       }, live: true);
       expect(text, '\r\x1B[2Kprompt\n\r\x1B[1A\x1B[Jhint\n\r\x1B[2Kprompt\n\r\x1B[1A\x1B[J');
+    });
+
+    test('without a known width, it erases no more than the lines it wrote', () async {
+      for (final columns in [() => 0, () => throw const StdoutException('no terminal')]) {
+        final text = await output(
+          (prompt) {
+            prompt
+              ..show('a prompt of 3 rows here')
+              ..typed('');
+          },
+          live: true,
+          columns: columns,
+        );
+        expect(text, '\r\x1B[2Ka prompt of 3 rows here\n\r\x1B[2A\x1B[J');
+      }
+    });
+
+    test('while tests run, a line goes above the live view', () async {
+      final text = await output((prompt) {
+        final controller = StreamController<List<int>>();
+        final view = controller.stream.transform(utf8.decoder).join();
+        final sink = IOSink(controller.sink);
+        final live = LiveProgress(sink, workers: 1);
+        prompt.log('hint');
+        live.done();
+        expect(sink.close().then((_) => view), completion(contains('hint\n')));
+      }, live: true);
+      expect(text, isEmpty);
     });
 
     test('in a log, it is there once', () async {
