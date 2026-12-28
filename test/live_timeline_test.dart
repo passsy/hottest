@@ -13,7 +13,7 @@ void main() {
   void run(int slot, int took, [TestOutcome outcome = TestOutcome.passed]) {
     timeline.start(slot);
     ms += took;
-    timeline.finish(slot, outcome);
+    timeline.finish(slot, outcome, ms: took);
   }
 
   String row(int slot, {int width = 8}) => timeline.render(slot, width).replaceAll(RegExp(r'\x1B\[[0-9;]*m'), '');
@@ -25,6 +25,14 @@ void main() {
     run(0, 1000);
     run(0, 2500);
     expect(row(0, width: 16), '╴─╴─╴──╴───╴    ');
+  });
+
+  test('the mark leaves out what ran before the test, like a tearDownAll', () {
+    timeline.start(0);
+    ms += 2000;
+    timeline.finish(0, TestOutcome.passed, ms: 10);
+    expect(row(0), '╴       ');
+    expect(timeline.rate(0), 1);
   });
 
   test('the color tells the result, a running test has none', () {
@@ -75,7 +83,7 @@ void main() {
     timeline.start(0);
     ms += 100000;
     expect(row(0, width: LiveTimeline.maxWidth), '${'─' * (LiveTimeline.maxWidth - 1)}╴');
-    timeline.finish(0, TestOutcome.passed);
+    timeline.finish(0, TestOutcome.passed, ms: 100000);
     for (var i = 0; i < 200; i++) {
       run(1, 50);
     }

@@ -14,6 +14,8 @@ import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:test/test.dart';
 
+import 'e2e.dart';
+
 void main() {
   test('a worker reads an initial shard larger than 128 KiB from stdin', () async {
     const files = ['test/omitted_test.dart', 'test/selected_test.dart'];
@@ -58,7 +60,6 @@ void main() {
   while (!File('stop').existsSync()) {
     sleep(const Duration(milliseconds: 50));
   }
-  File('stopped').createSync();
 }
 ''');
     (File(file)..createSync(recursive: true)).writeAsStringSync('''
@@ -83,10 +84,15 @@ void main() => test('blocks', () => Process.runSync(Platform.resolvedExecutable,
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
 
+    final sleeps = int.parse(File('sleeps').readAsStringSync());
+    expect(isProcessRunning(sleeps), isTrue);
+
     await worker.kill();
-    File('stop').createSync();
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(File('stopped').existsSync(), isFalse);
+    final waited = Stopwatch()..start();
+    while (isProcessRunning(sleeps) && waited.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(isProcessRunning(sleeps), isFalse);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('an idle file worker tears down and exits while another slot still owns queued tests', () async {

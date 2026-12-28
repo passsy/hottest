@@ -886,8 +886,8 @@ class LiveState {
   /// How many tests of a file each worker slot finished.
   final slotDone = <({int slot, String file}), int>{};
 
-  void finishTest(int slot, String file, TestOutcome outcome) {
-    timeline?.finish(slot, outcome);
+  void finishTest(int slot, String file, TestOutcome outcome, {required int ms}) {
+    timeline?.finish(slot, outcome, ms: ms);
     fileDone[file] = (fileDone[file] ?? 0) + 1;
     final own = (slot: slot, file: file);
     slotDone[own] = (slotDone[own] ?? 0) + 1;
@@ -992,7 +992,7 @@ bool _isSlow(Duration took) => took > const Duration(seconds: 5);
 
 const _slowNote = ' (slow)';
 
-/// The lines of the live view, each at most [width] visible characters.
+/// The lines of the live view, each at most [width] columns.
 List<String> renderLiveView(
   LiveState state, {
   required int width,
@@ -1192,7 +1192,7 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
     final (shown, note) = [
       if (slow) ...[(name, _slowNote), (short, _slowNote)],
       (name, ''),
-    ].firstWhere((it) => it.$1.length + it.$2.length <= fileWidth, orElse: () => (short, ''));
+    ].firstWhere((it) => visibleLength(it.$1) + it.$2.length <= fileWidth, orElse: () => (short, ''));
     final display = note.isEmpty ? shown : '$shown$_dim$note';
     final bar = test == null || test.recheck ? ' ' * barWidth : progressBar(done, size, barWidth, failed: false);
     final fraction = test == null
@@ -1273,8 +1273,15 @@ String formatDuration(Duration duration) {
 final _escape = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
 final _escapeOrCharacter = RegExp(r'\x1B\[[0-9;]*[A-Za-z]|.', unicode: true, dotAll: true);
 
-/// The length of [text] without ANSI escapes.
-int visibleLength(String text) => text.replaceAll(_escape, '').runes.length;
+/// How many columns [text] takes in a terminal, without ANSI escapes.
+int visibleLength(String text) {
+  var cells = 0;
+  final counter = _CellCounter();
+  for (final rune in text.replaceAll(_escape, '').runes) {
+    cells += counter.next(rune);
+  }
+  return cells;
+}
 
 /// How many rows [line] takes in a terminal with [columns]. One when those are
 /// unknown, zero or less: a row too many would erase what is above.
@@ -1284,16 +1291,14 @@ int terminalRows(String line, int columns) {
   }
   int rows = 1;
   int column = 0;
-  bool isJoined = false;
+  final counter = _CellCounter();
   for (final rune in line.runes) {
+    final cells = counter.next(rune);
     if (rune == 0x09) {
       // The next tab stop, a tab never starts a new row.
       column = min(columns - 1, (column ~/ 8 + 1) * 8);
-      isJoined = false;
       continue;
     }
-    final cells = isJoined ? 0 : _cellsOf(rune);
-    isJoined = rune == _zeroWidthJoiner;
     if (column > 0 && column + cells > columns) {
       rows++;
       column = 0;
@@ -1303,7 +1308,26 @@ int terminalRows(String line, int columns) {
   return rows;
 }
 
-const _zeroWidthJoiner = 0x200D;
+/// How many columns each character takes after the ones before it.
+class _CellCounter {
+  int? _previous;
+  int _previousCells = 0;
+
+  int next(int rune) {
+    final int cells;
+    if (_previous == 0x200D) {
+      // Joined to the one before, as in family emojis.
+      cells = 0;
+    } else if (rune == 0xFE0F) {
+      // Turns a narrow symbol into a wide emoji.
+      cells = _previousCells == 1 ? 1 : 0;
+    } else {
+      cells = _cellsOf(rune);
+    }
+    _previous = rune;
+    return _previousCells = cells;
+  }
+}
 
 /// How many columns [rune] takes: none when it only changes the one before,
 /// two for East Asian characters and emojis. Only roughly, the marks of some
@@ -1316,27 +1340,39 @@ int _cellsOf(int rune) => switch (rune) {
   >= 0x1100 && <= 0x115F || >= 0x2E80 && <= 0xA4CF || >= 0xAC00 && <= 0xD7A3 => 2,
   >= 0xF900 && <= 0xFAFF || >= 0xFE30 && <= 0xFE6F || >= 0xFF00 && <= 0xFF60 || >= 0xFFE0 && <= 0xFFE6 => 2,
   >= 0x1F300 && <= 0x1FAFF || >= 0x20000 && <= 0x3FFFD => 2,
+  // Tangut, Khitan, Nushu and the old Japanese syllables.
+  >= 0x16FE0 && <= 0x18D08 || >= 0x1AFF0 && <= 0x1B2FB => 2,
+  0x1F004 || 0x1F0CF || 0x1F18E || >= 0x1F191 && <= 0x1F19A || >= 0x1F200 && <= 0x1F265 => 2,
+  // The symbols among narrow ones that are emojis on their own.
+  >= 0x231A && <= 0x231B || >= 0x2329 && <= 0x232A || >= 0x23E9 && <= 0x23EC || 0x23F0 || 0x23F3 => 2,
+  >= 0x25FD && <= 0x25FE || >= 0x2614 && <= 0x2615 || >= 0x2648 && <= 0x2653 || 0x267F || 0x2693 => 2,
+  0x26A1 || >= 0x26AA && <= 0x26AB || >= 0x26BD && <= 0x26BE || >= 0x26C4 && <= 0x26C5 || 0x26CE || 0x26D4 => 2,
+  0x26EA || >= 0x26F2 && <= 0x26F3 || 0x26F5 || 0x26FA || 0x26FD || 0x2705 || >= 0x270A && <= 0x270B => 2,
+  0x2728 || 0x274C || 0x274E || >= 0x2753 && <= 0x2755 || 0x2757 || >= 0x2795 && <= 0x2797 || 0x27B0 => 2,
+  0x27BF || >= 0x2B1B && <= 0x2B1C || 0x2B50 || 0x2B55 => 2,
   _ => 1,
 };
 
-/// [text] cut to [width] visible characters with an ellipsis, escapes kept.
+/// [text] cut to [width] columns with an ellipsis, escapes kept.
 String truncate(String text, int width) {
   if (visibleLength(text) <= width) {
     return text;
   }
   final buffer = StringBuffer();
   var visible = 0;
+  final counter = _CellCounter();
   for (final match in _escapeOrCharacter.allMatches(text)) {
     final token = match[0]!;
     if (token.startsWith('\x1B')) {
       buffer.write(token);
       continue;
     }
-    if (visible == width - 1) {
+    final cells = counter.next(token.runes.first);
+    if (visible + cells > width - 1) {
       break;
     }
     buffer.write(token);
-    visible++;
+    visible += cells;
   }
   return '$buffer…$_reset';
 }
