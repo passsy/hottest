@@ -146,6 +146,15 @@ void main() {
     });
   });
 
+  test('shortNames keeps the paths of files with the same name', () {
+    expect(shortNames({'lib/a.dart', 'test/b.dart'}), {'a.dart', 'b.dart'});
+    expect(shortNames({'lib/x/model.dart', 'lib/y/model.dart', 'lib/a.dart'}), {
+      'lib/x/model.dart',
+      'lib/y/model.dart',
+      'a.dart',
+    });
+  });
+
   group('formatChangedRead', () {
     test('names the directory, with a capital only at the start of a sentence', () {
       expect(formatChangedRead('test/vault', isInDirectory: true), 'file in test/vault/');
