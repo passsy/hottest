@@ -586,6 +586,21 @@ void main() {
       expect(wide[1], contains('\x1B[33m\x1B[2m (slow)\x1B[0m'));
     });
 
+    test('wide characters in file and test names wrap no row', () {
+      final test = live.running[3]!;
+      for (final name in ['abcdefghijklmn中文', '日本語' * 8, '👨‍👩‍👧‍👦' * 12]) {
+        live.running[3] = RunningTest(file: 'test/${name}_test.dart', name: name * 5, since: test.since);
+        for (final timeline in [null, LiveTimeline(now: () => 0)]) {
+          live.timeline = timeline;
+          for (var width = 40; width <= 150; width++) {
+            for (final line in render(width: width)) {
+              expect(terminalRows(line.replaceAll(RegExp(r'\x1B\[[0-9;]*m'), ''), width), 1, reason: line);
+            }
+          }
+        }
+      }
+    });
+
     test('after the final exit only the summary remains', () {
       live.running.clear();
       live.snapshot = () => [const WorkerRow(7, 'off')];
@@ -600,11 +615,11 @@ void main() {
       live.timeline = LiveTimeline(now: () => 0);
       for (var i = 0; i < 5; i++) {
         live.timeline!.start(0);
-        live.finishTest(0, file, TestOutcome.passed);
+        live.finishTest(0, file, TestOutcome.passed, ms: 0);
       }
       for (var i = 0; i < 2; i++) {
         live.timeline!.start(1);
-        live.finishTest(1, file, TestOutcome.passed);
+        live.finishTest(1, file, TestOutcome.passed, ms: 0);
       }
       final lines = render();
       // 7 of 18 are done.
@@ -687,6 +702,36 @@ void main() {
         }
       }
     });
+  });
+
+  test('truncate and visibleLength count the cells that a terminal fills', () {
+    expect(visibleLength('\x1B[31m日本\x1B[0m👨‍👩‍👧‍👦e\u0301'), 7);
+    for (final wide in [
+      '✅',
+      '⚡',
+      '⌚',
+      '❌',
+      '⭐',
+      '🚀',
+      '⚠️',
+      '❤️',
+      '1️⃣',
+      '🇩🇪',
+      '👍🏽',
+      '👩‍⚕️',
+      '👩‍✈️',
+      '❤️‍🔥',
+      '🏳️‍🌈',
+    ]) {
+      expect(visibleLength(wide), 2, reason: wide);
+    }
+    for (final narrow in ['✓', '✗', '→', '…', '─', '╴', '█', '⚠']) {
+      expect(visibleLength(narrow), 1, reason: narrow);
+    }
+    expect(truncate('日本語', 6), '日本語');
+    expect(truncate('日本語', 5), '日本…\x1B[0m');
+    // Half of a wide character does not fit.
+    expect(truncate('日本語', 4), '日…\x1B[0m');
   });
 
   test('terminalRows counts the cells that a terminal fills', () {

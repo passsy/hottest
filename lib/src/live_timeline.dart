@@ -27,10 +27,12 @@ class LiveTimeline {
 
   void cancel(int slot) => _lane(slot).start = null;
 
-  void finish(int slot, TestOutcome outcome) {
+  /// [ms] is how long the test itself took. The time since [start] also has the
+  /// tearDownAll before it.
+  void finish(int slot, TestOutcome outcome, {required int ms}) {
     final lane = _lane(slot);
     final now = _now();
-    lane.marks.add((cells: _mark(now - lane.start!), color: _colorOf(outcome)));
+    lane.marks.add((cells: _mark(ms), color: _colorOf(outcome)));
     if (lane.marks.length > maxWidth) {
       lane.marks.removeAt(0);
     }
@@ -71,7 +73,7 @@ class LiveTimeline {
     var left = width;
     final row = <String>[];
     for (final (:cells, :color) in marks.reversed) {
-      if (left == 0) {
+      if (left <= 0) {
         break;
       }
       final visible = cells.substring(max(0, cells.length - left));
