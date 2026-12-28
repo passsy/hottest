@@ -5,11 +5,12 @@ import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:test/test.dart';
 
+import 'src/hottest_binary.dart';
+
 void main() {
   late Directory temp;
   late String dartProjectRoot;
   late String cacheRoot;
-  final hottestEntry = File('bin/hottest.dart').absolute.path;
 
   setUpAll(() {
     temp = Directory.systemTemp.createTempSync('hottest_cpu_profile_');
@@ -127,10 +128,11 @@ void main() {
       ..createSync(recursive: true);
     final result = await Process.run(
       Platform.resolvedExecutable,
-      [hottestEntry, ...args],
+      [...await HottestBinary.command, ...args],
       workingDirectory: projectRoot,
       environment: {
         ...Platform.environment,
+        ...HottestBinary.environment,
         'XDG_CACHE_HOME': cacheRoot,
         'LOCALAPPDATA': cacheRoot,
         'HOTTEST_NO_UPDATE_CHECK': '1',
