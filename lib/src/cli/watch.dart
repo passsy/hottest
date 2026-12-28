@@ -196,6 +196,8 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
   final sdk = Sdk.locate(options.sdk);
+  // Read below for the last time.
+  final dependenciesBefore = _dependencyTimes();
   final packages = PackageConfig.load();
 
   status.show('running build hooks');
@@ -407,6 +409,8 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   int queued = 0;
+  // Those of them that the user asked for with a key.
+  int requests = 0;
   void serialize(Future<void> Function() action) {
     queued++;
     busy = busy
@@ -497,7 +501,7 @@ Future<({String? filter, bool restart})> _watchSession(
     isInterruptible = interruptStreaks.canInterrupt(expectedCounts.keys);
     if (queued > 1) {
       // Another change waits already, this run would be of the code before it.
-      if (softCancelReason() case final reason?) {
+      if (softCancelReason() ?? (requests > 0 ? 'rerun requested' : null) case final reason?) {
         cancellation.cancel(reason);
       }
     }
@@ -1138,6 +1142,10 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     if (name == 'pubspec.lock' || name == 'package_config.json') {
+      if (_dependencyTimes() == dependenciesBefore) {
+        // macOS also reports changes from shortly before the watch.
+        return;
+      }
       if (!done.isCompleted) {
         prompt.log('$name changed, restarting.');
         restartWorkers();
@@ -1167,9 +1175,15 @@ Future<({String? filter, bool restart})> _watchSession(
       if (activeRun != null && !activeRun!.isCancelled) {
         activeRun!.cancel(line.isEmpty ? 'rerun requested' : 'filter changed');
       }
+      requests++;
       serialize(() async {
+        requests--;
         // Not before, a run that is still going has the filter before.
         filter = _filterFrom(line, filter);
+        if (requests > 0) {
+          // The next one runs all tests too, with its filter.
+          return;
+        }
         if (hasOldAssets) {
           restartWorkers();
           return;
@@ -1191,6 +1205,13 @@ Future<({String? filter, bool restart})> _watchSession(
       });
     })
     ..resume();
+  // In a pub workspace the package's own pubspec sits apart from the lockfile.
+  if (File(lockfilePath).absolute.parent.path != Directory.current.path) {
+    subscriptions.add(Directory.current.watch().listen(onDependencies));
+  }
+  subscriptions
+    ..add(File(lockfilePath).parent.watch().listen(onDependencies))
+    ..add(File(packageConfigPath).parent.watch().listen(onDependencies));
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');
@@ -1201,13 +1222,6 @@ Future<({String? filter, bool restart})> _watchSession(
   await busy;
   isWatching = true;
 
-  // In a pub workspace the package's own pubspec sits apart from the lockfile.
-  if (File(lockfilePath).absolute.parent.path != Directory.current.path) {
-    subscriptions.add(Directory.current.watch().listen(onDependencies));
-  }
-  subscriptions
-    ..add(File(lockfilePath).parent.watch().listen(onDependencies))
-    ..add(File(packageConfigPath).parent.watch().listen(onDependencies));
   // A log gets it right after the first run.
   if (queued == 0 || !isInteractiveTerminal()) {
     showPrompt();
@@ -1317,3 +1331,7 @@ String workerCountReason(Options options, {required int started, required double
   // One core is too few to adapt.
   return '$cores${processors <= 1 ? '' : ', adapts to 80% CPU'}, -j sets a maximum';
 }
+
+/// When the lockfile and the package config changed last.
+(DateTime, DateTime) _dependencyTimes() =>
+    (File(lockfilePath).statSync().modified, File(packageConfigPath).statSync().modified);

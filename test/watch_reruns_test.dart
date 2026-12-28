@@ -141,6 +141,10 @@ import 'package:fixture/value.dart';
 import 'package:test/test.dart';
 
 void main() {
+  // So hottest expects short tests, and sends the last two at once.
+  for (int i = 0; i < 10; i++) {
+    test('fast \$i', () {});
+  }
   test('slow', () async {
     recordRun('slow \${value()}');
     if (value() == 1) await Future<void>.delayed(const Duration(milliseconds: 1500));
@@ -155,8 +159,88 @@ void main() {
     await _pause();
     fixture.write('lib/value.dart', 'int value() => 2;\n');
     await watch.next('value.dart changed (compiled');
-    await watch.nextSummary(passed: 2);
+    await watch.nextSummary(passed: 12);
     expect(fixture.runCounts(), {'slow 1': 1, 'slow 2': 1, 'after 2': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a save during a tearDownAll does not start the next file', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/value.dart', 'int value() => 1;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() async {
+    recordRun('tearDownAll \${value()}');
+    if (value() == 1) await Future<void>.delayed(const Duration(milliseconds: 1500));
+  });
+  test('a', () {});
+}
+''')
+      ..write('test/b_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:fixture/value.dart';
+import 'package:test/test.dart';
+
+void main() => test('b', () => recordRun('b \${value()}'));
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'tearDownAll 1');
+    fixture.write('lib/value.dart', 'int value() => 2;\n');
+    await watch.next('value.dart changed (compiled');
+    await watch.next(RegExp(r'^✓ \d passed'));
+    expect(fixture.runCounts().keys, isNot(contains('b 1')), reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('of several requests during a run, only the last one runs', () async {
+    final fixture = await _fixture();
+    fixture.write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('slow', () async {
+    recordRun('slow');
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+  });
+  test('fast', () => recordRun('fast'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'slow');
+    watch
+      ..send('')
+      ..send('fast');
+    await watch.nextSummary(passed: 1, filter: 'fast');
+    expect(fixture.runCounts(), {'slow': 1, 'fast': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a changed lockfile interrupts the first run and restarts', () async {
+    final fixture = await _fixture();
+    fixture.write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('a', () async {
+  final isFirst = !File('build/first').existsSync();
+  if (isFirst) File('build/first').createSync(recursive: true);
+  recordRun('a \$isFirst');
+  if (isFirst) await Future<void>.delayed(const Duration(seconds: 25));
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'a true');
+    fixture.write('pubspec.lock', 'packages: {}\n');
+    await watch.next('pubspec.lock changed, restarting.', timeout: const Duration(seconds: 15));
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'a true': 1, 'a false': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

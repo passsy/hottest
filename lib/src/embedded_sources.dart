@@ -1651,14 +1651,19 @@ Future<void> _runWorker(
       final position = int.parse(parts[1]);
       final file = parts.sublist(2).join(' ');
       if (relays) {
-        if (++takenRuns <= cancelledRuns) {
-          send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'notRun': true});
-          continue;
-        }
+        takenRuns++;
         try {
+          if (takenRuns > cancelledRuns && (_isolatePerTest && !_profiling || engine?.file != file)) {
+            await closeEngine();
+          }
+          // Not checked before, the tearDownAll of the file before can take a
+          // while.
+          if (takenRuns <= cancelledRuns) {
+            send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'notRun': true});
+            continue;
+          }
           final Map<String, Object?> result;
           if (_isolatePerTest && !_profiling) {
-            await closeEngine();
             final ran = await _FileEngine.runSingle(
               file,
               testMain,
@@ -1669,7 +1674,6 @@ Future<void> _runWorker(
             result = ran.result;
           } else {
             if (engine?.file != file) {
-              await closeEngine();
               final fileStartUs = _profiling ? developer.Timeline.now : 0;
               engine = await _FileEngine.spawn(file, testMain, testExecutable);
               if (_profiling) {

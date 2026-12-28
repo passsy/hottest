@@ -881,6 +881,7 @@ class WorkerPool {
             rampUp();
           }
           worker.enginesSpawned += isolation == Isolation.test ? batch.length : (worker.lastFile == batchFile ? 0 : 1);
+          final fileBefore = worker.lastFile;
           worker.lastFile = batchFile;
           final pending = worker.runBatch(batch.map(_address).toList());
           var hung = false;
@@ -916,6 +917,9 @@ class WorkerPool {
                 if (!worker.hasExited && !worker.isKilled) {
                   // Skipped by the worker, as are the ones after it.
                   await Future.wait(pending.sublist(i));
+                  if (i == 0) {
+                    worker.lastFile = fileBefore;
+                  }
                 }
                 break;
               }
@@ -1115,7 +1119,8 @@ class WorkerPool {
         // the start can be due to another app, and it can pause them again.
         slots = max(_startSlots, min(scheduler.workers, _workers.length));
       }
-      if (ranLowOnMemory) {
+      // Not by the workers that a cancelled run lost.
+      if (ranLowOnMemory && !isCancelled()) {
         slots = _startSlots = min(slots, _workers.length);
       }
     }
@@ -1305,6 +1310,7 @@ class WorkerPool {
                     }
                     final retry = await runOneOn(worker, i);
                     if (worker.isKilled || retry.notRun) {
+                      worker.isRechecking = false;
                       return false;
                     }
                     notRechecked.remove(i);
@@ -1367,6 +1373,7 @@ class WorkerPool {
                     }
                     final retry = await runOneOn(worker, i);
                     if (worker.isKilled || retry.notRun) {
+                      worker.isRechecking = false;
                       return false;
                     }
                     notRechecked.remove(i);
