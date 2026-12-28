@@ -97,11 +97,7 @@ final class ReadRecorder extends IOOverrides {
     if (onFile == null || _announced.length >= _limit || _looked.contains(path) || _isOutside(path)) {
       return;
     }
-    final directory = _currentDirectory();
-    if (directory == null) {
-      return;
-    }
-    final normalized = _normalized(directory, path);
+    final normalized = _normalized(_currentDirectory(), path);
     if (normalized != null && !_announced.contains(normalized) && isReadInScope(normalized, _roots)) {
       if (!onFile(normalized)) {
         return;
@@ -130,18 +126,18 @@ final class ReadRecorder extends IOOverrides {
   /// The next file starts in the working directory of now.
   void resetDirectory() {
     _looked.clear();
-    _workingDirectories.clear();
-    if (_currentDirectory() case final directory?) {
-      _workingDirectories.add(directory);
-    }
+    _workingDirectories
+      ..clear()
+      ..add(_currentDirectory());
   }
 
-  /// Null once the test deleted it, no relative path leads anywhere then.
-  String? _currentDirectory() {
+  /// The project once the test deleted it. No relative path leads anywhere
+  /// then, but absolute ones still need a directory to be resolved.
+  String _currentDirectory() {
     try {
       return super.getCurrentDirectory().path;
     } on FileSystemException {
-      return null;
+      return _roots.first;
     }
   }
 
