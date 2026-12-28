@@ -7,6 +7,7 @@ import 'package:hottest/src/compile/virtual_packages.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/run/process_tree.dart';
 
 class CompileError implements Exception {
   CompileError(this.output);
@@ -117,13 +118,18 @@ class FrontendServer {
       _exitCode = code;
       final result = _result;
       if (result != null && !result.isCompleted) {
-        _failExited(result, code);
+        unawaited(_failExited(result, code));
       }
       _rejected();
     });
   }
 
-  void _failExited(Completer<String?> result, int code) {
+  Future<void> _failExited(Completer<String?> result, int code) async {
+    if (wasInterrupted(code)) {
+      // hottest gets the same Ctrl+C, maybe a bit later. Then it quits without
+      // this error.
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
     _output.writeln('The frontend server exited with $code.');
     result.complete(null);
   }
@@ -247,7 +253,7 @@ class FrontendServer {
     _output.clear();
     final result = _result = Completer();
     if (_exitCode case final code?) {
-      _failExited(result, code);
+      unawaited(_failExited(result, code));
     }
     return result;
   }
