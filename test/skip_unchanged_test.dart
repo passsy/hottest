@@ -431,6 +431,62 @@ void main() => test('it', () {
       expect(next.exitCode, 1, reason: next.combined);
     });
 
+    for (final (name, body) in [
+      // From outside the project, where no read counts.
+      ('moved another file over one it read', "File('../moved.txt').renameSync('a.txt');"),
+      ('made a symlink it read lead elsewhere', "Link('link').updateSync('b.txt');"),
+    ]) {
+      test('that $name', () async {
+        final fixture = await _fixture();
+        fixture
+          ..write('a.txt', '1')
+          ..write('b.txt', '2')
+          ..write('../moved.txt', '2');
+        Link('${fixture.root}/link').createSync('a.txt');
+        fixture.write('test/it_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('it', () {
+  expect(File('link').readAsStringSync(), '1');
+  $body
+});
+''');
+        await _pause();
+        final first = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+        expect(first.exitCode, 0, reason: first.combined);
+        final next = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+        expect(next.exitCode, 1, reason: next.combined);
+      }, testOn: '!windows');
+    }
+
+    test('that read a file after another one deleted the working directory', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('data.txt', 'ok')
+        ..write('test/it_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+final root = Directory.current.path;
+
+void main() {
+  test('deletes', () {
+    Directory('\$root/gone').createSync();
+    Directory.current = '\$root/gone';
+    Directory('\$root/gone').deleteSync();
+  });
+  test('reads', () => expect(File('\$root/data.txt').readAsStringSync(), 'ok'));
+}
+''');
+      await _pause();
+      final first = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      expect(first.exitCode, 0, reason: first.combined);
+      fixture.write('data.txt', 'bad');
+      final next = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      expect(next.exitCode, 1, reason: next.combined);
+    }, testOn: '!windows');
+
     test('that starts a program when a directory of the project is unreadable', () async {
       final fixture = await _fixture();
       final data = Directory('${fixture.root}/data')..createSync();

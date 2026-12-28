@@ -194,7 +194,7 @@ class FailureLogs {
       ..writeln('Phase:     tearDownAll')
       ..writeln('Status:    FAILED')
       ..writeln('Timestamp: ${now().toIso8601String()}')
-      ..writeln('Rerun:     hottest $testFile')
+      ..writeln('Rerun:     ${_rerunCommand(testFile, '')}')
       ..writeln()
       ..writeln('--- Errors ---')
       ..writeln(errors.isEmpty ? '(none)' : errors.join('\n\n').trimRight());
@@ -213,7 +213,7 @@ class FailureLogs {
       ..writeln('Status:    WORKER CRASHED (exit code ${first.exitCode})$times')
       ..writeln('Note:      The results of its tests stand.')
       ..writeln('Timestamp: ${now().toIso8601String()}')
-      ..writeln('Rerun:     hottest $testFile')
+      ..writeln('Rerun:     ${_rerunCommand(testFile, '')}')
       ..writeln()
       ..writeln('--- Worker Log ---')
       ..writeln(_formatOutput(first.log));
@@ -249,12 +249,11 @@ class FailureLogs {
   }
 
   static String _rerunCommand(String file, String name) {
-    if (name.isEmpty) {
-      return 'hottest $file';
-    }
-    final escaped = name.replaceAll("'", r"'\''");
-    return "hottest $file -n '$escaped'";
+    final path = RegExp(r'^[\w./\\-]+$').hasMatch(file) ? file : _quoted(file);
+    return name.isEmpty ? 'hottest $path' : 'hottest $path -n ${_quoted(name)}';
   }
+
+  static String _quoted(String text) => "'${text.replaceAll("'", r"'\''")}'";
 
   static String _displayPath(String path) => path.replaceAll(r'\', '/');
 

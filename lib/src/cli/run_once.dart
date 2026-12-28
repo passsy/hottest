@@ -280,9 +280,12 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         isStopping = true;
         try {
           clearScreen();
-          save(pool.finishedResults, {...takeTearDownFailures().keys, ...tearDownCrashes.map((it) => it.file)});
           stdout.writeln(pool.describeStopped());
-          await Worker.killAll();
+          try {
+            save(pool.finishedResults, {...takeTearDownFailures().keys, ...tearDownCrashes.map((it) => it.file)});
+          } finally {
+            await Worker.killAll();
+          }
           await stdout.flush();
         } finally {
           exit(code);
@@ -419,7 +422,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   if (options.skipUnchanged) {
     final skipped = unchanged.skipped.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
     final state = overallStateText(
-      tests: results.length + unchanged.tests,
+      // A failed tearDownAll counts as a test, as in the summary.
+      tests: results.length + tearDownFailures.length + unchanged.tests,
       failing: failed - broken.length,
       unloaded: broken.length,
     );

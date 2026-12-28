@@ -486,10 +486,19 @@ class _ReadHashes {
     }
   });
 
-  bool _isTooNew(FileStat stat) => notAfter != null && !stat.modified.isBefore(notAfter!);
+  /// A file that was moved here keeps when it was modified.
+  bool _isTooNew(FileStat stat) =>
+      notAfter != null && !(stat.modified.isBefore(notAfter!) && stat.changed.isBefore(notAfter!));
+
+  /// Whether a symlink in [path] can lead elsewhere since [notAfter], which the
+  /// time of its directory tells.
+  bool _hasNewLink(String path) => notAfter != null && linksTo(path).any((it) => _isTooNew(File(it).parent.statSync()));
 
   String? _file(String path) {
     final real = realPath(path);
+    if (real != path && _hasNewLink(path)) {
+      return null;
+    }
     final state = _stateOf(real);
     // A symlink can lead somewhere else, where it looks the same.
     return state == null || real == path ? state : '$state $real';
@@ -526,7 +535,7 @@ class _ReadHashes {
     }
     bool isElsewhere(String real) => !_roots.any((it) => real == it || real.startsWith(withSeparator(it)));
     final realDirectory = realPath(path);
-    if (isElsewhere(realDirectory)) {
+    if (isElsewhere(realDirectory) || realDirectory != path && _hasNewLink(path)) {
       return null;
     }
     final entries = <String>[];

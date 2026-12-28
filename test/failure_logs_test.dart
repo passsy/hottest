@@ -181,6 +181,8 @@ void main() {
       expect(content, contains('It passed alone.'));
       expect(content, contains('  view.physicalSize: 1 instead of 2'));
       expect(content, contains('Rerun:     hottest test/a_test.dart\n'));
+      final spaced = logs.writeTearDownFailure(testFile: 'test/my dir/a_test.dart', errors: ['no'])!;
+      expect(File(spaced).readAsStringSync(), contains("Rerun:     hottest 'test/my dir/a_test.dart'\n"));
     });
 
     test('keeps the name of a test file deep in folders', () {
