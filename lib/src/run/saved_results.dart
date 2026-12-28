@@ -487,6 +487,10 @@ class _ReadHashes {
   });
 
   /// A file that was moved here keeps when it was modified.
+  ///
+  /// shortcut: not noticed when a whole directory is swapped for an older one
+  /// during the run, or a single file on Windows, which keeps both times. Check
+  /// the directories above when that matters.
   bool _isTooNew(FileStat stat) =>
       notAfter != null && !(stat.modified.isBefore(notAfter!) && stat.changed.isBefore(notAfter!));
 
@@ -553,6 +557,9 @@ class _ReadHashes {
           continue;
         }
         final real = realPath(entity.path);
+        if (real != entity.path && _hasNewLink(entity.path)) {
+          return null;
+        }
         if (isElsewhere(real)) {
           return null;
         }
