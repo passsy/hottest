@@ -8,9 +8,7 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
-final hottestEntry = File('bin/hottest.dart').absolute.path;
-final _hottestRoot = Directory.current.absolute.path;
-final _hottestPackages = File('.dart_tool/package_config.json').absolute.path;
+import 'hottest_binary.dart';
 
 /// The `flutter` executable that creates Flutter fixtures, from
 /// `FLUTTER_ROOT` or the PATH, null without a Flutter SDK.
@@ -33,14 +31,54 @@ Object get skipWithoutFlutter {
   return false;
 }
 
+/// Runs a command in a terminal of its own, which stdin and stdout lead to.
+const _terminal = '''
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
+
+m, s = pty.openpty()
+fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+def control():
+    # Ctrl+C only interrupts the processes of a controlling terminal.
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True, preexec_fn=control)
+try:
+    os.close(s)
+    inputs = [m, 0]
+    while True:
+        ready, _, _ = select.select(inputs, [], [])
+        if 0 in ready:
+            data = os.read(0, 4096)
+            if data:
+                os.write(m, data)
+            else:
+                inputs.remove(0)
+        if m in ready:
+            try:
+                data = os.read(m, 4096)
+            except OSError: # The end, on Linux.
+                break
+            if not data:
+                break
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+    sys.exit(p.wait())
+finally:
+    # Also the compiler and the workers of hottest.
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+''';
+
 /// A project in a temp directory, with a cache of its own for hottest.
 class Fixture {
   Fixture._(this.temp, this.root, this.cache, this.hottest);
 
   final Directory temp;
 
-  /// hottest compiled to a kernel, which starts in a few hundred
-  /// milliseconds, where bin/hottest.dart compiles for seconds on every run.
+  /// The path of [HottestBinary].
   final String hottest;
 
   /// The project, symlinks resolved, as hottest sees its cwd.
@@ -52,36 +90,6 @@ class Fixture {
     final root = (Directory('${temp.path}/fixture')..createSync()).resolveSymbolicLinksSync();
     final cache = (Directory('${temp.path}/cache')..createSync()).resolveSymbolicLinksSync();
     return (temp: temp, root: root, cache: cache);
-  }
-
-  /// Compiled once for all fixtures of a test file.
-  static final Future<String> _hottest = _compileHottest();
-
-  static Future<String> _compileHottest() async {
-    final directory = Directory('$_hottestRoot/build/e2e')..createSync(recursive: true);
-    // Nothing tells when the last test is done, so the next run cleans up.
-    for (final kernel in directory.listSync().whereType<File>().where((it) => it.path.endsWith('.dill'))) {
-      try {
-        if (DateTime.now().difference(kernel.lastModifiedSync()) > const Duration(hours: 1)) {
-          kernel.deleteSync();
-        }
-      } on FileSystemException {
-        // Another test file deleted it.
-      }
-    }
-    final kernel = '${directory.path}/hottest_${pid}_${DateTime.now().microsecondsSinceEpoch}.dill';
-    final result = await Process.run(Platform.resolvedExecutable, [
-      'compile',
-      'kernel',
-      '--packages=$_hottestPackages',
-      hottestEntry,
-      '-o',
-      kernel,
-    ]);
-    if (result.exitCode != 0) {
-      throw StateError('Compiling hottest failed:\n${result.stdout}\n${result.stderr}');
-    }
-    return kernel;
   }
 
   /// Deletes [temp] of a fixture whose setup failed.
@@ -97,7 +105,7 @@ class Fixture {
   /// with `flutter pub get --offline` from the packages the SDK pinned.
   static Future<Fixture> flutter(String prefix) async {
     final (:temp, :root, :cache) = _dirs(prefix);
-    final hottest = _hottest;
+    final hottest = HottestBinary.path;
     try {
       return await _flutter(root, cache, temp, hottest);
     } catch (_) {
@@ -159,7 +167,7 @@ dev_dependencies:
   /// reuses the package config of hottest's checkout, which has test.
   static Future<Fixture> dart(String prefix) async {
     final (:temp, :root, :cache) = _dirs(prefix);
-    final hottest = _hottest;
+    final hottest = HottestBinary.path;
     try {
       return await _dart(root, cache, temp, hottest);
     } catch (_) {
@@ -169,7 +177,7 @@ dev_dependencies:
   }
 
   static Future<Fixture> _dart(String root, String cache, Directory temp, Future<String> hottest) async {
-    final sourceConfigFile = File(_hottestPackages);
+    final sourceConfigFile = File(HottestBinary.packages);
     final sourceConfigDir = sourceConfigFile.parent.uri;
     final config = jsonDecode(sourceConfigFile.readAsStringSync()) as Map<String, dynamic>;
     final packages = [
@@ -216,8 +224,7 @@ dev_dependencies:
       'XDG_CACHE_HOME': cache,
       'LOCALAPPDATA': cache,
       'HOTTEST_NO_UPDATE_CHECK': '1',
-      // Where the kernel finds the sources it writes into the project.
-      'HOTTEST_ROOT': _hottestRoot,
+      ...HottestBinary.environment,
     };
   }
 
@@ -304,7 +311,7 @@ void main() => test('none', () {
     final report = File('$root/report_${DateTime.now().microsecondsSinceEpoch}.json');
     final result = await Process.run(
       Platform.resolvedExecutable,
-      ['--packages=$_hottestPackages', hottest, '--file-reporter=json:${report.path}', ...args],
+      _command(['--file-reporter=json:${report.path}', ...args]),
       workingDirectory: root,
       environment: {...environment, ...extraEnvironment},
       // hottest prints UTF-8, like ⚠, which the code page of Windows garbles.
@@ -353,13 +360,41 @@ void main() => test('none', () {
     );
   }
 
-  /// Starts `hottest --watch` with [args], killed at the end of the test.
-  Future<WatchSession> watch(List<String> args) async {
-    final process = await Process.start(
-      Platform.resolvedExecutable,
-      ['--packages=$_hottestPackages', hottest, '--watch', ...args],
+  /// What `dart` runs hottest with.
+  List<String> _command(List<String> args) => ['--packages=${HottestBinary.packages}', hottest, ...args];
+
+  /// What `python3` runs hottest in a terminal with.
+  List<String> _terminalCommand(List<String> args) {
+    return ['-c', _terminal, Platform.resolvedExecutable, ..._command(args)];
+  }
+
+  /// Without CI, which makes hottest print as if there was no terminal.
+  Map<String, String> get _terminalEnvironment => {...environment, 'TERM': 'xterm-256color'}..remove('CI');
+
+  /// Runs hottest once in a terminal, which Windows can't.
+  Future<({int exitCode, String output})> runInTerminal(List<String> args) async {
+    final result = await Process.run(
+      'python3',
+      _terminalCommand(args),
       workingDirectory: root,
-      environment: environment,
+      environment: _terminalEnvironment,
+      includeParentEnvironment: false,
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    return (exitCode: result.exitCode, output: '${result.stdout}${result.stderr}');
+  }
+
+  /// Starts `hottest --watch` with [args], killed at the end of the test.
+  ///
+  /// Windows can't run it [inTerminal].
+  Future<WatchSession> watch(List<String> args, {bool inTerminal = false}) async {
+    final process = await Process.start(
+      inTerminal ? 'python3' : Platform.resolvedExecutable,
+      inTerminal ? _terminalCommand(['--watch', ...args]) : _command(['--watch', ...args]),
+      workingDirectory: root,
+      environment: inTerminal ? _terminalEnvironment : environment,
+      includeParentEnvironment: !inTerminal,
     );
     final session = WatchSession._(process, this);
     addTearDown(session._kill);
@@ -411,6 +446,10 @@ class WatchSession {
     _process.stdin.done.ignore();
     final stdoutDone = _process.stdout
         .transform(utf8.decoder)
+        .map((chunk) {
+          _raw.write(chunk);
+          return chunk;
+        })
         .transform(const LineSplitter())
         .listen(collect)
         .asFuture<void>();
@@ -432,6 +471,7 @@ class WatchSession {
   final Process _process;
   final Fixture _fixture;
   final _lines = <String>[];
+  final _raw = StringBuffer();
   int? _exitCode;
 
   /// The exit code, once [log] is complete.
@@ -449,6 +489,9 @@ class WatchSession {
   var _cursor = 0;
 
   String get log => _lines.join('\n');
+
+  /// All of stdout, with the escape codes and line ends that [log] splits.
+  String get raw => _raw.toString();
 
   /// The next line that contains [pattern], after the last one this
   /// returned. Fails the test when none comes.
@@ -527,9 +570,20 @@ class WatchSession {
   /// Sends [signal] and returns the exit code, once [log] is complete.
   Future<int> signal(ProcessSignal signal) {
     _process.kill(signal);
+    return _exitAfter('$signal');
+  }
+
+  /// Presses Ctrl+C in a terminal and returns the exit code, once [log] is
+  /// complete.
+  Future<int> interrupt() {
+    _process.stdin.write('\x03');
+    return _exitAfter('Ctrl+C');
+  }
+
+  Future<int> _exitAfter(String action) {
     return _exited.future.timeout(
       const Duration(seconds: 30),
-      onTimeout: () => fail('$signal did not end hottest --watch:\n$log'),
+      onTimeout: () => fail('$action did not end hottest --watch'),
     );
   }
 
@@ -540,11 +594,15 @@ class WatchSession {
       return;
     }
     send('q');
-    try {
-      await _process.exitCode.timeout(const Duration(seconds: 10));
-    } on TimeoutException {
-      _process.kill(ProcessSignal.sigkill);
-      await _process.exitCode;
+    // In a terminal, only SIGTERM also ends what runs in it.
+    for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigkill]) {
+      try {
+        await _process.exitCode.timeout(const Duration(seconds: 10));
+        return;
+      } on TimeoutException {
+        _process.kill(signal);
+      }
     }
+    await _process.exitCode;
   }
 }
