@@ -679,7 +679,8 @@ Future<({String? filter, bool restart})> _watchSession(
     if (!isInterrupted && (isLog || ranFiles.isNotEmpty)) {
       final ranPaths = {for (final file in ranFiles) ?testPaths[file]};
       for (final path in changed) {
-        if (compiled.containsKey(path) && _contentOf(path) == compiled[path]) continue;
+        // One that did not compile runs once it does, also when it is undone.
+        if (!pending.contains(path) && compiled.containsKey(path) && _contentOf(path) == compiled[path]) continue;
         // The log says done only when no change waits, also for other tests.
         if (isLog) {
           outdated.add(_relative(path));
