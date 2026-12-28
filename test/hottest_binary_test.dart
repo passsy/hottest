@@ -50,6 +50,23 @@ void main() {
     expect(kernel.readAsStringSync(), 'kernel');
   });
 
+  test('leaves the marker and the kernel of one that took over', () async {
+    final kernel = kernelInTemp();
+    final marker = File('${kernel.path}.compiling');
+
+    await HottestBinary(
+      kernel,
+      // Without an output, moving it to the kernel fails.
+      compile: (_) async {
+        marker.writeAsStringSync('another');
+        kernel.writeAsStringSync('kernel of another');
+      },
+    ).get();
+
+    expect(marker.readAsStringSync(), 'another');
+    expect(kernel.readAsStringSync(), 'kernel of another');
+  });
+
   test('a failed compile throws and leaves the next one free to start', () async {
     final kernel = kernelInTemp();
 

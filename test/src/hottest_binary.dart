@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:hottest/src/package_kernels.dart';
 
@@ -37,7 +38,14 @@ class HottestBinary {
   /// runs its test files in one process, which shares its locks.
   File get _compiling => File('${kernel.path}.compiling');
 
+  /// What [_compiling] contains while it is ours, unique among the isolates of
+  /// a process too.
+  final String _token = '$pid.${DateTime.now().microsecondsSinceEpoch}.${Random().nextInt(1 << 32)}';
+
   /// Compiles [kernel], or waits for the one who already does.
+  ///
+  /// Two can still compile at once, when both take over from one that was
+  /// killed. That only costs time, as both write the same kernel.
   Future<File> get() async {
     kernel.parent.createSync(recursive: true);
     final waited = Stopwatch()..start();
@@ -55,7 +63,9 @@ class HottestBinary {
           await _compile();
         }
       } finally {
-        _deleteIfExists(_compiling);
+        if (_isOurs()) {
+          _deleteIfExists(_compiling);
+        }
       }
     }
     return kernel;
@@ -66,6 +76,17 @@ class HottestBinary {
     try {
       kernel.setLastModifiedSync(DateTime.now());
       return true;
+    } on FileSystemException {
+      // Windows can refuse it for a kernel that runs.
+      return kernel.existsSync();
+    }
+  }
+
+  /// False once another one took over, which only happens when this one did not
+  /// renew [_compiling] in time.
+  bool _isOurs() {
+    try {
+      return _compiling.readAsStringSync() == _token;
     } on FileSystemException {
       return false;
     }
@@ -78,7 +99,9 @@ class HottestBinary {
       _deleteIfExists(_compiling);
     }
     try {
-      _compiling.createSync(exclusive: true);
+      _compiling
+        ..createSync(exclusive: true)
+        ..writeAsStringSync(_token);
       return true;
     } on FileSystemException {
       return false;
@@ -88,16 +111,26 @@ class HottestBinary {
   Future<void> _compile() async {
     final renew = Timer.periodic(abandonedAfter ~/ 10, (_) {
       try {
-        _compiling.writeAsStringSync('$pid');
+        if (_isOurs()) {
+          _compiling.writeAsStringSync(_token);
+        }
       } on FileSystemException {
         // The next time.
       }
     });
     // Nobody may run a half written file.
-    final partial = File('${kernel.path}.$pid.${DateTime.now().microsecondsSinceEpoch}');
+    final partial = File('${kernel.path}.$_token');
     try {
       await compile(partial.path);
-      partial.renameSync(kernel.path);
+      try {
+        partial.renameSync(kernel.path);
+      } on FileSystemException {
+        // Another one was faster, and Windows does not replace a kernel that
+        // already runs.
+        if (!kernel.existsSync()) {
+          rethrow;
+        }
+      }
     } finally {
       renew.cancel();
       _deleteIfExists(partial);
@@ -116,7 +149,7 @@ class HottestBinary {
     ]);
     final binary = HottestBinary(File('$root/build/e2e/hottest_$key.dill'), compile: _compileHottest);
     final kernel = await binary.get();
-    _deleteOld(kernel.parent);
+    _deleteOld(kernel.parent, keep: kernel);
     return kernel.path;
   }
 
@@ -135,8 +168,11 @@ class HottestBinary {
   }
 
   /// Deletes the kernels of earlier sources, unless a run can still use them.
-  static void _deleteOld(Directory directory) {
+  static void _deleteOld(Directory directory, {required File keep}) {
     for (final file in directory.listSync().whereType<File>()) {
+      if (file.uri.pathSegments.last == keep.uri.pathSegments.last) {
+        continue;
+      }
       try {
         if (DateTime.now().difference(file.lastModifiedSync()) > const Duration(hours: 1)) {
           file.deleteSync();

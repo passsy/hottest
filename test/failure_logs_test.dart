@@ -11,7 +11,6 @@ import 'package:hottest/src/test_report.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
-import 'src/hottest_binary.dart';
 
 void main() {
   group('FailureLogs', () {
@@ -285,6 +284,7 @@ void main() {
     throw StateError('FIRST_ERROR');
   });
   test('fails twice', () => throw StateError('SECOND_ERROR'));
+  test('fails twice', () {});
 }
 ''')
       ..write('test/tear_down_test.dart', '''
@@ -293,8 +293,16 @@ void main() {
   tearDownAll(() => throw StateError('TEAR_DOWN_ERROR'));
   test('passes', () {});
 }
+''')
+      ..write('test/crash_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  tearDownAll(() => exit(3));
+  test('passes', () {});
+}
 ''');
-    final run = await _runInPty(fixture);
+    final run = await fixture.runInTerminal(['--workers=1']);
     final printed = _onScreen(run.output);
     expect(run.exitCode, 1, reason: printed);
 
@@ -313,20 +321,90 @@ void main() {
 
     expect(
       logs.entries,
-      allOf(
+      allOf([
         logOf('same_test', ['FIRST_ERROR', 'FIRST_OUTPUT']),
         logOf('same_test', ['SECOND_ERROR']),
         logOf('same_test', ['FAILED ON RECHECK', 'FIRST_ERROR'], recheck: true),
+        logOf('same_test', ['FAILED ON RECHECK', 'SECOND_ERROR'], recheck: true),
         logOf('tear_down_test', ['TEAR_DOWN_ERROR']),
+        logOf('crash_test', ['WORKER CRASHED (exit code 3)']),
         logOf('flaky_test', ['FLAKY_ERROR']),
         logOf('flaky_test', ['FLAKY (passed on recheck)', 'Original:  build/hottest/failures/'], recheck: true),
-      ),
+      ]),
       reason: printed,
     );
     for (final name in logs.keys) {
       expect(printed, contains('build/hottest/failures/$name'));
     }
     expect(printed, isNot(anyOf(contains('_ERROR'), contains('FIRST_OUTPUT'))));
+
+    // Where it can't write logs, the run still ends, and prints the errors.
+    Directory('${fixture.root}/build/hottest/failures').deleteSync(recursive: true);
+    fixture.write('build/hottest/failures', 'not a folder');
+    final unwritable = await fixture.runInTerminal(['--workers=1', 'test/same_test.dart']);
+    final onScreen = _onScreen(unwritable.output);
+    expect(unwritable.exitCode, 1, reason: onScreen);
+    expect(
+      onScreen,
+      allOf(contains('FIRST_ERROR'), contains('FIRST_OUTPUT'), contains('SECOND_ERROR'), contains('2 failed')),
+    );
+  });
+
+  test('--watch deletes the logs of what no longer fails, and keeps the others', testOn: 'posix', () async {
+    final fixture = await Fixture.dart('hottest_tty_watch_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('build/hottest/failures/of_an_earlier_run.log', '')
+      ..write('test/fail_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  tearDownAll(() => throw StateError('TEAR_DOWN_ERROR'));
+  test('fixed', () => throw StateError('FIXED_ERROR'));
+  test('removed', () => throw StateError('REMOVED_ERROR'));
+}
+''')
+      ..write('test/crash_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  tearDownAll(() => exit(3));
+  test('passes', () {});
+}
+''');
+    List<String> logs() {
+      return [
+        for (final file in Directory('${fixture.root}/build/hottest/failures').listSync().whereType<File>())
+          if (!file.path.endsWith('.recheck.log')) file.readAsStringSync(),
+      ];
+    }
+
+    final watch = await fixture.watch(['--workers=1'], inTerminal: true);
+    await watch.next('Watching fixture (');
+    expect(
+      logs(),
+      unorderedEquals([
+        contains('FIXED_ERROR'),
+        contains('REMOVED_ERROR'),
+        contains('TEAR_DOWN_ERROR'),
+        contains('WORKER CRASHED'),
+      ]),
+    );
+    expect(watch.log, isNot(contains('_ERROR')));
+
+    fixture.write('test/fail_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('fixed', () {});
+''');
+    await watch.next('  (filter: all)');
+    expect(logs(), [contains('WORKER CRASHED')]);
+
+    fixture.write('test/crash_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('passes', () {});
+''');
+    await watch.next('  (filter: all)');
+    expect(Directory('${fixture.root}/build/hottest/failures').listSync(), isEmpty);
+    expect(await watch.quit(), 0);
   });
 }
 
@@ -351,40 +429,6 @@ String _onScreen(String output) {
     }
   }
   return lines.join('\n');
-}
-
-const _ptyHelper = '''
-import fcntl, os, pty, struct, subprocess, sys, termios
-
-m, s = pty.openpty()
-fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True)
-os.close(s)
-while True:
-    try:
-        data = os.read(m, 4096)
-    except OSError: # The end, on Linux.
-        break
-    if not data:
-        break
-    sys.stdout.buffer.write(data)
-sys.stdout.flush()
-sys.exit(p.wait())
-''';
-
-/// Runs hottest on [fixture] in a terminal of its own.
-Future<({int exitCode, String output})> _runInPty(Fixture fixture) async {
-  final result = await Process.run(
-    'python3',
-    ['-c', _ptyHelper, Platform.resolvedExecutable, ...await HottestBinary.command, '--workers=1'],
-    workingDirectory: fixture.root,
-    // Without CI, which the parent can have.
-    environment: {...fixture.environment, 'TERM': 'xterm-256color'}..remove('CI'),
-    includeParentEnvironment: false,
-    stdoutEncoding: utf8,
-    stderrEncoding: utf8,
-  );
-  return (exitCode: result.exitCode, output: '${result.stdout}${result.stderr}');
 }
 
 class _BufferSink implements Stdout {

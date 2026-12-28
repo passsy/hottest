@@ -31,6 +31,43 @@ Object get skipWithoutFlutter {
   return false;
 }
 
+/// Runs a command in a terminal of its own, which stdin and stdout lead to.
+const _terminal = '''
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
+
+m, s = pty.openpty()
+fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True, start_new_session=True)
+try:
+    os.close(s)
+    inputs = [m, 0]
+    while True:
+        ready, _, _ = select.select(inputs, [], [])
+        if 0 in ready:
+            data = os.read(0, 4096)
+            if data:
+                os.write(m, data)
+            else:
+                inputs.remove(0)
+        if m in ready:
+            try:
+                data = os.read(m, 4096)
+            except OSError: # The end, on Linux.
+                break
+            if not data:
+                break
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+    sys.exit(p.wait())
+finally:
+    # Also the compiler and the workers of hottest.
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+''';
+
 /// A project in a temp directory, with a cache of its own for hottest.
 class Fixture {
   Fixture._(this.temp, this.root, this.cache, this.hottest);
@@ -270,7 +307,7 @@ void main() => test('none', () {
     final report = File('$root/report_${DateTime.now().microsecondsSinceEpoch}.json');
     final result = await Process.run(
       Platform.resolvedExecutable,
-      ['--packages=${HottestBinary.packages}', hottest, '--file-reporter=json:${report.path}', ...args],
+      _command(['--file-reporter=json:${report.path}', ...args]),
       workingDirectory: root,
       environment: {...environment, ...extraEnvironment},
       // hottest prints UTF-8, like ⚠, which the code page of Windows garbles.
@@ -319,13 +356,41 @@ void main() => test('none', () {
     );
   }
 
-  /// Starts `hottest --watch` with [args], killed at the end of the test.
-  Future<WatchSession> watch(List<String> args) async {
-    final process = await Process.start(
-      Platform.resolvedExecutable,
-      ['--packages=${HottestBinary.packages}', hottest, '--watch', ...args],
+  /// What `dart` runs hottest with.
+  List<String> _command(List<String> args) => ['--packages=${HottestBinary.packages}', hottest, ...args];
+
+  /// What `python3` runs hottest in a terminal with.
+  List<String> _terminalCommand(List<String> args) {
+    return ['-c', _terminal, Platform.resolvedExecutable, ..._command(args)];
+  }
+
+  /// Without CI, which makes hottest print as if there was no terminal.
+  Map<String, String> get _terminalEnvironment => {...environment, 'TERM': 'xterm-256color'}..remove('CI');
+
+  /// Runs hottest once in a terminal, which Windows can't.
+  Future<({int exitCode, String output})> runInTerminal(List<String> args) async {
+    final result = await Process.run(
+      'python3',
+      _terminalCommand(args),
       workingDirectory: root,
-      environment: environment,
+      environment: _terminalEnvironment,
+      includeParentEnvironment: false,
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    return (exitCode: result.exitCode, output: '${result.stdout}${result.stderr}');
+  }
+
+  /// Starts `hottest --watch` with [args], killed at the end of the test.
+  ///
+  /// Windows can't run it [inTerminal].
+  Future<WatchSession> watch(List<String> args, {bool inTerminal = false}) async {
+    final process = await Process.start(
+      inTerminal ? 'python3' : Platform.resolvedExecutable,
+      inTerminal ? _terminalCommand(['--watch', ...args]) : _command(['--watch', ...args]),
+      workingDirectory: root,
+      environment: inTerminal ? _terminalEnvironment : environment,
+      includeParentEnvironment: !inTerminal,
     );
     final session = WatchSession._(process, this);
     addTearDown(session._kill);
@@ -494,11 +559,15 @@ class WatchSession {
       return;
     }
     send('q');
-    try {
-      await _process.exitCode.timeout(const Duration(seconds: 10));
-    } on TimeoutException {
-      _process.kill(ProcessSignal.sigkill);
-      await _process.exitCode;
+    // In a terminal, only SIGTERM also ends what runs in it.
+    for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigkill]) {
+      try {
+        await _process.exitCode.timeout(const Duration(seconds: 10));
+        return;
+      } on TimeoutException {
+        _process.kill(signal);
+      }
     }
+    await _process.exitCode;
   }
 }
