@@ -8,9 +8,7 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
-final hottestEntry = File('bin/hottest.dart').absolute.path;
-final _hottestRoot = Directory.current.absolute.path;
-final _hottestPackages = File('.dart_tool/package_config.json').absolute.path;
+import 'hottest_binary.dart';
 
 /// The `flutter` executable that creates Flutter fixtures, from
 /// `FLUTTER_ROOT` or the PATH, null without a Flutter SDK.
@@ -39,8 +37,7 @@ class Fixture {
 
   final Directory temp;
 
-  /// hottest compiled to a kernel, which starts in a few hundred
-  /// milliseconds, where bin/hottest.dart compiles for seconds on every run.
+  /// The path of [HottestBinary].
   final String hottest;
 
   /// The project, symlinks resolved, as hottest sees its cwd.
@@ -52,36 +49,6 @@ class Fixture {
     final root = (Directory('${temp.path}/fixture')..createSync()).resolveSymbolicLinksSync();
     final cache = (Directory('${temp.path}/cache')..createSync()).resolveSymbolicLinksSync();
     return (temp: temp, root: root, cache: cache);
-  }
-
-  /// Compiled once for all fixtures of a test file.
-  static final Future<String> _hottest = _compileHottest();
-
-  static Future<String> _compileHottest() async {
-    final directory = Directory('$_hottestRoot/build/e2e')..createSync(recursive: true);
-    // Nothing tells when the last test is done, so the next run cleans up.
-    for (final kernel in directory.listSync().whereType<File>().where((it) => it.path.endsWith('.dill'))) {
-      try {
-        if (DateTime.now().difference(kernel.lastModifiedSync()) > const Duration(hours: 1)) {
-          kernel.deleteSync();
-        }
-      } on FileSystemException {
-        // Another test file deleted it.
-      }
-    }
-    final kernel = '${directory.path}/hottest_${pid}_${DateTime.now().microsecondsSinceEpoch}.dill';
-    final result = await Process.run(Platform.resolvedExecutable, [
-      'compile',
-      'kernel',
-      '--packages=$_hottestPackages',
-      hottestEntry,
-      '-o',
-      kernel,
-    ]);
-    if (result.exitCode != 0) {
-      throw StateError('Compiling hottest failed:\n${result.stdout}\n${result.stderr}');
-    }
-    return kernel;
   }
 
   /// Deletes [temp] of a fixture whose setup failed.
@@ -97,7 +64,7 @@ class Fixture {
   /// with `flutter pub get --offline` from the packages the SDK pinned.
   static Future<Fixture> flutter(String prefix) async {
     final (:temp, :root, :cache) = _dirs(prefix);
-    final hottest = _hottest;
+    final hottest = HottestBinary.path;
     try {
       return await _flutter(root, cache, temp, hottest);
     } catch (_) {
@@ -159,7 +126,7 @@ dev_dependencies:
   /// reuses the package config of hottest's checkout, which has test.
   static Future<Fixture> dart(String prefix) async {
     final (:temp, :root, :cache) = _dirs(prefix);
-    final hottest = _hottest;
+    final hottest = HottestBinary.path;
     try {
       return await _dart(root, cache, temp, hottest);
     } catch (_) {
@@ -169,7 +136,7 @@ dev_dependencies:
   }
 
   static Future<Fixture> _dart(String root, String cache, Directory temp, Future<String> hottest) async {
-    final sourceConfigFile = File(_hottestPackages);
+    final sourceConfigFile = File(HottestBinary.packages);
     final sourceConfigDir = sourceConfigFile.parent.uri;
     final config = jsonDecode(sourceConfigFile.readAsStringSync()) as Map<String, dynamic>;
     final packages = [
@@ -216,8 +183,7 @@ dev_dependencies:
       'XDG_CACHE_HOME': cache,
       'LOCALAPPDATA': cache,
       'HOTTEST_NO_UPDATE_CHECK': '1',
-      // Where the kernel finds the sources it writes into the project.
-      'HOTTEST_ROOT': _hottestRoot,
+      ...HottestBinary.environment,
     };
   }
 
@@ -304,7 +270,7 @@ void main() => test('none', () {
     final report = File('$root/report_${DateTime.now().microsecondsSinceEpoch}.json');
     final result = await Process.run(
       Platform.resolvedExecutable,
-      ['--packages=$_hottestPackages', hottest, '--file-reporter=json:${report.path}', ...args],
+      ['--packages=${HottestBinary.packages}', hottest, '--file-reporter=json:${report.path}', ...args],
       workingDirectory: root,
       environment: {...environment, ...extraEnvironment},
       // hottest prints UTF-8, like ⚠, which the code page of Windows garbles.
@@ -357,7 +323,7 @@ void main() => test('none', () {
   Future<WatchSession> watch(List<String> args) async {
     final process = await Process.start(
       Platform.resolvedExecutable,
-      ['--packages=$_hottestPackages', hottest, '--watch', ...args],
+      ['--packages=${HottestBinary.packages}', hottest, '--watch', ...args],
       workingDirectory: root,
       environment: environment,
     );
