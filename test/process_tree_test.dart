@@ -53,6 +53,8 @@ Future<void> main(List<String> args) async {
     for (final pid in pids) {
       Process.killPid(pid, ProcessSignal.sigint);
     }
+    // hottest can notice the exit of the worker first.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(await watch.signal(ProcessSignal.sigint), 130, reason: watch.log);
     expect(watch.log, isNot(contains('exited with')));
     await _expectGone(pids);
