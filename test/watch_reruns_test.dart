@@ -306,24 +306,24 @@ import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
 
 void main() => test('a', () async {
-  final waits = File('waits').existsSync();
-  if (waits) File('waits').deleteSync();
-  recordRun('a \$waits');
-  if (waits) await Future<void>.delayed(const Duration(seconds: 25));
+  final waits = File('build/waits');
+  if (!waits.existsSync()) return;
+  final round = waits.readAsStringSync();
+  waits.deleteSync();
+  recordRun('waits \$round');
+  await Future<void>.delayed(const Duration(seconds: 25));
 });
 ''')
-      ..write('waits', '');
+      ..write('build/waits', '1');
     final watch = await fixture.watch(['--workers=1']);
-    await _waitForRun(fixture, watch, 'a true');
+    await _waitForRun(fixture, watch, 'waits 1');
     fixture.write('pubspec.lock', 'packages: {} # 1\n');
     await watch.next('pubspec.lock changed, restarting.');
     await watch.nextSummary(passed: 1);
 
-    fixture
-      ..runCounts()
-      ..write('waits', '');
+    fixture.write('build/waits', '2');
     watch.send('');
-    await _waitForRun(fixture, watch, 'a true');
+    await _waitForRun(fixture, watch, 'waits 2');
     fixture.write('pubspec.lock', 'packages: {} # 2\n');
     await watch.next('pubspec.lock changed, restarting.');
     await watch.nextSummary(passed: 1);
