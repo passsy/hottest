@@ -1400,9 +1400,11 @@ Future<({String? filter, bool restart})> _watchSession(
   if (File(lockfilePath).absolute.parent.path != Directory.current.path) {
     subscriptions.add(Directory.current.watch().listen(onDependencies));
   }
+  // Absolute, as Linux names the files of a directory by the path of its first
+  // watch, also for the watches of onChange.
   subscriptions
-    ..add(File(lockfilePath).parent.watch().listen(onDependencies))
-    ..add(File(packageConfigPath).parent.watch().listen(onDependencies));
+    ..add(File(lockfilePath).absolute.parent.watch().listen(onDependencies))
+    ..add(File(packageConfigPath).absolute.parent.watch().listen(onDependencies));
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');
