@@ -36,7 +36,7 @@ void main() {
 
     expect(contents, everyElement('kernel'));
     expect(compiles, 1);
-    expect(kernel.parent.listSync().map((it) => it.path), [kernel.path]);
+    expect(kernel.parent.listSync().map((it) => it.uri.pathSegments.last), ['hottest.dill']);
   });
 
   test('takes over from a compile that was killed', () async {
