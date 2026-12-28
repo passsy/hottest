@@ -646,8 +646,8 @@ class LiveState {
   /// How many tests of a file each worker slot finished.
   final slotDone = <({int slot, String file}), int>{};
 
-  void finishTest(int slot, String file, TestOutcome outcome) {
-    timeline?.finish(slot, outcome);
+  void finishTest(int slot, String file, TestOutcome outcome, {required int ms}) {
+    timeline?.finish(slot, outcome, ms: ms);
     fileDone[file] = (fileDone[file] ?? 0) + 1;
     final own = (slot: slot, file: file);
     slotDone[own] = (slotDone[own] ?? 0) + 1;
@@ -749,7 +749,7 @@ bool _isSlow(Duration took) => took > const Duration(seconds: 5);
 
 const _slowNote = ' (slow)';
 
-/// The lines of the live view, each at most [width] visible characters.
+/// The lines of the live view, each at most [width] columns.
 List<String> renderLiveView(
   LiveState state, {
   required int width,
@@ -949,7 +949,7 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
     final (shown, note) = [
       if (slow) ...[(name, _slowNote), (short, _slowNote)],
       (name, ''),
-    ].firstWhere((it) => it.$1.length + it.$2.length <= fileWidth, orElse: () => (short, ''));
+    ].firstWhere((it) => visibleLength(it.$1) + it.$2.length <= fileWidth, orElse: () => (short, ''));
     final display = note.isEmpty ? shown : '$shown$_dim$note';
     final bar = test == null || test.recheck ? ' ' * barWidth : progressBar(done, size, barWidth, failed: false);
     final fraction = test == null
@@ -1030,8 +1030,16 @@ String formatDuration(Duration duration) {
 final _escape = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
 final _escapeOrCharacter = RegExp(r'\x1B\[[0-9;]*[A-Za-z]|.', unicode: true, dotAll: true);
 
-/// The length of [text] without ANSI escapes.
-int visibleLength(String text) => text.replaceAll(_escape, '').runes.length;
+/// How many columns [text] takes in a terminal, without ANSI escapes.
+int visibleLength(String text) {
+  var cells = 0;
+  int? previous;
+  for (final rune in text.replaceAll(_escape, '').runes) {
+    cells += _cellsAfter(previous, rune);
+    previous = rune;
+  }
+  return cells;
+}
 
 /// How many rows [line] takes in a terminal with [columns]. One when those are
 /// unknown, zero or less: a row too many would erase what is above.
@@ -1041,16 +1049,16 @@ int terminalRows(String line, int columns) {
   }
   int rows = 1;
   int column = 0;
-  bool isJoined = false;
+  int? previous;
   for (final rune in line.runes) {
     if (rune == 0x09) {
       // The next tab stop, a tab never starts a new row.
       column = min(columns - 1, (column ~/ 8 + 1) * 8);
-      isJoined = false;
+      previous = rune;
       continue;
     }
-    final cells = isJoined ? 0 : _cellsOf(rune);
-    isJoined = rune == _zeroWidthJoiner;
+    final cells = _cellsAfter(previous, rune);
+    previous = rune;
     if (column > 0 && column + cells > columns) {
       rows++;
       column = 0;
@@ -1060,7 +1068,9 @@ int terminalRows(String line, int columns) {
   return rows;
 }
 
-const _zeroWidthJoiner = 0x200D;
+/// Like [_cellsOf], but none for a [rune] that is joined to the one before, as
+/// in family emojis.
+int _cellsAfter(int? previous, int rune) => previous == 0x200D ? 0 : _cellsOf(rune);
 
 /// How many columns [rune] takes: none when it only changes the one before,
 /// two for East Asian characters and emojis. Only roughly, the marks of some
@@ -1076,24 +1086,28 @@ int _cellsOf(int rune) => switch (rune) {
   _ => 1,
 };
 
-/// [text] cut to [width] visible characters with an ellipsis, escapes kept.
+/// [text] cut to [width] columns with an ellipsis, escapes kept.
 String truncate(String text, int width) {
   if (visibleLength(text) <= width) {
     return text;
   }
   final buffer = StringBuffer();
   var visible = 0;
+  int? previous;
   for (final match in _escapeOrCharacter.allMatches(text)) {
     final token = match[0]!;
     if (token.startsWith('\x1B')) {
       buffer.write(token);
       continue;
     }
-    if (visible == width - 1) {
+    final rune = token.runes.first;
+    final cells = _cellsAfter(previous, rune);
+    if (visible + cells > width - 1) {
       break;
     }
+    previous = rune;
     buffer.write(token);
-    visible++;
+    visible += cells;
   }
   return '$buffer…$_reset';
 }

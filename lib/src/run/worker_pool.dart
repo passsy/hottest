@@ -909,7 +909,13 @@ class WorkerPool {
               lastIndexOnSlot[slot] = index;
               // The round trip, as thousands of tiny tests take mostly that.
               scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
-              live?.finishTest(slot, file, result.outcome);
+              live?.finishTest(
+                slot,
+                file,
+                result.outcome,
+                // A worker that crashed or hung tells no time.
+                ms: result.infraFailure ? roundTrip.elapsedMilliseconds : result.ms,
+              );
               String? failureLog;
               if (result.outcome == TestOutcome.failed) {
                 failureLog = failureLogs?.writeFailure(
