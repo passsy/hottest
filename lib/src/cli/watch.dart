@@ -432,18 +432,11 @@ Future<({String? filter, bool restart})> _watchSession(
 
   bool isSource(String path) => urisOf(path).any(compiler.sources.contains);
 
-  /// How to name a changed file that tests read. One they only find in a
-  /// directory says nothing to the user, the tests nowhere mention it.
-  String nameOfRead(ChangedRead read) {
-    final path = _relative(read.path);
-    if (!read.isInDirectory) {
-      return path;
-    }
-    final directory = Platform.isWindows && path.contains(r'\') ? withSeparator(path) : withSlash(path);
-    return 'file in $directory';
+  String nameOfRead(ChangedRead read, {bool capitalize = false}) {
+    return formatChangedRead(_relative(read.path), isInDirectory: read.isInDirectory, capitalize: capitalize);
   }
 
-  Set<String> namesOf(Iterable<ChangedRead> changed) => changed.map(nameOfRead).toSet();
+  Set<String> namesOf(Iterable<ChangedRead> changed) => {for (final read in changed) nameOfRead(read)};
 
   /// Runs the tests of [files], or all, that match the filter.
   ///
@@ -685,11 +678,8 @@ Future<({String? filter, bool restart})> _watchSession(
     declareAgain: redeclare,
     run: (files, changed) async {
       carriedFiles.clear();
-      logRun(
-        changed.isEmpty
-            ? 'Continuing the interrupted run'
-            : '${formatChangedNames(namesOf(changed))} changed'.replaceFirst(RegExp('^file in '), 'File in '),
-      );
+      final names = [for (final (index, read) in changed.indexed) nameOfRead(read, capitalize: index == 0)];
+      logRun(names.isEmpty ? 'Continuing the interrupted run' : '${formatChangedNames(names)} changed');
       // As in affectedBy, a new test can move others into this shard.
       await runAffected(options.totalShards > 1 ? null : files);
     },
