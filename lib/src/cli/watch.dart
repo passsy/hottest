@@ -199,11 +199,12 @@ bool isWatchRunning() {
 /// shortcut: a watch that starts during a run still clears them, give it a
 /// folder of its own when that happens.
 bool lockFailureLogs() {
-  final file = File('$outDir/failures.lock').openSync(mode: FileMode.append);
+  RandomAccessFile? file;
   try {
+    file = File('$outDir/failures.lock').openSync(mode: FileMode.append);
     file.lockSync();
   } on FileSystemException {
-    file.closeSync();
+    file?.closeSync();
     return false;
   }
   heldLocks.add(file);

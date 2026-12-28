@@ -15,8 +15,7 @@ import 'package:hottest/src/run/worker_process.dart';
 /// Holds the tests that failed, also those that passed on a recheck. Files that
 /// don't compile or load get no log.
 ///
-/// shortcut: every run in a project uses the same directory, so a second one
-/// at the same time removes the logs of the first. Lock it when that matters.
+/// Every run in a project uses the same directory, see `lockFailureLogs`.
 class FailureLogs {
   FailureLogs({String? directory, this.now = DateTime.now}) : directory = directory ?? '$outDir/failures';
 

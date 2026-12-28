@@ -253,10 +253,9 @@ void main() {
     });
 
     test('in a pipe, it prints the errors of a failure without a log file', () async {
-      ShortLogProgress(
-        sink,
-        now: () => clock,
-      ).reportFailure('a_test.dart', 'breaks', const Duration(seconds: 1), ['Expected: 1\n  Actual: 2\n'], null);
+      ShortLogProgress(sink, now: () => clock)
+        ..reportFailure('a_test.dart', 'breaks', const Duration(seconds: 1), ['Expected: 1\n  Actual: 2\n'], null)
+        ..done();
       expect(await output(), ['✗ a_test.dart "breaks" (1.0s)', '  Expected: 1', '    Actual: 2']);
     });
 
