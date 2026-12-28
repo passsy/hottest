@@ -458,14 +458,25 @@ class WatchPrompt {
       return;
     }
     _visiblePrompt = null;
-    final columns = max(1, _columns());
-    final rows = [_text, ..._typed].fold(0, (sum, it) => sum + max(1, (it.length / columns).ceil()));
+    int columns;
+    try {
+      columns = _columns();
+    } on StdoutException {
+      columns = 0;
+    }
+    final rows = [_text, ..._typed].fold(0, (sum, it) => sum + terminalRows(it, columns));
     _typed.clear();
     _out.write('\r\x1B[${rows}A\x1B[J');
   }
 
-  /// Writes [line] above the prompt.
+  /// Writes [line] above the prompt, or above the live view of a run.
   void log(String line) {
+    if (_live) {
+      if (_liveView case final view?) {
+        view.message(line);
+        return;
+      }
+    }
     final wasVisible = _isVisible;
     hide();
     _out.writeln(line);
@@ -1021,6 +1032,49 @@ final _escapeOrCharacter = RegExp(r'\x1B\[[0-9;]*[A-Za-z]|.', unicode: true, dot
 
 /// The length of [text] without ANSI escapes.
 int visibleLength(String text) => text.replaceAll(_escape, '').runes.length;
+
+/// How many rows [line] takes in a terminal with [columns]. One when those are
+/// unknown, zero or less: a row too many would erase what is above.
+int terminalRows(String line, int columns) {
+  if (columns <= 0) {
+    return 1;
+  }
+  int rows = 1;
+  int column = 0;
+  bool isJoined = false;
+  for (final rune in line.runes) {
+    if (rune == 0x09) {
+      // The next tab stop, a tab never starts a new row.
+      column = min(columns - 1, (column ~/ 8 + 1) * 8);
+      isJoined = false;
+      continue;
+    }
+    final cells = isJoined ? 0 : _cellsOf(rune);
+    isJoined = rune == _zeroWidthJoiner;
+    if (column > 0 && column + cells > columns) {
+      rows++;
+      column = 0;
+    }
+    column += cells;
+  }
+  return rows;
+}
+
+const _zeroWidthJoiner = 0x200D;
+
+/// How many columns [rune] takes: none when it only changes the one before,
+/// two for East Asian characters and emojis. Only roughly, the marks of some
+/// scripts like Hebrew count as one.
+int _cellsOf(int rune) => switch (rune) {
+  < 0x20 || >= 0x7F && < 0xA0 => 0,
+  // Combining marks, joiners, variation selectors and skin tones.
+  >= 0x300 && <= 0x36F || >= 0x200B && <= 0x200F || >= 0x20D0 && <= 0x20FF => 0,
+  >= 0xFE00 && <= 0xFE0F || >= 0x1F3FB && <= 0x1F3FF => 0,
+  >= 0x1100 && <= 0x115F || >= 0x2E80 && <= 0xA4CF || >= 0xAC00 && <= 0xD7A3 => 2,
+  >= 0xF900 && <= 0xFAFF || >= 0xFE30 && <= 0xFE6F || >= 0xFF00 && <= 0xFF60 || >= 0xFFE0 && <= 0xFFE6 => 2,
+  >= 0x1F300 && <= 0x1FAFF || >= 0x20000 && <= 0x3FFFD => 2,
+  _ => 1,
+};
 
 /// [text] cut to [width] visible characters with an ellipsis, escapes kept.
 String truncate(String text, int width) {

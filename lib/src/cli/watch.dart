@@ -59,7 +59,7 @@ Future<void> runWatch(Options options) async {
         await interrupts.cancel();
         rethrow;
       }
-      stdout.writeln('$error\ncompile failed, fix the error and press Enter. q quits.');
+      stdout.writeln('$error\ncompile failed, fix the error and press Enter. q or Ctrl+C quits.');
       final line = await _nextLine(input);
       session = (filter: _filterFrom(line, filter), restart: line != 'q');
     }
@@ -75,7 +75,8 @@ Future<void> runWatch(Options options) async {
 /// Deletes the kernels of this process, unless the next session starts from
 /// them, see [watchDill].
 void deleteOwnKernels(File dill) {
-  if (dill.path == '$outDir/watch.dill') {
+  // Something like flutter clean can delete the directory meanwhile.
+  if (dill.path == '$outDir/watch.dill' || !dill.parent.existsSync()) {
     return;
   }
   for (final file in dill.parent.listSync().whereType<File>()) {
@@ -647,10 +648,13 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     } else if (files.any(pool.undeclarable.containsKey)) {
       // Reported when it did not declare its tests.
+      prompt.log('');
       readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
     } else {
       final matching = files.isEmpty || filter == null ? '' : ' that matches the filter "$filter"';
-      prompt.log('The change affects no test$matching. ${enterRunsAll()}');
+      prompt
+        ..log('The change affects no test$matching. ${enterRunsAll()}')
+        ..log('');
       // The change can be a new directory of a file that a test reads.
       readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
     }
@@ -962,8 +966,12 @@ Future<({String? filter, bool restart})> _watchSession(
           }
           files?.addAll(taken.files);
           watchNewRoots();
+          // One file can have several paths through symlinks.
+          final sources = {for (final path in paths) realPath(path): _relative(path)};
+          final readNames = namesOf(changedReads);
+          final changedNames = {...shortNames(sources.values.toSet(), taken: readNames), ...readNames};
           logRun(
-            '${formatChangedNames({...paths.map(baseName), ...namesOf(changedReads)})} changed '
+            '${formatChangedNames(changedNames)} changed '
             '(compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms)',
           );
           await runAffected(files);
