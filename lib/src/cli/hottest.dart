@@ -67,7 +67,8 @@ Report
   --live=<timeline|workers|log> Show worker progress with their latest tests
                                 (default) or without, in interactive terminals.
                                 log prints the plain log of CI and pipes, a line
-                                per second, failures, scaling and slow tests.
+                                per second, failures, scaling and slow tests,
+                                or their short log of --watch.
   --timeline                    Write build/hottest/timeline.html with test spans,
                                 worker CPU and memory. Refreshes on watch runs.
   --timeline-path=<path>        Write the timeline there instead.

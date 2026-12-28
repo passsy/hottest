@@ -338,6 +338,37 @@ void main() {
       expect(known.byFile.keys, ['b_test.dart']);
     });
 
+    test('of --watch, tests with the same name count each', () async {
+      final known = KnownFailures();
+      Future<void> run(TestOutcome first, TestOutcome second) async {
+        final watch = WatchLogProgress(sink, now: () => clock, known: known);
+        for (final (occurrence, outcome) in [first, second].indexed) {
+          watch.finished(
+            const WorkerId(3),
+            'a_test.dart',
+            'same',
+            outcome,
+            Duration.zero,
+            pool: const PoolId(0),
+            expected: Duration.zero,
+            occurrence: occurrence,
+          );
+        }
+        watch.done();
+      }
+
+      await run(TestOutcome.failed, TestOutcome.failed);
+      known.retainTests(['a_test.dart same', 'a_test.dart same']);
+      await run(TestOutcome.passed, TestOutcome.failed);
+      expect(await output(), [
+        for (var i = 0; i < 3; i++) '✗ a_test.dart "same" (0ms)',
+        'fixed: 1 in a_test.dart',
+        'still failing: 1 in a_test.dart',
+      ]);
+      known.retainTests(['a_test.dart same']);
+      expect(known.byFile, isEmpty);
+    });
+
     test('says when the workers scale and why', () async {
       progress.scaled(4, 6, 'the CPU has room');
       expect(await output(), ['workers 4 → 6, the CPU has room']);
@@ -349,6 +380,17 @@ void main() {
       'Expected: 1',
       '  Actual: 2',
     ]);
+    // Of package:stack_trace, also a terse one.
+    for (final frame in [
+      'test/a_test.dart 7:3                main.<fn>',
+      'package:matcher                     expect',
+      'package:test_api/src/a.dart 12:5    Declarer.test',
+      'dart:async                          _startMicrotaskLoop',
+      '===== asynchronous gap ===========================',
+    ]) {
+      expect(shortErrors(['Bad state: boom\n$frame\nmore']), ['Bad state: boom'], reason: frame);
+    }
+    expect(shortErrors(['a.dart 1 is not\npackage: b']), ['a.dart 1 is not', 'package: b']);
     expect(lineInFile('a_test.dart', ['#0 x (file:///p/extra_test.dart:1:2)\n#1 y (file:///p/a_test.dart:7:3)']), '7');
     expect(lineInFile('data_test.dart', ['#0 x (file:///p/bdata_test.dart:1:2)']), isNull);
     expect(lineInFile(r'test\a_test.dart', [r'test\a_test.dart 7:3  main']), '7');

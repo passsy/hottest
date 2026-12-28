@@ -702,6 +702,7 @@ class WorkerPool {
                 took: Duration(milliseconds: timedOut.ms),
                 flaky: false,
                 failureLog: logPath,
+                occurrence: occurrences[lastIdx],
               );
             }
           }
@@ -996,6 +997,7 @@ class WorkerPool {
                 expected: expected(index),
                 errors: result.errors,
                 failureLog: failureLog,
+                occurrence: occurrences[index],
               );
               engineEnded = _isolateFonts && result.infraFailure && !hung;
               if (hung || engineEnded || worker.hasExited) {
@@ -1276,6 +1278,7 @@ class WorkerPool {
             took: Duration(milliseconds: retry.ms),
             flaky: becameFlaky,
             failureLog: failureLog,
+            occurrence: occurrences[index],
           );
         }
 

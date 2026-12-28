@@ -34,69 +34,116 @@ import 'package:hottest/src/test_report.dart';
 /// dependencies, the pub cache and the Flutter SDK. A changed lockfile or
 /// package config restarts compiler and workers.
 Future<void> runWatch(Options options) async {
+  final inputClosed = Completer<void>();
   // Paused between sessions, so what is typed then waits for the next one.
-  final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen(null)..pause();
+  final input =
+      stdin
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(
+            null,
+            onDone: () {
+              _keepStdinOpen();
+              inputClosed.complete();
+            },
+          )
+        ..pause();
   var filter = options.name;
   final dill = watchDill();
   var isQuitting = false;
+  var isOutputClosed = false;
+
+  /// What every end of `--watch` does, before the process exits. The first
+  /// one wins, another waits for its exit.
+  Future<void> end() async {
+    if (isQuitting) {
+      await Completer<Never>().future;
+    }
+    isQuitting = true;
+    // First, the others can fail.
+    await Worker.killAll();
+    deleteOwnKernels(dill);
+    if (isOutputClosed) {
+      return;
+    }
+    clearScreen();
+    if (!isInteractiveTerminal()) {
+      // Whoever waits for the end of the run in the log.
+      stdout.writeln('${_timeOfDay()}  stopped');
+    }
+    await stdout.flush();
+  }
+
   // Without waiting for the running tests.
   Future<void> quitNow(int code) async {
     if (isQuitting) {
       return;
     }
-    isQuitting = true;
     try {
-      // First, the others can fail.
-      await Worker.killAll();
-      clearScreen();
-      if (!isInteractiveTerminal()) {
-        // Whoever waits for the end of the run in the log.
-        stdout.writeln('${_timeOfDay()}  stopped');
-      }
-      deleteOwnKernels(dill);
-      await stdout.flush();
+      await end();
     } finally {
       exit(code);
     }
   }
 
+  // Nobody reads the output anymore, as with `| head -1`. The code is that of
+  // a program that SIGPIPE ends.
+  for (final sink in [stdout, stderr]) {
+    unawaited(
+      sink.done.then(
+        (_) {},
+        onError: (_) {
+          isOutputClosed = true;
+          return quitNow(141);
+        },
+      ),
+    );
+  }
   final interrupts = [
     ProcessSignal.sigint.watch().listen((_) => quitNow(130)),
     // Windows has none.
     if (!Platform.isWindows) ProcessSignal.sigterm.watch().listen((_) => quitNow(143)),
   ];
   var isRestart = false;
-  while (true) {
-    ({String? filter, bool restart}) session;
-    try {
-      session = await watchSession(options, input, filter, dill);
-    } on CompileError catch (error) {
-      if (isQuitting) {
-        // Ctrl+C ended the compiler too, quitNow exits.
-        await Completer<Never>().future;
-      }
-      if (!isRestart) {
-        for (final it in interrupts) {
-          await it.cancel();
+  try {
+    while (true) {
+      ({String? filter, bool restart}) session;
+      try {
+        session = await watchSession(options, input, filter, dill);
+      } on CompileError catch (error) {
+        // Without an input nobody can press Enter.
+        if (!isRestart || isQuitting || inputClosed.isCompleted) {
+          rethrow;
         }
-        rethrow;
+        stdout.writeln(error);
+        const message = 'compile failed, fix the error and press Enter.';
+        stdout.writeln(isInteractiveTerminal() ? '$message q or Ctrl+C quits.' : '${_timeOfDay()}  done: $message');
+        final line = await Future.any([_nextLine(input), inputClosed.future.then((_) => null)]);
+        if (line == null) {
+          rethrow;
+        }
+        session = (filter: _filterFrom(line, filter), restart: line != 'q');
       }
-      stdout.writeln(error);
-      const message = 'compile failed, fix the error and press Enter. q or Ctrl+C quits.';
-      stdout.writeln(isInteractiveTerminal() ? message : '${_timeOfDay()}  done: $message');
-      final line = await _nextLine(input);
-      session = (filter: _filterFrom(line, filter), restart: line != 'q');
-    }
-    isRestart = true;
-    filter = session.filter;
-    if (!session.restart) {
-      deleteOwnKernels(dill);
-      if (!isInteractiveTerminal()) {
-        stdout.writeln('${_timeOfDay()}  stopped');
+      isRestart = true;
+      filter = session.filter;
+      if (!session.restart) {
+        break;
       }
-      exit(0);
     }
+  } on Object {
+    // Ctrl+C ends the compiler too, which fails the session. Then this waits
+    // for the exit.
+    try {
+      await end();
+    } on Exception catch (error, stackTrace) {
+      warn('$error\n$stackTrace');
+    }
+    for (final it in interrupts) {
+      await it.cancel();
+    }
+    rethrow;
   }
+  await quitNow(0);
 }
 
 /// Deletes the kernels of this process, unless the next session starts from
@@ -153,8 +200,20 @@ final assetsChangedByRuns = <String>{};
 /// that did not change them.
 final dependenciesChangedByRuns = <String>{};
 
-/// Locks this process holds while it runs, see [watchDill].
-final heldLocks = <RandomAccessFile>[];
+/// Takes the place of stdin once it ended, as with `< /dev/null`.
+///
+/// Dart closes it then, and the pipe to the next process it starts gets its
+/// descriptor 0, which breaks that process: the compiler of a restart would
+/// hang.
+void _keepStdinOpen() {
+  if (!Platform.isWindows) {
+    heldFiles.add(File('/dev/null').openSync());
+  }
+}
+
+/// Files this process keeps open while it runs: its locks, see [watchDill],
+/// and what [_keepStdinOpen] opens.
+final heldFiles = <RandomAccessFile>[];
 
 /// The kernel of this watch session: `watch.dill`, which a session in this
 /// project starts from again, or a kernel of its own while another session
@@ -167,7 +226,7 @@ File watchDill() {
   try {
     lock.parent.createSync(recursive: true);
     // Released when this process ends, also when it is killed.
-    heldLocks.add(lock.openSync(mode: FileMode.append)..lockSync());
+    heldFiles.add(lock.openSync(mode: FileMode.append)..lockSync());
     return File('$outDir/watch.dill');
   } on FileSystemException {
     return File('$outDir/watch-$pid.dill');
@@ -415,7 +474,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // run they were part of.
   final failedTests = <String>{};
   final failedTearDowns = <String>{};
-  // Latest outcome of each test that has run.
+  // Latest outcome of each test that has run, by its testKey.
   final testOutcomes = <String, TestOutcome>{};
 
   // Set once the initial run completes, from when on the prompt is shown.
@@ -506,7 +565,7 @@ Future<({String? filter, bool restart})> _watchSession(
   /// The state of all tests that match the filter after a run of only some,
   /// where the others still have the result of an earlier run.
   String overallState() => formatWatchOverallState(
-    names: names,
+    names: testKeys(names),
     filter: filter,
     outcomes: testOutcomes,
     failedTearDowns: failedTearDowns,
@@ -625,7 +684,8 @@ Future<({String? filter, bool restart})> _watchSession(
     if (options.timelinePath case final path?) {
       writeTimeline(path, pool.timeline, monitor, pool.workersUsed);
     }
-    final ran = {for (final index in results.keys) names[index]};
+    final keys = testKeys(names);
+    final ran = {for (final index in results.keys) keys[index]};
     final ranFiles = {for (final name in ran) splitTestName(name).$1};
     final tearDownFailures = takeTearDownFailures();
     reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
@@ -685,24 +745,27 @@ Future<({String? filter, bool restart})> _watchSession(
         ? because('outdated', '${formatChangedNames(outdated)} changed during run')
         : '';
     final shownFilter = '  (filter: ${filter ?? 'all'})';
-    final end = '$summary$scope$note$shownFilter';
+    // Enter runs the last code that compiled.
+    final isOldCode = pending.isNotEmpty;
+    final codeNote = isOldCode ? '  (old code, the last change does not compile)' : '';
+    final end = '$summary$scope$note$codeNote$shownFilter';
     if (!isLog) {
       prompt.log(end);
     }
 
     failedTests
       ..removeAll(ran)
-      ..retainAll(names)
+      ..retainAll(keys)
       ..addAll([
         for (final MapEntry(key: index, value: result) in results.entries)
-          if (result.outcome == TestOutcome.failed) names[index],
+          if (result.outcome == TestOutcome.failed) keys[index],
       ]);
     failedTearDowns
       ..removeAll(ranFiles)
       ..addAll(tearDownFailures.keys);
     if (files != null && !isInterrupted) {
       final matching = {
-        for (final name in names)
+        for (final name in keys)
           if (filter == null || name.contains(filter!)) name,
       };
       final matchingFiles = {for (final name in matching) splitTestName(name).$1};
@@ -718,7 +781,7 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     }
     for (final MapEntry(key: index, value: result) in results.entries) {
-      testOutcomes[names[index]] = result.outcome;
+      testOutcomes[keys[index]] = result.outcome;
     }
     if (isLog) {
       // After interrupted and outdated another run follows, or owedDone.
@@ -727,8 +790,9 @@ Future<({String? filter, bool restart})> _watchSession(
           : outdated.isNotEmpty || cancellation.isCancelled || done.isCompleted
           ? 'outdated'
           : 'done';
-      owedDone = state == 'done' ? null : '$summary$scope$shownFilter${overallState()}';
-      prompt.log('${_timeOfDay()}  $state: $end${state == 'done' ? overallState() : ''}');
+      final overall = isOldCode ? '' : overallState();
+      owedDone = state == 'done' ? null : '$summary$scope$codeNote$shownFilter$overall';
+      prompt.log('${_timeOfDay()}  $state: $end${state == 'done' ? overall : ''}');
     }
     prompt.log('');
     return (incompleteFiles: incompleteFiles, cancelled: cancellation.isCancelled);
@@ -761,7 +825,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// Forgets the results of tests that are gone.
   void forgetUndeclared() {
-    final declared = names.toSet();
+    final declared = testKeys(names).toSet();
     failureLogs.retainTests(names);
     knownFailures.retainTests(names, unloaded: {...broken.keys, ...pool.undeclarable.keys});
     testOutcomes.removeWhere((name, _) => !declared.contains(name));
@@ -1370,6 +1434,7 @@ Future<({String? filter, bool restart})> _watchSession(
 }
 
 /// Formats the aggregate `  => ...` suffix for a `--watch` log summary line.
+/// Each of [names] is unique, see [testKeys], as are those in [outcomes].
 String formatWatchOverallState({
   required Iterable<String> names,
   required String? filter,

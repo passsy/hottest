@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:hottest/src/live_timeline.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -27,7 +28,8 @@ abstract interface class Progress {
 
   /// [expected] is what earlier runs took, zero when unknown. [errors] say
   /// why a failed test failed. [failureLog] is the path to the written log
-  /// file in interactive mode, null in log/CI mode.
+  /// file in interactive mode, null in log/CI mode. [occurrence] tells tests
+  /// with the same name apart, see [nameOccurrences].
   void finished(
     WorkerId worker,
     String file,
@@ -38,6 +40,7 @@ abstract interface class Progress {
     required Duration expected,
     List<String> errors = const [],
     String? failureLog,
+    int occurrence = 0,
   });
 
   /// Prints what became of a test after it [finished], above the live view
@@ -50,6 +53,7 @@ abstract interface class Progress {
     required Duration took,
     required bool flaky,
     String? failureLog,
+    int occurrence = 0,
   });
 
   /// The tests run on [to] workers instead of [from], because of [why].
@@ -236,6 +240,7 @@ class LogProgress implements Progress {
     required Duration expected,
     List<String> errors = const [],
     String? failureLog,
+    int occurrence = 0,
   }) {
     _running.remove(worker);
     _state.finish(outcome);
@@ -260,6 +265,7 @@ class LogProgress implements Progress {
     required Duration took,
     required bool flaky,
     String? failureLog,
+    int occurrence = 0,
   }) {}
 
   @override
@@ -333,6 +339,7 @@ class WatchLogProgress extends LogProgress {
     required Duration expected,
     List<String> errors = const [],
     String? failureLog,
+    int occurrence = 0,
   }) {
     super.finished(
       worker,
@@ -344,14 +351,16 @@ class WatchLogProgress extends LogProgress {
       expected: expected,
       errors: errors,
       failureLog: failureLog,
+      occurrence: occurrence,
     );
+    final key = testKey(name, occurrence);
     final open = _open[file];
-    final wasFailing = open?.remove(name) ?? false;
+    final wasFailing = open?.remove(key) ?? false;
     if (outcome == TestOutcome.failed) {
-      (_known.byFile[file] ??= {}).add(name);
-      ((wasFailing ? _stillFailing : _new)[file] ??= {}).add(name);
+      (_known.byFile[file] ??= {}).add(key);
+      ((wasFailing ? _stillFailing : _new)[file] ??= {}).add(key);
     } else if (wasFailing) {
-      _removeName(_known.byFile, file, name);
+      _removeName(_known.byFile, file, key);
       if (outcome == TestOutcome.passed) {
         _fixed.update(file, (it) => it + 1, ifAbsent: () => 1);
       }
@@ -401,11 +410,13 @@ class WatchLogProgress extends LogProgress {
     required Duration took,
     required bool flaky,
     String? failureLog,
+    int occurrence = 0,
   }) {
     if (flaky) {
-      _removeName(_known.byFile, file, name);
-      _removeName(_new, file, name);
-      _removeName(_stillFailing, file, name);
+      final key = testKey(name, occurrence);
+      _removeName(_known.byFile, file, key);
+      _removeName(_new, file, key);
+      _removeName(_stillFailing, file, key);
     }
     // That it failed again is no news.
     if (status != 'recheck failed') {
@@ -434,7 +445,7 @@ class WatchLogProgress extends LogProgress {
   }
 }
 
-/// The tests whose last result is a failure.
+/// The tests whose last result is a failure, by their [testKey] in the file.
 class KnownFailures {
   final byFile = <String, Set<String>>{};
 
@@ -443,9 +454,9 @@ class KnownFailures {
 
   /// Drops failures for tests that are no longer declared, but for those of
   /// [unloaded] files, which can load again.
-  void retainTests(Iterable<String> names, {Set<String> unloaded = const {}}) {
+  void retainTests(List<String> names, {Set<String> unloaded = const {}}) {
     final declared = <String, Set<String>>{};
-    for (final fullName in names) {
+    for (final fullName in testKeys(names)) {
       final (file, name) = splitTestName(fullName);
       (declared[file] ??= {}).add(name);
     }
@@ -474,7 +485,11 @@ String? lineInFile(String file, List<String> errors) {
   return RegExp('(?:^|[/(\\s])$path[ :]+(\\d+)', multiLine: true).firstMatch(text)?[1];
 }
 
-final _stackFrame = RegExp(r'^\s*#\d+\s');
+// Of the VM, like `#0 main (file:///a_test.dart:7:3)`, and of
+// package:stack_trace, like `a_test.dart 7:3  main` or `dart:async  _run`.
+final _stackFrame = RegExp(
+  r'^\s*(?:#\d+\s|.+\.dart \d+(?::\d+)?\s{2,}\S|(?:dart|package):\S+(?: \d+(?::\d+)?)?\s{2,}\S|=+ asynchronous gap =+)',
+);
 
 /// The lines of [errors] without their stack traces, at most [max].
 List<String> shortErrors(List<String> errors, {int max = 12}) {
@@ -739,6 +754,7 @@ class LiveProgress implements Progress {
     required Duration expected,
     List<String> errors = const [],
     String? failureLog,
+    int occurrence = 0,
   }) {
     stopped(worker);
     state.finish(outcome);
@@ -757,6 +773,7 @@ class LiveProgress implements Progress {
     required Duration took,
     required bool flaky,
     String? failureLog,
+    int occurrence = 0,
   }) {
     final badge = flaky ? '$_yellow⚠ $status$_reset' : '$_red✗$_reset';
     final detail = flaky ? formatDuration(took) : '$status, ${formatDuration(took)}';

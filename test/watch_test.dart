@@ -52,6 +52,32 @@ void main() {
     await watch.next('  stopped');
   });
 
+  test('in a pipe, tests with the same name count each', () async {
+    final fixture = await Fixture.dart('hottest_watch_names_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\nint b() => 2;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/a.dart';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() => throw StateError('broken'));
+  test('same', () => expect(a(), 2));
+  test('same', () => expect(b(), 2));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    expect(await watch.nextSummary(passed: 1, failed: 2), endsWith('  => 1 of 2 tests fail, 1 tearDownAll failed'));
+    expect(watch.log, contains('✗ test/a_test.dart "(tearDownAll)"\n  build/hottest/failures/'));
+    await watch.next('Watching ');
+
+    fixture.write('lib/a.dart', 'int a() => 2;\nint b() => 1;\n');
+    await watch.next('fixed: 1 in test/a_test.dart');
+    await watch.next('new failures: 1 in test/a_test.dart');
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('Dart: hot reloads a change and reruns the tests on it', () async {
     final fixture = await Fixture.dart('hottest_watch_dart_');
     addTearDown(fixture.dispose);
