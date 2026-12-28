@@ -129,6 +129,10 @@ class FrontendServer {
       // hottest gets the same Ctrl+C, maybe a bit later. Then it quits without
       // this error.
       await Future<void>.delayed(const Duration(seconds: 1));
+      if (result.isCompleted) {
+        // The answer it wrote before it exited arrived meanwhile.
+        return;
+      }
     }
     _output.writeln('The frontend server exited with $code.');
     result.complete(null);
@@ -242,7 +246,10 @@ class FrontendServer {
       final parts = line.split(' ');
       final errors = int.tryParse(parts.last) ?? 1;
       _boundary = null;
-      _result?.complete(errors == 0 ? parts[1] : null);
+      final result = _result;
+      if (result != null && !result.isCompleted) {
+        result.complete(errors == 0 ? parts[1] : null);
+      }
       return;
     }
     _output.writeln(_virtual?.inPaths(line) ?? line);

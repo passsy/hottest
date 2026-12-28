@@ -22,28 +22,35 @@ Future<void> killTrees(Iterable<Process> roots) async {
   }
   // Stopped first, a process could start another one after the look, or exit
   // and leave those it started without a parent.
-  for (final root in roots) {
-    root.kill(ProcessSignal.sigstop);
+  //
+  // What can't be stopped has exited, or belongs to another user. Another
+  // process can have its pid by now, so it is not looked at any further.
+  final stoppedRoots = {
+    for (final root in roots)
+      if (root.kill(ProcessSignal.sigstop)) root.pid,
+  };
+  if (stoppedRoots.isEmpty) {
+    return;
   }
-  final known = {for (final root in roots) root.pid};
   final stopped = <int>{};
+  final seen = <int>{};
   try {
     var processes = await _processes();
     while (true) {
-      final found = descendantsOf(known, processes);
+      final found = descendantsOf({...stoppedRoots, ...stopped}, processes).difference(seen);
       if (found.isEmpty) {
         break;
       }
-      // One that can't be stopped has exited, or belongs to another user.
-      stopped.addAll(found.where((pid) => Process.killPid(pid, ProcessSignal.sigstop)));
-      known.addAll(found);
+      seen.addAll(found);
+      final justStopped = found.where((pid) => Process.killPid(pid, ProcessSignal.sigstop)).toList();
+      stopped.addAll(justStopped);
       final before = processes;
       processes = await _processes();
-      for (final pid in found) {
+      for (final pid in justStopped) {
         // It exited right after the look, another process got its pid.
-        if (processes[pid]?.started != before[pid]?.started && stopped.remove(pid)) {
+        if (processes[pid]?.started != before[pid]?.started) {
           Process.killPid(pid, ProcessSignal.sigcont);
-          known.remove(pid);
+          stopped.remove(pid);
         }
       }
     }
@@ -159,18 +166,21 @@ ProcessInfo? parseProcStat(int pid, String stat) {
 Future<String> _outputOf(String executable, List<String> arguments) async {
   final process = await Process.start(executable, arguments);
   process.stderr.drain<void>().ignore();
-  final output = process.stdout.transform(const Utf8Decoder(allowMalformed: true)).join();
-  final int exitCode;
+  final output = StringBuffer();
+  final reading = process.stdout.transform(const Utf8Decoder(allowMalformed: true)).listen(output.write);
   try {
-    exitCode = await process.exitCode.timeout(const Duration(seconds: 5));
+    // Something else can keep its stdout open after it exited.
+    final [_, exitCode as int] = await Future.wait([
+      reading.asFuture<void>(),
+      process.exitCode,
+    ]).timeout(const Duration(seconds: 5));
+    if (exitCode != 0) {
+      throw ProcessException(executable, arguments, 'failed', exitCode);
+    }
+    return '$output';
   } on TimeoutException {
     process.kill(ProcessSignal.sigkill);
-    output.ignore();
+    reading.cancel().ignore();
     rethrow;
   }
-  if (exitCode != 0) {
-    output.ignore();
-    throw ProcessException(executable, arguments, 'failed', exitCode);
-  }
-  return output;
 }

@@ -40,6 +40,12 @@ Future<void> main(List<String> args) async {
     await _expectGone(pids);
   });
 
+  test('does nothing for a process that exited, its pid can belong to another one', () async {
+    final process = await Process.start('sh', ['-c', 'exit 0']);
+    await process.exitCode;
+    await killTrees([process]);
+  }, testOn: 'posix');
+
   test('leaves a detached process alone', () async {
     final process = await _startDart(r'''
 import 'dart:io';
