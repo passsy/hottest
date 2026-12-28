@@ -206,3 +206,17 @@ String formatChangedNames(Iterable<String> names) {
   }
   return '${unique.take(2).join(', ')} and ${unique.length - 2} more';
 }
+
+/// How to name a changed file that tests read, by its [path] as shown to the
+/// user. With [isInDirectory] that is the directory they list: the name of the
+/// file would say nothing, the tests nowhere mention it.
+///
+/// [capitalize] is for the start of a sentence, and leaves file names alone.
+String formatChangedRead(String path, {required bool isInDirectory, bool capitalize = false, bool? isWindows}) {
+  if (!isInDirectory) {
+    return path;
+  }
+  // Only paths outside the project still have the separators of Windows.
+  final separator = (isWindows ?? Platform.isWindows) && path.contains(r'\') ? r'\' : '/';
+  return '${capitalize ? 'File' : 'file'} in $path${path.endsWith(separator) ? '' : separator}';
+}

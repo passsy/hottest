@@ -139,7 +139,7 @@ class FileReads {
     };
     for (final changed in paths) {
       final parent = File(changed).parent.path;
-      for (var it = changed; it != File(it).parent.path; it = File(it).parent.path) {
+      for (String it = changed; it != File(it).parent.path; it = File(it).parent.path) {
         final directory = File(it).parent.path;
         if (roots.contains(directory)) {
           break;
