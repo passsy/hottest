@@ -371,15 +371,8 @@ Future<({String? filter, bool restart})> _watchSession(
 
   bool isSource(String path) => urisOf(path).any(compiler.sources.contains);
 
-  /// How to name a changed file that tests read. One they only find in a
-  /// directory says nothing to the user, the tests nowhere mention it.
   String nameOfRead(ChangedRead read, {bool capitalize = false}) {
-    final path = _relative(read.path);
-    if (!read.isInDirectory) {
-      return path;
-    }
-    final directory = Platform.isWindows && path.contains(r'\') ? withSeparator(path) : withSlash(path);
-    return '${capitalize ? 'File' : 'file'} in $directory';
+    return formatChangedRead(_relative(read.path), isInDirectory: read.isInDirectory, capitalize: capitalize);
   }
 
   /// Runs the tests of [files], or all, that match the filter.
@@ -500,7 +493,7 @@ Future<({String? filter, bool restart})> _watchSession(
           outdated.add(_relative(path));
         }
       }
-      outdated.addAll({for (final read in readReruns.outdatedFor(ranFiles)) nameOfRead(read)});
+      outdated.addAll(readReruns.outdatedFor(ranFiles).map(nameOfRead));
     }
     final note = switch ((cancellation.isCancelled, cancellation.reason, outdated.isNotEmpty)) {
       (true, final reason?, _) => '  (interrupted: $reason)',
