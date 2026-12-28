@@ -96,8 +96,8 @@ class FileReads {
       addAll({for (final source in _unknown) source: false, for (final source in _unknownDeclaring) source: true});
     }
     for (final changed in {path, realPath(path)}) {
-      for (final kind in ReadKind.values) {
-        addAll(_readers[(kind, changed)]);
+      for (final some in _directReadersOf(changed, isStructural: isStructural)) {
+        addAll(some);
       }
       addAll(_readers[(ReadKind.list, File(changed).parent.path)]);
       for (String it = changed; it != File(it).parent.path; it = File(it).parent.path) {
@@ -106,15 +106,54 @@ class FileReads {
           addAll(_readers[(ReadKind.tree, directory)]);
         }
       }
-      if (isStructural) {
-        final below = withSeparator(changed);
-        for (final MapEntry(key: (_, read), value: some) in _readers.entries) {
-          if (read.startsWith(below)) {
-            addAll(some);
-          }
+    }
+    return readers;
+  }
+
+  /// Readers of [changed] itself (any kind) and, when [isStructural], anything
+  /// below it.
+  Iterable<Map<String, bool>> _directReadersOf(String changed, {required bool isStructural}) sync* {
+    for (final kind in ReadKind.values) {
+      if (_readers[(kind, changed)] case final some?) {
+        yield some;
+      }
+    }
+    if (isStructural) {
+      final below = withSeparator(changed);
+      for (final MapEntry(key: (_, read), value: some) in _readers.entries) {
+        if (read.startsWith(below)) {
+          yield some;
         }
       }
     }
-    return readers;
+  }
+
+  /// The directory through which the tests know [path]: the closest one that
+  /// each test file with a read of [path] also lists. Null when one reads it
+  /// by its name alone, or lists only the package itself.
+  String? listedDirectoryOf(String path, {required bool isStructural, required bool isDirectory}) {
+    final paths = {path, realPath(path)};
+    final byName = {
+      for (final changed in paths)
+        for (final some in _directReadersOf(changed, isStructural: isStructural)) ...some.keys,
+    };
+    for (final changed in paths) {
+      final parent = File(changed).parent.path;
+      for (String it = changed; it != File(it).parent.path; it = File(it).parent.path) {
+        final directory = File(it).parent.path;
+        if (roots.contains(directory)) {
+          break;
+        }
+        final listers = {
+          if (isVisibleBelow(directory, changed, isDirectory: isDirectory))
+            ...?_readers[(ReadKind.tree, directory)]?.keys,
+          if (directory == parent) ...?_readers[(ReadKind.list, directory)]?.keys,
+        };
+        if (listers.isNotEmpty && listers.containsAll(byName)) {
+          return directory;
+        }
+      }
+    }
+    return null;
   }
 }

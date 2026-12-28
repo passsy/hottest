@@ -19,6 +19,8 @@ void main() {
     await watch.start({'user.json': '1', 'all/one.txt': '1', 'all/sub/two.txt': '1', 'deep/er/one.txt': '1'});
     expect(await watch.save('user.json', '2'), {'json': 1});
     expect(await watch.save('all/one.txt', '2'), {'list': 1});
+    // The test only mentions the directory.
+    expect(watch.reasons, [(path: 'all', isInDirectory: true)]);
     expect(await watch.save('all/sub/two.txt', '2'), isEmpty);
     expect(await watch.save('deep/er/one.txt', '2'), {'tree': 1});
     expect(await watch.save('new/later.txt', '1'), {'missing': 1});
@@ -26,12 +28,23 @@ void main() {
     expect(watch.skipped, isEmpty);
   });
 
+  test('names a listed directory once for all changes in it', () async {
+    final watch = _Watch({'json': (it) => it.read('user.json'), 'list': (it) => it.read('all', kind: ReadKind.list)});
+    await watch.start({'user.json': '1', 'all/one.txt': '1', 'all/two.txt': '1'});
+    watch
+      ..change('all/one.txt', '2')
+      ..change('user.json', '2')
+      ..change('all/two.txt', '2');
+    expect(await watch.settle(), {'json': 1, 'list': 1});
+    expect(watch.reasons, [(path: 'all', isInDirectory: true), (path: 'user.json', isInDirectory: false)]);
+  });
+
   test('runs what an interrupted run left with the next change, or alone', () async {
     final watch = _Watch({'reads': (it) => it.read('a.txt'), 'left': (it) {}});
     await watch.start({'a.txt': '1'});
     watch.change('a.txt', '2');
     expect(await watch.settle(carried: {'left'}), {'reads': 1, 'left': 1});
-    expect(watch.reasons, ['a.txt']);
+    expect(watch.reasons, [(path: 'a.txt', isInDirectory: false)]);
     watch.change('README.md', '1');
     expect(await watch.settle(carried: {'left'}), {'left': 1});
     expect(watch.reasons, isEmpty);
@@ -157,8 +170,10 @@ void main() {
       await watch.start({'data.txt': '1'});
       watch.duringNextRun('slow', () {
         watch.change('data.txt', '3');
-        expect(watch.reruns.interruptingPath, isNull);
-        expect(watch.reruns.outdatedFor({watch.fileOf('slow')}), [watch.pathOf('data.txt')]);
+        expect(watch.reruns.interruptingRead, isNull);
+        expect(watch.reruns.outdatedFor({watch.fileOf('slow')}), {
+          (path: watch.pathOf('data.txt'), isInDirectory: false),
+        });
       });
       expect(await watch.save('data.txt', '2'), {'slow': 2});
       expect(watch.skipped, isEmpty);
@@ -170,12 +185,30 @@ void main() {
       for (int i = 1; i < 10; i++) {
         watch.duringNextRun('slow', () {
           watch.change('other.txt', '$i');
-          expect(watch.reruns.interruptingPath, watch.pathOf('other.txt'));
+          expect(watch.reruns.interruptingRead, (path: watch.pathOf('other.txt'), isInDirectory: false));
           expect(watch.reruns.outdatedFor({watch.fileOf('slow')}), isEmpty);
         });
         expect(await watch.save('slow.txt', '$i'), {'slow': 1, 'other': 1});
       }
       expect(watch.skipped, isEmpty);
+    });
+
+    test('in a listed directory names that, once', () async {
+      final watch = _Watch({'slow': (it) => it.read('slow.txt'), 'list': (it) => it.read('all', kind: ReadKind.list)});
+      await watch.start({'slow.txt': '1', 'all/one.txt': '1', 'all/two.txt': '1'});
+      final all = (path: watch.pathOf('all'), isInDirectory: true);
+      watch.duringNextRun('slow', () {
+        watch.change('all/one.txt', '2');
+        expect(watch.reruns.interruptingRead, all);
+      });
+      expect(await watch.save('slow.txt', '2'), {'slow': 1, 'list': 1});
+      watch.duringNextRun('list', () {
+        watch
+          ..change('all/one.txt', '4')
+          ..change('all/two.txt', '4');
+        expect(watch.reruns.outdatedFor({watch.fileOf('list')}), {all});
+      });
+      expect(await watch.save('all/one.txt', '3'), {'list': 2});
     });
 
     test('of two files in turn counts again after a save outside a run', () async {
@@ -377,7 +410,7 @@ class _Watch extends ReadFiles {
   final Map<String, int> _runs = {};
 
   /// The changed files that hottest names for the last run.
-  List<String> reasons = [];
+  List<ChangedRead> reasons = [];
 
   /// Those that did not rerun at last, by the path that changed.
   Map<String, String> skipped = {};
@@ -487,7 +520,7 @@ class _Watch extends ReadFiles {
         },
         declareAgain: _declare,
         run: (files, changed) {
-          reasons = changed.map(_relative).toList();
+          reasons = [for (final read in changed) (path: _relative(read.path), isInDirectory: read.isInDirectory)];
           return _run(files);
         },
       );

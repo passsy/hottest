@@ -120,28 +120,28 @@ class ReadReruns {
   /// that an interrupted run left.
   ///
   /// Calls [onTaken] when tests read one of the changes, also when none of them
-  /// reruns. [run] gets the paths to name as the reason, none when only
+  /// reruns. [run] gets the changes to name as the reason, none when only
   /// [carried] run.
   Future<void> rerunReaders({
     required Set<String> carried,
     required void Function(ReadersToRun taken) onTaken,
     required Future<void> Function() declareAgain,
-    required Future<void> Function(Set<String> files, List<String> changed) run,
+    required Future<void> Function(Set<String> files, Set<ChangedRead> changed) run,
   }) async {
     if (!hasReaders) {
       _changes.clear();
       if (carried.isNotEmpty) {
-        await whileTestsRun(() => run(carried, const []));
+        await whileTestsRun(() => run(carried, const {}));
       }
       return;
     }
-    final changed = _changedPaths;
+    final changed = _changedReads;
     final taken = take(const {});
     onTaken(taken);
     if (taken.files.isNotEmpty) {
       await _runAgain(() => run({...taken.files, ...carried}, changed), declareAgain: declareAgain);
     } else if (carried.isNotEmpty) {
-      await whileTestsRun(() => run(carried, const []));
+      await whileTestsRun(() => run(carried, const {}));
     }
   }
 
@@ -222,17 +222,24 @@ class ReadReruns {
       _changes.entries.any((it) => !_isUnchanged(it.key) && _directReadersOf(it.key, it.value).isNotEmpty);
 
   /// The changed files that tests read, without the goldens they updated.
-  List<String> get _changedPaths => [
+  Set<ChangedRead> get _changedReads => {
     for (final MapEntry(key: path, value: change) in _changes.entries)
       if (!_isUnchanged(path))
         if (_readersOf(path, change) case final readers
             when readers.isNotEmpty && !_isGoldenUpdate(path, change, readers))
-          path,
-  ];
+          _named(path, change),
+  };
+
+  /// How the tests that read [path] know it.
+  ChangedRead _named(String path, ReadChange change) =>
+      switch (reads.listedDirectoryOf(path, isStructural: change.isStructural, isDirectory: change.isDirectory)) {
+        final directory? => (path: directory, isInDirectory: true),
+        null => (path: path, isInDirectory: false),
+      };
 
   /// The changed files that make the results of [ranFiles] outdated.
-  List<String> outdatedFor(Set<String> ranFiles) {
-    final outdated = <String>[];
+  Set<ChangedRead> outdatedFor(Set<String> ranFiles) {
+    final outdated = <ChangedRead>{};
     _changes.forEach((path, change) {
       if (_isUnchanged(path)) {
         return;
@@ -244,14 +251,14 @@ class ReadReruns {
       }
       final isOfReaders = _isChangeOfRun(change, readers);
       if (!isOfReaders || !ranReaders.every((source) => _isKnownWriter(source, path, change))) {
-        outdated.add(path);
+        outdated.add(_named(path, change));
       }
     });
     return outdated;
   }
 
   /// A changed file that is worth to interrupt the run for, null without one.
-  String? get interruptingPath {
+  ChangedRead? get interruptingRead {
     for (final MapEntry(key: path, value: change) in _changes.entries) {
       if (_isUnchanged(path)) {
         continue;
@@ -259,7 +266,7 @@ class ReadReruns {
       final readers = _readersOf(path, change);
       // Often the work of the test itself. It runs again after this run.
       if (readers.isNotEmpty && !_isChangeOfRun(change, readers)) {
-        return path;
+        return _named(path, change);
       }
     }
     return null;
@@ -470,6 +477,9 @@ class ReadReruns {
 /// The test files to run, those that did not rerun for a change of their own
 /// run, by its path, and the configs that read a changed file.
 typedef ReadersToRun = ({Set<String> files, Map<String, String> skipped, Set<String> configs});
+
+/// A changed file that tests read, or the directory they only find it in.
+typedef ChangedRead = ({String path, bool isInDirectory});
 
 /// How a file changed that tests can read: with everything below it, when the
 /// event arrived, its stat time, and whether the file already existed before.

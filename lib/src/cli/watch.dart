@@ -371,6 +371,10 @@ Future<({String? filter, bool restart})> _watchSession(
 
   bool isSource(String path) => urisOf(path).any(compiler.sources.contains);
 
+  String nameOfRead(ChangedRead read, {bool capitalize = false}) {
+    return formatChangedRead(_relative(read.path), isInDirectory: read.isInDirectory, capitalize: capitalize);
+  }
+
   /// Runs the tests of [files], or all, that match the filter.
   ///
   /// Returns the selected files whose tests did not all finish (non-empty when
@@ -489,7 +493,7 @@ Future<({String? filter, bool restart})> _watchSession(
           outdated.add(_relative(path));
         }
       }
-      outdated.addAll(readReruns.outdatedFor(ranFiles).map(_relative));
+      outdated.addAll(readReruns.outdatedFor(ranFiles).map(nameOfRead));
     }
     final note = switch ((cancellation.isCancelled, cancellation.reason, outdated.isNotEmpty)) {
       (true, final reason?, _) => '  (interrupted: $reason)',
@@ -611,7 +615,8 @@ Future<({String? filter, bool restart})> _watchSession(
       carriedFiles.clear();
       if (changed.isNotEmpty) {
         final more = changed.length > 3 ? ' and ${changed.length - 3} more' : '';
-        stdout.writeln('${changed.take(3).map(_relative).join(', ')}$more changed');
+        final shown = [for (final (index, read) in changed.take(3).indexed) nameOfRead(read, capitalize: index == 0)];
+        stdout.writeln('${shown.join(', ')}$more changed');
       }
       // As in affectedBy, a new test can move others into this shard.
       await runAffected(options.totalShards > 1 ? null : files);
@@ -641,8 +646,8 @@ Future<({String? filter, bool restart})> _watchSession(
         return '${baseName(path)} changed';
       }
     }
-    if (readReruns.interruptingPath case final path?) {
-      return '${_relative(path)} changed';
+    if (readReruns.interruptingRead case final read?) {
+      return '${nameOfRead(read)} changed';
     }
     return null;
   }
