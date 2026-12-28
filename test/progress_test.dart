@@ -549,6 +549,12 @@ void main() {
 
   test('truncate and visibleLength count the cells that a terminal fills', () {
     expect(visibleLength('\x1B[31m日本\x1B[0m👨‍👩‍👧‍👦e\u0301'), 7);
+    for (final wide in ['✅', '⚡', '⌚', '❌', '⭐', '🚀', '⚠️', '❤️', '1️⃣', '🇩🇪', '👍🏽']) {
+      expect(visibleLength(wide), 2, reason: wide);
+    }
+    for (final narrow in ['✓', '✗', '→', '…', '─', '╴', '█', '⚠']) {
+      expect(visibleLength(narrow), 1, reason: narrow);
+    }
     expect(truncate('日本語', 6), '日本語');
     expect(truncate('日本語', 5), '日本…\x1B[0m');
     // Half of a wide character does not fit.
