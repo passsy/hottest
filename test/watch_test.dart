@@ -65,11 +65,13 @@ import 'package:test/test.dart';
 void main() => test('a', () {});
 ''');
     final watch = await fixture.watch(['--workers=1']);
+    await watch.next(RegExp(r'^\d\d:\d\d:\d\d  Watch started$'));
     await watch.nextSummary(passed: 1);
     await watch.next('Watching ');
 
     fixture.write('pubspec.yaml', '');
     watch.send('');
+    await watch.next('  Rerun requested');
     await watch.nextSummary(passed: 1);
     // The prompt after the run is the one that needs the name.
     watch.send('');
@@ -230,6 +232,7 @@ void main() {
   watch.send('starts with fresh statics');
   await watch.nextSummary(passed: 1, filter: 'starts with fresh statics');
   watch.send('answers');
+  await watch.next('  Filter "answers" requested');
   await watch.nextSummary(passed: 1, filter: 'answers');
   expect(timeline.readAsStringSync(), isNot(contains('starts with fresh statics')));
   expect(timeline.readAsStringSync(), contains('answers 2'));
@@ -239,6 +242,7 @@ void main() {
   await watch.nextSummary(failed: 1, passed: 0, filter: 'answers');
   // Back to all tests.
   watch.send('a');
+  await watch.next('  All tests requested');
   await watch.nextSummary(failed: 1, passed: 1);
   expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
   expect(RegExp('Watching ').allMatches(watch.log), hasLength(1), reason: watch.log);
