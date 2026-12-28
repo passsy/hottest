@@ -165,7 +165,7 @@ ProcessInfo? parseProcStat(int pid, String stat) {
 /// What [executable] prints. Throws when it fails or takes too long.
 Future<String> _outputOf(String executable, List<String> arguments) async {
   final process = await Process.start(executable, arguments);
-  process.stderr.drain<void>().ignore();
+  final errors = process.stderr.listen(null);
   final output = StringBuffer();
   final reading = process.stdout.transform(const Utf8Decoder(allowMalformed: true)).listen(output.write);
   try {
@@ -180,7 +180,9 @@ Future<String> _outputOf(String executable, List<String> arguments) async {
     return '$output';
   } on TimeoutException {
     process.kill(ProcessSignal.sigkill);
-    reading.cancel().ignore();
     rethrow;
+  } finally {
+    reading.cancel().ignore();
+    errors.cancel().ignore();
   }
 }
