@@ -39,6 +39,22 @@ void main() {
     expect(watch.reasons, [(path: 'all', isInDirectory: true), (path: 'user.json', isInDirectory: false)]);
   });
 
+  test('names no file as changed that its test writes in every run', () async {
+    final watch = _Watch({
+      'writes': (it) => it
+        ..read('input.json')
+        ..write('out.json', it.unique()),
+    });
+    await watch.start({'input.json': '1'});
+    watch.duringNextRun('writes', () {
+      expect(watch.reruns.changedReads(), isEmpty);
+      watch.change('input.json', '3');
+      expect(watch.reruns.changedReads(), {(path: watch.pathOf('input.json'), isInDirectory: false)});
+      expect(watch.reruns.changedReads(except: {watch.pathOf('input.json')}), isEmpty);
+    });
+    expect(await watch.save('input.json', '2'), {'writes': 2});
+  });
+
   test('runs what an interrupted run left with the next change, or alone', () async {
     final watch = _Watch({'reads': (it) => it.read('a.txt'), 'left': (it) {}});
     await watch.start({'a.txt': '1'});
