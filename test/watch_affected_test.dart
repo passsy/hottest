@@ -472,7 +472,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     fixture.write('lib/a.dart', 'int a() => missing;\n');
     await watch.next('compile failed');
     File('${fixture.root}/test/a_test.dart').deleteSync();
-    await watch.next('  done: compile failed, fix the error and press Enter. q quits.');
+    await watch.next('  done: compile failed, fix the error and press Enter. q or Ctrl+C quits.');
     fixture.write('lib/a.dart', 'int a() => 2;\n');
     watch.send('');
     await watch.nextSummary(passed: 1);
