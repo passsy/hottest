@@ -593,6 +593,48 @@ Future<({String? filter, bool restart})> _watchSession(
     return null;
   }
 
+  void skipRestart(String path) {
+    if (!needsRestart) {
+      prompt.log(
+        '${baseName(path)} changed again while tests ran, not restarting.'
+        '${stdout.hasTerminal ? ' Enter restarts with it.' : ''}',
+      );
+    }
+    needsRestart = true;
+  }
+
+  /// Restarts when the lockfile or the package config changed.
+  void checkDependencies() {
+    final contents = _dependencyContents();
+    // Written again as it was, or changed shortly before the watch, which
+    // macOS also reports.
+    final changed = [
+      for (final MapEntry(key: path, value: content) in contents.entries)
+        if (content != dependenciesBefore[path]) path,
+    ];
+    if (changed.isEmpty || done.isCompleted) {
+      logOwedDone();
+      return;
+    }
+    final ofRun = changed.where(readReruns.isOfRun).toSet();
+    if (ofRun.length == changed.length && ofRun.every(dependenciesChangedByRuns.contains)) {
+      skipRestart(changed.first);
+      logOwedDone();
+      return;
+    }
+    dependenciesChangedByRuns
+      ..removeAll(changed)
+      ..addAll(ofRun);
+    prompt.log('${baseName(changed.first)} changed, restarting.');
+    restartWorkers();
+  }
+
+  /// Not at once, a write is several events and the file is empty first.
+  void checkDependenciesSoon() {
+    dependencyDebounce?.cancel();
+    dependencyDebounce = Timer(const Duration(milliseconds: 100), checkDependencies);
+  }
+
   /// Runs the tests of [files], or all, that match the filter.
   ///
   /// Returns the selected files whose tests did not all finish (non-empty when
@@ -674,10 +716,17 @@ Future<({String? filter, bool restart})> _watchSession(
         }
       }
     }
-    if (!cancellation.isCancelled && !needsRestart) {
-      // No test of this run changes them, so the next change is the user's.
+    if (!needsRestart) {
       final contents = _dependencyContents();
-      dependenciesChangedByRuns.removeWhere((path) => contents[path] == dependenciesBefore[path]);
+      final isOutdated = contents.entries.any((it) => it.value != dependenciesBefore[it.key]);
+      if (isOutdated && !(dependencyDebounce?.isActive ?? false)) {
+        // The event is still to come, and this run is not done before.
+        checkDependenciesSoon();
+      }
+      if (!cancellation.isCancelled) {
+        // No test of this run changes them, so the next change is the user's.
+        dependenciesChangedByRuns.removeWhere((path) => contents[path] == dependenciesBefore[path]);
+      }
     }
     if (options.timelinePath case final path?) {
       writeTimeline(path, pool.timeline, monitor, pool.workersUsed);
@@ -903,16 +952,6 @@ Future<({String? filter, bool restart})> _watchSession(
       await runAffected(options.totalShards > 1 ? null : files);
     },
   );
-
-  void skipRestart(String path) {
-    if (!needsRestart) {
-      prompt.log(
-        '${baseName(path)} changed again while tests ran, not restarting.'
-        '${stdout.hasTerminal ? ' Enter restarts with it.' : ''}',
-      );
-    }
-    needsRestart = true;
-  }
 
   void onAssetChange(String path) {
     final directory = File(path).parent.path;
@@ -1299,31 +1338,6 @@ Future<({String? filter, bool restart})> _watchSession(
   // A save is several file events, on macOS and on Windows. The hint is
   // printed once until it changes.
   String? pubGetHint;
-  void checkDependencies() {
-    final contents = _dependencyContents();
-    // Written again as it was, or changed shortly before the watch, which
-    // macOS also reports.
-    final changed = [
-      for (final MapEntry(key: path, value: content) in contents.entries)
-        if (content != dependenciesBefore[path]) path,
-    ];
-    if (changed.isEmpty || done.isCompleted) {
-      logOwedDone();
-      return;
-    }
-    final ofRun = changed.where(readReruns.isOfRun).toSet();
-    if (ofRun.length == changed.length && ofRun.every(dependenciesChangedByRuns.contains)) {
-      skipRestart(changed.first);
-      logOwedDone();
-      return;
-    }
-    dependenciesChangedByRuns
-      ..removeAll(changed)
-      ..addAll(ofRun);
-    prompt.log('${baseName(changed.first)} changed, restarting.');
-    restartWorkers();
-  }
-
   void onDependencies(FileSystemEvent event) {
     final name = baseName(event.path);
     if (name == 'pubspec.yaml' || name == 'pubspec_overrides.yaml') {
@@ -1340,9 +1354,7 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     if (name == 'pubspec.lock' || name == 'package_config.json') {
-      // Not at once, a write is several events and the file is empty first.
-      dependencyDebounce?.cancel();
-      dependencyDebounce = Timer(const Duration(milliseconds: 100), checkDependencies);
+      checkDependenciesSoon();
     }
   }
 
