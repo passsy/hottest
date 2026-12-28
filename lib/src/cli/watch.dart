@@ -71,6 +71,10 @@ Future<void> runWatch(Options options) async {
     try {
       session = await watchSession(options, input, filter, dill);
     } on CompileError catch (error) {
+      if (isQuitting) {
+        // Ctrl+C ended the compiler too, quitNow exits.
+        await Completer<Never>().future;
+      }
       if (!isRestart) {
         for (final it in interrupts) {
           await it.cancel();
