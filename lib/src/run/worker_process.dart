@@ -73,6 +73,11 @@ class Worker {
         stdoutDone.future,
         stderrDone.future,
       ]).timeout(const Duration(seconds: 2), onTimeout: () => []);
+      if (!_quitting && code == -ProcessSignal.sigint.signalNumber) {
+        // Ctrl+C in a terminal interrupts the worker and hottest, which may
+        // notice the exit of the worker first.
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
       if (_quitting) {
         // No crash to report or to replace, hottest ends.
         return;
