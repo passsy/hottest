@@ -425,10 +425,10 @@ void main() => test('it', () {
       expect(next.exitCode, 1, reason: next.combined);
     });
 
-    for (final (name, body) in [
+    for (final (name, file, body) in [
       // From outside the project, where no read counts.
-      ('moved another file over one it read', "File('../moved.txt').renameSync('a.txt');"),
-      ('made a symlink it read lead elsewhere', "Link('link').updateSync('b.txt');"),
+      ('moved another file over one it read', 'a.txt', "File('../moved.txt').renameSync('a.txt');"),
+      ('made a symlink it read lead elsewhere', 'link', "Link('link').updateSync('b.txt');"),
     ]) {
       test('that $name', () async {
         final fixture = await _fixture();
@@ -442,7 +442,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 
 void main() => test('it', () {
-  expect(File('link').readAsStringSync(), '1');
+  expect(File('$file').readAsStringSync(), '1');
   $body
 });
 ''');
