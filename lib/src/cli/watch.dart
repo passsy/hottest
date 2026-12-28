@@ -139,6 +139,10 @@ final hotReloads = <String>[];
 /// them in every run, a restart for each would never end.
 final assetsChangedByRuns = <String>{};
 
+/// The lockfile and package config, when they restarted a session because they
+/// changed while its tests ran, as in [assetsChangedByRuns].
+final dependenciesChangedByRuns = <String>{};
+
 /// Locks this process holds while it runs, see [watchDill].
 final heldLocks = <RandomAccessFile>[];
 
@@ -197,7 +201,7 @@ Future<({String? filter, bool restart})> _watchSession(
   }
   final sdk = Sdk.locate(options.sdk);
   // Read below for the last time.
-  final dependenciesBefore = _dependencyTimes();
+  final dependenciesBefore = _dependencyContents();
   final packages = PackageConfig.load();
 
   status.show('running build hooks');
@@ -372,6 +376,9 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   var filter = initialFilter;
+  // The one that the user asked for last, which [filter] becomes when its run
+  // starts. A restart before that continues with it.
+  var requestedFilter = initialFilter;
   String enterRunsAll() =>
       filter == null ? 'Enter runs all tests.' : 'Enter runs all matching tests, a runs all tests.';
   // Names of tests, and files for their tearDownAll, that failed in the last
@@ -735,8 +742,16 @@ Future<({String? filter, bool restart})> _watchSession(
     },
   );
 
-  // Whether an asset changed that the session did not restart for.
-  var hasOldAssets = false;
+  // Whether an asset or a dependency changed that the session did not restart
+  // for.
+  var needsRestart = false;
+  void skipRestart(String path) {
+    if (!needsRestart) {
+      prompt.log('${baseName(path)} changed again while tests ran, not restarting. Enter restarts with it.');
+    }
+    needsRestart = true;
+  }
+
   void onAssetChange(String path) {
     final directory = File(path).parent.path;
     if (!readReruns.isOfRun(path)) {
@@ -746,10 +761,7 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     } else if (assetsChangedByRuns.contains(path) ||
         (!assetFiles.contains(path) && assetsChangedByRuns.contains(directory))) {
-      if (!hasOldAssets) {
-        prompt.log('${baseName(path)} changed again while tests ran, not restarting. Enter restarts with it.');
-      }
-      hasOldAssets = true;
+      skipRestart(path);
       return;
     } else {
       assetsChangedByRuns.addAll([path, directory]);
@@ -1126,6 +1138,30 @@ Future<({String? filter, bool restart})> _watchSession(
   // A save is several file events, on macOS and on Windows. The hint is
   // printed once until it changes.
   String? pubGetHint;
+  Timer? dependencyDebounce;
+  void checkDependencies() {
+    final contents = _dependencyContents();
+    // Written again as it was, or changed shortly before the watch, which
+    // macOS also reports.
+    final changed = [
+      for (final MapEntry(key: path, value: content) in contents.entries)
+        if (content != dependenciesBefore[path]) path,
+    ];
+    if (changed.isEmpty || done.isCompleted) {
+      return;
+    }
+    final ofRun = changed.where(readReruns.isOfRun).toSet();
+    if (ofRun.length == changed.length && ofRun.every(dependenciesChangedByRuns.contains)) {
+      skipRestart(changed.first);
+      return;
+    }
+    dependenciesChangedByRuns
+      ..removeAll(changed)
+      ..addAll(ofRun);
+    prompt.log('${baseName(changed.first)} changed, restarting.');
+    restartWorkers();
+  }
+
   void onDependencies(FileSystemEvent event) {
     final name = baseName(event.path);
     if (name == 'pubspec.yaml' || name == 'pubspec_overrides.yaml') {
@@ -1142,14 +1178,9 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     if (name == 'pubspec.lock' || name == 'package_config.json') {
-      if (_dependencyTimes() == dependenciesBefore) {
-        // macOS also reports changes from shortly before the watch.
-        return;
-      }
-      if (!done.isCompleted) {
-        prompt.log('$name changed, restarting.');
-        restartWorkers();
-      }
+      // Not at once, a write is several events and the file is empty first.
+      dependencyDebounce?.cancel();
+      dependencyDebounce = Timer(const Duration(milliseconds: 100), checkDependencies);
     }
   }
 
@@ -1168,8 +1199,8 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         return;
       }
+      final wanted = requestedFilter = _filterFrom(line, requestedFilter);
       if (done.isCompleted) {
-        filter = _filterFrom(line, filter);
         return;
       }
       if (activeRun != null && !activeRun!.isCancelled) {
@@ -1179,12 +1210,12 @@ Future<({String? filter, bool restart})> _watchSession(
       serialize(() async {
         requests--;
         // Not before, a run that is still going has the filter before.
-        filter = _filterFrom(line, filter);
+        filter = wanted;
         if (requests > 0) {
           // The next one runs all tests too, with its filter.
           return;
         }
-        if (hasOldAssets) {
+        if (needsRestart) {
           restartWorkers();
           return;
         }
@@ -1231,6 +1262,7 @@ Future<({String? filter, bool restart})> _watchSession(
   prompt.hide();
   input.pause();
   debounce?.cancel();
+  dependencyDebounce?.cancel();
   // A run that ends now can still add subscriptions.
   await busy;
   for (final subscription in subscriptions) {
@@ -1238,7 +1270,7 @@ Future<({String? filter, bool restart})> _watchSession(
   }
   await pool.exit();
   await compiler.quit();
-  return (filter: filter, restart: restart && !quits);
+  return (filter: requestedFilter, restart: restart && !quits);
 }
 
 /// [path], or the closest directory above it that exists.
@@ -1332,6 +1364,7 @@ String workerCountReason(Options options, {required int started, required double
   return '$cores${processors <= 1 ? '' : ', adapts to 80% CPU'}, -j sets a maximum';
 }
 
-/// When the lockfile and the package config changed last.
-(DateTime, DateTime) _dependencyTimes() =>
-    (File(lockfilePath).statSync().modified, File(packageConfigPath).statSync().modified);
+/// The contents of the lockfile and the package config, by path.
+Map<String, String?> _dependencyContents() => {
+  for (final path in [lockfilePath, packageConfigPath]) path: _contentOf(path),
+};

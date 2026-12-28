@@ -244,6 +244,84 @@ void main() => test('a', () async {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('a test that writes the lockfile as it was does not restart', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('pubspec.lock', 'packages: {}\n')
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('writes', () async {
+    recordRun('writes');
+    final lockfile = File('pubspec.lock');
+    lockfile.writeAsStringSync(lockfile.readAsStringSync());
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+  });
+  test('next', () => recordRun('next'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'writes': 1, 'next': 1}, reason: watch.log);
+    expect(watch.log, isNot(contains('restarting')));
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a test that changes the lockfile in every run restarts only once', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('pubspec.lock', 'packages: {}\n')
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('writes', () async {
+    recordRun('writes');
+    File('pubspec.lock').writeAsStringSync('# more\\n', mode: FileMode.append);
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+  });
+  test('next', () => recordRun('next'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.next('pubspec.lock changed, restarting.');
+    await watch.next('pubspec.lock changed again while tests ran, not restarting. Enter restarts with it.');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts()['writes'], 2, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('a restart keeps the filter that waits for the run before', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('pubspec.lock', 'packages: {}\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('slow', () async {
+    recordRun('slow');
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+  });
+  test('fast', () => recordRun('fast'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'slow');
+    watch.send('fast');
+    fixture.write('pubspec.lock', 'packages: {} # changed\n');
+    await watch.next('pubspec.lock changed, restarting.');
+    await watch.nextSummary(passed: 1, filter: 'fast');
+    expect(fixture.runCounts(), {'slow': 1, 'fast': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('a run of one shard that a save did not stop is complete', () async {
     final fixture = await _fixture();
     fixture
