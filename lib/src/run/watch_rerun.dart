@@ -209,15 +209,16 @@ String formatChangedNames(Iterable<String> names) {
   return '${unique.take(2).join(', ')} and ${unique.length - 2} more';
 }
 
-/// The file names of [paths], but the whole path of those that share a name.
-Set<String> shortNames(Set<String> paths) {
+/// The file names of [paths], but the whole path of those that share a name, or
+/// have one of the [taken] names.
+Set<String> shortNames(Set<String> paths, {Set<String> taken = const {}}) {
   final counts = <String, int>{};
   for (final path in paths) {
     counts.update(baseName(path), (count) => count + 1, ifAbsent: () => 1);
   }
   return {
     for (final path in paths)
-      if (counts[baseName(path)] == 1) baseName(path) else path,
+      if (counts[baseName(path)] == 1 && !taken.contains(baseName(path))) baseName(path) else path,
   };
 }
 

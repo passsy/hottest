@@ -1009,11 +1009,12 @@ int terminalRows(String line, int columns) {
     if (rune == 0x09) {
       // The next tab stop, a tab never starts a new row.
       column = min(columns - 1, (column ~/ 8 + 1) * 8);
+      isJoined = false;
       continue;
     }
     final cells = isJoined ? 0 : _cellsOf(rune);
     isJoined = rune == _zeroWidthJoiner;
-    if (column + cells > columns) {
+    if (column > 0 && column + cells > columns) {
       rows++;
       column = 0;
     }
@@ -1025,7 +1026,8 @@ int terminalRows(String line, int columns) {
 const _zeroWidthJoiner = 0x200D;
 
 /// How many columns [rune] takes: none when it only changes the one before,
-/// two for East Asian characters and emojis.
+/// two for East Asian characters and emojis. Only roughly, the marks of some
+/// scripts like Hebrew count as one.
 int _cellsOf(int rune) => switch (rune) {
   < 0x20 || >= 0x7F && < 0xA0 => 0,
   // Combining marks, joiners, variation selectors and skin tones.

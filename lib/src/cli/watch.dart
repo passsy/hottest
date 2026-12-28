@@ -968,8 +968,10 @@ Future<({String? filter, bool restart})> _watchSession(
           watchNewRoots();
           // One file can have several paths through symlinks.
           final sources = {for (final path in paths) realPath(path): _relative(path)};
+          final readNames = namesOf(changedReads);
+          final changedNames = {...shortNames(sources.values.toSet(), taken: readNames), ...readNames};
           logRun(
-            '${formatChangedNames({...shortNames(sources.values.toSet()), ...namesOf(changedReads)})} changed '
+            '${formatChangedNames(changedNames)} changed '
             '(compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms)',
           );
           await runAffected(files);

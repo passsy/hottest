@@ -153,6 +153,8 @@ void main() {
       'lib/y/model.dart',
       'a.dart',
     });
+    // A file at the root of the project that a test reads.
+    expect(shortNames({'lib/model.dart'}, taken: {'model.dart'}), {'lib/model.dart'});
   });
 
   group('formatChangedRead', () {

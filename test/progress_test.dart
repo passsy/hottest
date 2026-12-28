@@ -412,6 +412,7 @@ void main() {
     expect(terminalRows('e\u0301' * 10, 10), 1);
     expect(terminalRows('👨‍👩‍👧‍👦' * 5, 10), 1);
     expect(terminalRows('\t\ta', 10), 1);
+    expect(terminalRows('日', 1), 1);
     expect(terminalRows('a' * 11, 0), 1);
   });
 
