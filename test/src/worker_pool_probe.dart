@@ -7,6 +7,8 @@ import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/report/failure_logs.dart';
+import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/worker_scaler.dart';
@@ -303,7 +305,8 @@ Future<void> main() async {
     }
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('--watch reloads and runs again after workers paused, crashed and exited for memory', () async {
+  const reloads = '--watch reloads and runs again after workers paused, crashed and exited for memory';
+  test(reloads, timeout: const Timeout(Duration(minutes: 1)), () async {
     final files = [for (var index = 0; index < 6; index++) 'test/watch/file_${index}_test.dart'];
     final gates = Directory('watch_gates')..createSync();
     for (final (index, file) in files.indexed) {
@@ -423,9 +426,18 @@ void main() {
     expect(pool.slots, 2);
     // Also after a run that memory did not limit.
     names = [for (final declaration in pool.declarations) declaration.name];
-    expect(await pool.runAll(names, null, files: {files.first}), hasLength(1));
+    // A test that passes loses the log of its failure, the others keep theirs.
+    final failureLogs = FailureLogs();
+    final logs = {for (final name in names) name: _logFailure(failureLogs, name)};
+    expect(await pool.runAll(names, null, files: {files.first}, failureLogs: failureLogs), hasLength(1));
+    expect(names.where((name) => !logs[name]!.existsSync()), [startsWith(files.first)]);
     expect(pool.slots, 2);
     writeEmpty("test('new', () {});");
     await reload(workers: 2, tests: files.length + empty.length);
-  }, timeout: const Timeout(Duration(minutes: 1)));
+  });
+}
+
+File _logFailure(FailureLogs logs, String name) {
+  final result = TestResult(1, ['failed before'], '');
+  return File(logs.writeFailure(fullName: name, result: result, isolation: Isolation.file, flutter: false)!);
 }
