@@ -53,34 +53,24 @@ Future<void> runWatch(Options options) async {
   var isQuitting = false;
   var isOutputClosed = false;
 
-  /// What every end of `--watch` does, before the process exits. The first
-  /// one wins, another waits for its exit.
-  Future<void> end() async {
-    if (isQuitting) {
-      await Completer<Never>().future;
-    }
-    isQuitting = true;
-    // First, the others can fail.
-    await Worker.killAll();
-    deleteOwnKernels(dill);
-    if (isOutputClosed) {
-      return;
-    }
-    clearScreen();
-    if (!isInteractiveTerminal()) {
-      // Whoever waits for the end of the run in the log.
-      stdout.writeln('${_timeOfDay()}  stopped');
-    }
-    await stdout.flush();
-  }
-
-  // Without waiting for the running tests.
+  /// Exits without waiting for the running tests.
   Future<void> quitNow(int code) async {
     if (isQuitting) {
       return;
     }
+    isQuitting = true;
     try {
-      await end();
+      // First, the others can fail.
+      await Worker.killAll();
+      deleteOwnKernels(dill);
+      if (!isOutputClosed) {
+        clearScreen();
+        if (!isInteractiveTerminal()) {
+          // Whoever waits for the end of the run in the log.
+          stdout.writeln('${_timeOfDay()}  stopped');
+        }
+        await stdout.flush();
+      }
     } finally {
       exit(code);
     }
@@ -99,11 +89,11 @@ Future<void> runWatch(Options options) async {
       ),
     );
   }
-  final interrupts = [
-    ProcessSignal.sigint.watch().listen((_) => quitNow(130)),
-    // Windows has none.
-    if (!Platform.isWindows) ProcessSignal.sigterm.watch().listen((_) => quitNow(143)),
-  ];
+  ProcessSignal.sigint.watch().listen((_) => quitNow(130));
+  // Windows has none.
+  if (!Platform.isWindows) {
+    ProcessSignal.sigterm.watch().listen((_) => quitNow(143));
+  }
   var isRestart = false;
   try {
     while (true) {
@@ -130,18 +120,18 @@ Future<void> runWatch(Options options) async {
         break;
       }
     }
-  } on Object {
-    // Ctrl+C ends the compiler too, which fails the session. Then this waits
-    // for the exit.
-    try {
-      await end();
-    } on Exception catch (error, stackTrace) {
-      warn('$error\n$stackTrace');
+  } on Object catch (error, stackTrace) {
+    if (isQuitting) {
+      // Ctrl+C ended the compiler too, quitNow exits.
+      await Completer<Never>().future;
     }
-    for (final it in interrupts) {
-      await it.cancel();
-    }
-    rethrow;
+    // Before the log says that it stopped, both can go to one file.
+    warn(switch (error) {
+      UsageException() => error.message,
+      CompileError() => '$error',
+      _ => 'Unhandled exception:\n$error\n$stackTrace',
+    });
+    await quitNow(error is UsageException ? 64 : 255);
   }
   await quitNow(0);
 }
@@ -510,9 +500,21 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   Timer? debounce;
+  Timer? dependencyDebounce;
   int queued = 0;
   // Those of them that the user asked for with a key.
   int requests = 0;
+
+  /// Logs what [owedDone] holds, unless something still waits that comes back
+  /// here.
+  void logOwedDone() {
+    final isSettled = !(debounce?.isActive ?? false) && !(dependencyDebounce?.isActive ?? false);
+    if (owedDone case final text? when queued == 0 && isSettled && !done.isCompleted) {
+      owedDone = null;
+      prompt.log('${_timeOfDay()}  done: $text');
+    }
+  }
+
   void serialize(Future<void> Function() action) {
     queued++;
     busy = busy
@@ -525,11 +527,7 @@ Future<({String? filter, bool restart})> _watchSession(
         })
         .whenComplete(() {
           if (--queued == 0) {
-            // A change that still settles comes back here.
-            if (owedDone case final text? when !done.isCompleted && !(debounce?.isActive ?? false)) {
-              owedDone = null;
-              prompt.log('${_timeOfDay()}  done: $text');
-            }
+            logOwedDone();
             showPrompt();
           }
         });
@@ -565,7 +563,7 @@ Future<({String? filter, bool restart})> _watchSession(
   /// The state of all tests that match the filter after a run of only some,
   /// where the others still have the result of an earlier run.
   String overallState() => formatWatchOverallState(
-    names: testKeys(names),
+    names: names,
     filter: filter,
     outcomes: testOutcomes,
     failedTearDowns: failedTearDowns,
@@ -765,8 +763,8 @@ Future<({String? filter, bool restart})> _watchSession(
       ..addAll(tearDownFailures.keys);
     if (files != null && !isInterrupted) {
       final matching = {
-        for (final name in keys)
-          if (filter == null || name.contains(filter!)) name,
+        for (final (index, name) in names.indexed)
+          if (filter == null || name.contains(filter!)) keys[index],
       };
       final matchingFiles = {for (final name in matching) splitTestName(name).$1};
       final notRun = [
@@ -787,7 +785,10 @@ Future<({String? filter, bool restart})> _watchSession(
       // After interrupted and outdated another run follows, or owedDone.
       final state = isInterrupted
           ? 'interrupted'
-          : outdated.isNotEmpty || cancellation.isCancelled || done.isCompleted
+          : outdated.isNotEmpty ||
+                cancellation.isCancelled ||
+                done.isCompleted ||
+                (dependencyDebounce?.isActive ?? false)
           ? 'outdated'
           : 'done';
       final overall = isOldCode ? '' : overallState();
@@ -1298,7 +1299,6 @@ Future<({String? filter, bool restart})> _watchSession(
   // A save is several file events, on macOS and on Windows. The hint is
   // printed once until it changes.
   String? pubGetHint;
-  Timer? dependencyDebounce;
   void checkDependencies() {
     final contents = _dependencyContents();
     // Written again as it was, or changed shortly before the watch, which
@@ -1308,11 +1308,13 @@ Future<({String? filter, bool restart})> _watchSession(
         if (content != dependenciesBefore[path]) path,
     ];
     if (changed.isEmpty || done.isCompleted) {
+      logOwedDone();
       return;
     }
     final ofRun = changed.where(readReruns.isOfRun).toSet();
     if (ofRun.length == changed.length && ofRun.every(dependenciesChangedByRuns.contains)) {
       skipRestart(changed.first);
+      logOwedDone();
       return;
     }
     dependenciesChangedByRuns
@@ -1436,17 +1438,19 @@ Future<({String? filter, bool restart})> _watchSession(
 }
 
 /// Formats the aggregate `  => ...` suffix for a `--watch` log summary line.
-/// Each of [names] is unique, see [testKeys], as are those in [outcomes].
+///
+/// The [outcomes] are by the [testKeys] of [names].
 String formatWatchOverallState({
-  required Iterable<String> names,
+  required List<String> names,
   required String? filter,
   required Map<String, TestOutcome> outcomes,
   required Set<String> failedTearDowns,
   required int unloadedFiles,
 }) {
+  final keys = testKeys(names);
   final matching = {
-    for (final name in names)
-      if (filter == null || name.contains(filter)) name,
+    for (final (index, name) in names.indexed)
+      if (filter == null || name.contains(filter)) keys[index],
   };
   final unloadedNote = unloadedFiles > 0
       ? '$unloadedFiles ${unloadedFiles == 1 ? 'test file does' : 'test files do'} not load'

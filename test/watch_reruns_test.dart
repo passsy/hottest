@@ -331,6 +331,38 @@ void main() => test('a', () async {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('a run is not done while a change of the lockfile settles', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('pubspec.lock', 'packages: {}\n')
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('a', () async {
+  recordRun('a');
+  while (!File('build/ends').existsSync()) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await _waitForRun(fixture, watch, 'a');
+    // Saved again and again until after the run, so the change can't settle
+    // before its end.
+    for (int i = 0; i < 20; i++) {
+      fixture.write('pubspec.lock', 'packages: {} # $i\n');
+      if (i == 5) fixture.write('build/ends', '');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+    await watch.next('  outdated: ✓ 1 passed');
+    await watch.next('pubspec.lock changed, restarting.');
+    expect(watch.log, isNot(contains('  done: ')));
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('a restart keeps the filter that waits for the run before', () async {
     final fixture = await _fixture();
     fixture

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/live_timeline.dart';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -399,12 +400,12 @@ void main() {
   test('the state of all tests in the log of --watch', () {
     String state(
       Map<String, TestOutcome> outcomes, {
-      Iterable<String>? names,
+      List<String>? names,
       String? filter,
       Set<String> failedTearDowns = const {},
       int unloadedFiles = 0,
     }) => formatWatchOverallState(
-      names: names ?? outcomes.keys,
+      names: names ?? [...outcomes.keys],
       filter: filter,
       outcomes: outcomes,
       failedTearDowns: failedTearDowns,
@@ -421,6 +422,11 @@ void main() {
     expect(state({}), '  => no tests');
     expect(state({}, unloadedFiles: 2), '  => 2 test files do not load');
     expect(state(passed, names: [...passed.keys, 'b_test.dart 1']), isEmpty);
+    // The key of the second one ends with a 1, which is not in its name.
+    const same = ['a_test.dart same', 'a_test.dart same'];
+    final outcomes = {same.first: TestOutcome.passed, testKeys(same).last: TestOutcome.failed};
+    expect(state(outcomes, names: same), '  => 1 of 2 tests fail');
+    expect(state(outcomes, names: same, filter: '1'), '  => no matching tests');
     expect(
       state({...passed, 'b_test.dart 1': TestOutcome.skipped, 'b_test.dart 2': TestOutcome.flaky}),
       '  => 2 passed, 1 skipped, 1 flaky',

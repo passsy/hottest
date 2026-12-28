@@ -517,6 +517,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     final watch = await fixture.watch(['--workers=1', 'test/missing_test.dart']);
     await watch.next('  stopped');
     expect(await watch.exitCode, 64, reason: watch.log);
+    expect(watch.log, contains('stderr: test/missing_test.dart does not exist'));
   });
 
   test('a filter after a failed compile says that it runs the old code', () async {
