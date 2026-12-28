@@ -1033,10 +1033,9 @@ final _escapeOrCharacter = RegExp(r'\x1B\[[0-9;]*[A-Za-z]|.', unicode: true, dot
 /// How many columns [text] takes in a terminal, without ANSI escapes.
 int visibleLength(String text) {
   var cells = 0;
-  int? previous;
+  final counter = _CellCounter();
   for (final rune in text.replaceAll(_escape, '').runes) {
-    cells += _cellsAfter(previous, rune);
-    previous = rune;
+    cells += counter.next(rune);
   }
   return cells;
 }
@@ -1049,16 +1048,14 @@ int terminalRows(String line, int columns) {
   }
   int rows = 1;
   int column = 0;
-  int? previous;
+  final counter = _CellCounter();
   for (final rune in line.runes) {
+    final cells = counter.next(rune);
     if (rune == 0x09) {
       // The next tab stop, a tab never starts a new row.
       column = min(columns - 1, (column ~/ 8 + 1) * 8);
-      previous = rune;
       continue;
     }
-    final cells = _cellsAfter(previous, rune);
-    previous = rune;
     if (column > 0 && column + cells > columns) {
       rows++;
       column = 0;
@@ -1068,17 +1065,25 @@ int terminalRows(String line, int columns) {
   return rows;
 }
 
-/// Like [_cellsOf], but none for a [rune] that is joined to the one before, as
-/// in family emojis.
-int _cellsAfter(int? previous, int rune) {
-  if (previous == 0x200D) {
-    return 0;
+/// How many columns each character takes after the ones before it.
+class _CellCounter {
+  int? _previous;
+  int _previousCells = 0;
+
+  int next(int rune) {
+    final int cells;
+    if (_previous == 0x200D) {
+      // Joined to the one before, as in family emojis.
+      cells = 0;
+    } else if (rune == 0xFE0F) {
+      // Turns a narrow symbol into a wide emoji.
+      cells = _previousCells == 1 ? 1 : 0;
+    } else {
+      cells = _cellsOf(rune);
+    }
+    _previous = rune;
+    return _previousCells = cells;
   }
-  if (rune == 0xFE0F && previous != null && _cellsOf(previous) == 1) {
-    // Turns a narrow symbol into a wide emoji.
-    return 1;
-  }
-  return _cellsOf(rune);
 }
 
 /// How many columns [rune] takes: none when it only changes the one before,
@@ -1112,19 +1117,17 @@ String truncate(String text, int width) {
   }
   final buffer = StringBuffer();
   var visible = 0;
-  int? previous;
+  final counter = _CellCounter();
   for (final match in _escapeOrCharacter.allMatches(text)) {
     final token = match[0]!;
     if (token.startsWith('\x1B')) {
       buffer.write(token);
       continue;
     }
-    final rune = token.runes.first;
-    final cells = _cellsAfter(previous, rune);
+    final cells = counter.next(token.runes.first);
     if (visible + cells > width - 1) {
       break;
     }
-    previous = rune;
     buffer.write(token);
     visible += cells;
   }

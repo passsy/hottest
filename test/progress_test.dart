@@ -549,7 +549,23 @@ void main() {
 
   test('truncate and visibleLength count the cells that a terminal fills', () {
     expect(visibleLength('\x1B[31m日本\x1B[0m👨‍👩‍👧‍👦e\u0301'), 7);
-    for (final wide in ['✅', '⚡', '⌚', '❌', '⭐', '🚀', '⚠️', '❤️', '1️⃣', '🇩🇪', '👍🏽']) {
+    for (final wide in [
+      '✅',
+      '⚡',
+      '⌚',
+      '❌',
+      '⭐',
+      '🚀',
+      '⚠️',
+      '❤️',
+      '1️⃣',
+      '🇩🇪',
+      '👍🏽',
+      '👩‍⚕️',
+      '👩‍✈️',
+      '❤️‍🔥',
+      '🏳️‍🌈',
+    ]) {
       expect(visibleLength(wide), 2, reason: wide);
     }
     for (final narrow in ['✓', '✗', '→', '…', '─', '╴', '█', '⚠']) {
