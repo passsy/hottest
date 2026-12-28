@@ -307,6 +307,10 @@ class _HelperException implements Exception {
 /// The running helper, which answers one request after the other.
 class _Helper {
   _Helper._(this._process) {
+    // Ctrl+C in a terminal ends the helper too, maybe right before a question.
+    // Its exit code answers that, the write error would crash hottest while it
+    // quits.
+    _process.stdin.done.ignore();
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_errors.write);
     unawaited(
@@ -364,7 +368,7 @@ class _Helper {
     if (_exited) {
       return;
     }
-    await _process.stdin.close();
+    _process.stdin.close().ignore();
     await _process.exitCode.timeout(
       const Duration(seconds: 2),
       onTimeout: () {

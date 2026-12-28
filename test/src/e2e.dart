@@ -567,13 +567,25 @@ class WatchSession {
     );
   }
 
+  int get pid => _process.pid;
+
+  /// Sends [signal] and returns the exit code, once [log] is complete.
+  Future<int> signal(ProcessSignal signal) {
+    _process.kill(signal);
+    return _exitAfter('$signal');
+  }
+
   /// Presses Ctrl+C in a terminal and returns the exit code, once [log] is
   /// complete.
   Future<int> interrupt() {
     _process.stdin.write('\x03');
+    return _exitAfter('Ctrl+C');
+  }
+
+  Future<int> _exitAfter(String action) {
     return _exited.future.timeout(
       const Duration(seconds: 30),
-      onTimeout: () => fail('Ctrl+C did not end hottest --watch'),
+      onTimeout: () => fail('$action did not end hottest --watch'),
     );
   }
 
@@ -595,4 +607,13 @@ class WatchSession {
     }
     await _process.exitCode;
   }
+}
+
+/// Not for a zombie, which nobody waited for yet.
+bool isProcessRunning(int pid) {
+  if (Platform.isWindows) {
+    return (Process.runSync('tasklist', ['/FI', 'PID eq $pid', '/NH']).stdout as String).contains(' $pid ');
+  }
+  final state = Process.runSync('ps', ['-o', 'stat=', '-p', '$pid']).stdout as String;
+  return state.trim().isNotEmpty && !state.trim().startsWith('Z');
 }

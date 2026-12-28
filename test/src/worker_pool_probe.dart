@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
@@ -12,6 +13,8 @@ import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:test/test.dart';
+
+import 'e2e.dart';
 
 void main() {
   test('a worker reads an initial shard larger than 128 KiB from stdin', () async {
@@ -44,6 +47,53 @@ void main() {
     final more = await worker.declare({files.first});
     expect(more.tests.map((test) => test.name), unorderedEquals([for (final file in files) '$file works']));
   });
+
+  test('a killed worker takes the process its blocked test waits for with it', () async {
+    const file = 'test/blocks_test.dart';
+    File('sleeps.dart').writeAsStringSync('''
+import 'dart:io';
+
+void main() {
+  File('sleeps.tmp')
+    ..writeAsStringSync('\$pid')
+    ..renameSync('sleeps');
+  while (!File('stop').existsSync()) {
+    sleep(const Duration(milliseconds: 50));
+  }
+}
+''');
+    (File(file)..createSync(recursive: true)).writeAsStringSync('''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('blocks', () => Process.runSync(Platform.resolvedExecutable, ['sleeps.dart']));
+''');
+    // Ends the process when the kill missed it.
+    addTearDown(() => File('stop').createSync());
+    final sdk = Sdk.dart(dartSdkOfHottest());
+    final options = Options.parse([]);
+    final dill = File('build/hottest/blocks.dill');
+    final compiled = await compileTestFiles(sdk, dill, options, [file]);
+    await compiled.compiler.quit();
+    final worker = await Worker.start(const WorkerId(0), sdk, dill, options, {file});
+    addTearDown(worker.kill);
+    final declared = await worker.ready;
+    final address = '0 0 $file\t${jsonEncode(declared.tests.single.name)}';
+    unawaited(worker.runBatch([address]).single);
+    while (!File('sleeps').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+
+    final sleeps = int.parse(File('sleeps').readAsStringSync());
+    expect(isProcessRunning(sleeps), isTrue);
+
+    await worker.kill();
+    final waited = Stopwatch()..start();
+    while (isProcessRunning(sleeps) && waited.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(isProcessRunning(sleeps), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('an idle file worker tears down and exits while another slot still owns queued tests', () async {
     const files = ['test/short_test.dart', 'test/long_test.dart'];

@@ -14,6 +14,7 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
+import 'package:hottest/src/run/process_tree.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:vm_service/vm_service.dart' as vm;
@@ -44,6 +45,11 @@ Map<String, List<String>> takeTearDownFailures() {
 class Worker {
   Worker._(this.id, this._process, Set<String>? files, {bool customProfilePeriod = false})
     : _hasCustomProfilePeriod = customProfilePeriod {
+    _running.add(this);
+    if (_quitting) {
+      // Started while killAll looked for the others.
+      _process.kill(ProcessSignal.sigkill);
+    }
     // A worker that exits on its own before its exit code arrives closes the
     // pipe under the next command, like EXIT at the end of a run. Its exit
     // code tells, the write error would crash hottest after all tests passed.
@@ -60,12 +66,22 @@ class Worker {
     _process.stderr.transform(utf8.decoder).listen(_log.write, onDone: stderrDone.complete, onError: (Object _) {});
     _process.exitCode.then((code) async {
       _exited = true;
+      _running.remove(this);
       // The lines it wrote last tell what it did when it exited, they may
       // arrive after its exit code.
       await Future.wait([
         stdoutDone.future,
         stderrDone.future,
       ]).timeout(const Duration(seconds: 2), onTimeout: () => []);
+      if (!_quitting && wasInterrupted(code)) {
+        // Ctrl+C in a terminal interrupts the worker and hottest, which may
+        // notice the exit of the worker first.
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      if (_quitting) {
+        // No crash to report or to replace, hottest ends.
+        return;
+      }
       // Exited in the tearDownAll of a file, after the results of its
       // tests: they stand. The tests still waiting never started.
       final tearingDown = _killed ? null : _tearingDown;
@@ -641,11 +657,28 @@ class Worker {
     await service?.dispose();
   }
 
+  /// The workers whose process runs, of all pools.
+  static final _running = <Worker>{};
+
+  /// Since [killAll], a worker that exits is not reported or replaced.
+  static bool _quitting = false;
+
+  /// Kills all workers and what their tests started, before hottest ends in
+  /// the middle of a run. A blocked worker would not notice that it is gone.
+  ///
+  /// Ctrl+C in a terminal interrupts the workers too. When one exits before
+  /// this looks, what its tests started and ignores the interrupt runs on.
+  static Future<void> killAll() {
+    _quitting = true;
+    return killTrees([for (final worker in _running) worker._process]);
+  }
+
+  /// Kills the worker and what its tests started.
   Future<void> kill() async {
     _disposed = true;
     if (!_exited) {
       _killed = true;
-      _process.kill(ProcessSignal.sigkill);
+      await killTrees([_process]);
     }
     await _process.exitCode;
     await _disposeService();
