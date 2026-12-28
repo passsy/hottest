@@ -472,10 +472,73 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     fixture.write('lib/a.dart', 'int a() => missing;\n');
     await watch.next('compile failed');
     File('${fixture.root}/test/a_test.dart').deleteSync();
-    await watch.next('  done: compile failed, fix the error and press Enter. q or Ctrl+C quits.');
+    expect(await watch.next('  done: compile failed'), endsWith('fix the error and press Enter.'));
     fixture.write('lib/a.dart', 'int a() => 2;\n');
     watch.send('');
     await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('ends when it restarts with a compile error and nobody can press Enter', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/b_test.dart', _test('b', imports: ['package:fixture/a.dart']));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.closeInput();
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+
+    fixture.write('lib/a.dart', 'int a() => missing;\n');
+    await watch.next('compile failed');
+    File('${fixture.root}/test/a_test.dart').deleteSync();
+    await watch.next('  stopped');
+    expect(await watch.exitCode, isNot(0), reason: watch.log);
+  });
+
+  test('restarts also after its input ended', () async {
+    final fixture = await _fixture();
+    fixture.write('test/a_test.dart', _test('a'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.closeInput();
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    fixture.write('test/b_test.dart', _test('b'));
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 2);
+    expect(await watch.signal(ProcessSignal.sigterm), Platform.isWindows ? isNot(0) : 143, reason: watch.log);
+  });
+
+  test('says that it stopped when it ends with an error', () async {
+    final fixture = await _fixture();
+    fixture.write('test/a_test.dart', _test('a'));
+    final watch = await fixture.watch(['--workers=1', 'test/missing_test.dart']);
+    await watch.next('  stopped');
+    expect(await watch.exitCode, 64, reason: watch.log);
+    expect(watch.log, contains('stderr: test/missing_test.dart does not exist'));
+  });
+
+  test('a filter after a failed compile says that it runs the old code', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
+      ..write('test/b_test.dart', _test('b'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+
+    fixture.write('lib/a.dart', 'int a() => missing;\n');
+    await watch.next('  done: compile failed');
+    watch.send('runs');
+    await watch.next(
+      RegExp(r'  done: ✓ 2 passed .*  \(old code, the last change does not compile\)  \(filter: runs\)$'),
+    );
+
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    expect(await watch.nextSummary(passed: 1, filter: 'runs'), endsWith('  => all 2 tests pass'));
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

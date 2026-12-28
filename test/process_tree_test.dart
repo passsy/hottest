@@ -103,9 +103,20 @@ Future<void> main() async {
     test('$signal ends --watch with a blocked worker and what its test started', () async {
       final (watch, pids) = await _watchBlocked();
       expect(await watch.signal(signal), signal == ProcessSignal.sigint ? 130 : 143, reason: watch.log);
+      expect(watch.log, endsWith('  stopped: 0 of 1 tests passed, 1 did not run to the end'));
       await _expectGone(pids);
     }, testOn: 'posix');
   }
+
+  test('--watch ends with its workers once nobody reads its output', () async {
+    final (watch, pids) = await _watchBlocked();
+    await watch.closeOutput();
+    // Prints that the run is interrupted.
+    watch.send('');
+    expect(await watch.exitCode, 141, reason: watch.log);
+    expect(watch.log, isNot(contains('Broken pipe')));
+    await _expectGone(pids);
+  }, testOn: 'posix');
 
   test('Ctrl+C in a terminal, which interrupts the worker too, reports no failure', () async {
     final (watch, pids) = await _watchBlocked();

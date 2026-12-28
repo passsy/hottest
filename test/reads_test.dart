@@ -25,6 +25,25 @@ void main() {
     expect(_readsOf(root, () => Directory(root).resolveSymbolicLinksSync()), [(ReadKind.path, root)]);
   });
 
+  test('a test can name files after it deleted its working directory', () {
+    final before = Directory.current;
+    addTearDown(() => Directory.current = before);
+    final root = _tempDirectory();
+    final gone = Directory('$root/gone')..createSync();
+    final named = <String>[];
+    final recorder = ReadRecorder([root])
+      ..onFile = (path) {
+        named.add(path);
+        return true;
+      };
+    IOOverrides.runWithIOOverrides(() {
+      Directory.current = gone.path;
+      gone.deleteSync();
+      File('$root/a.txt');
+    }, recorder);
+    expect(named, ['$root/a.txt']);
+  });
+
   test('tells only the hidden files when a test read too much', () {
     final root = _tempDirectory();
     final recorder = ReadRecorder([root]);
