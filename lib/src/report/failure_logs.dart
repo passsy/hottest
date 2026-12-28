@@ -290,3 +290,13 @@ List<int> nameOccurrences(List<String> names) {
   final seen = <String, int>{};
   return [for (final name in names) seen.update(name, (count) => count + 1, ifAbsent: () => 0)];
 }
+
+/// The [names], each one unique: those that several tests share get their
+/// [testKey].
+List<String> testKeys(List<String> names) {
+  final occurrences = nameOccurrences(names);
+  return [for (final (index, name) in names.indexed) testKey(name, occurrences[index])];
+}
+
+/// Tells tests with the same [name] apart, see [nameOccurrences]. Not to show.
+String testKey(String name, int occurrence) => occurrence == 0 ? name : '$name\u0000$occurrence';

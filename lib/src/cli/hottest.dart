@@ -83,8 +83,8 @@ Report
                                 (default) or without, in interactive terminals.
                                 log prints the long log of CI, with a line per
                                 second, full errors, scaling and slow tests.
-                                In a pipe or file, a short log links to the full
-                                errors.
+                                With --watch, or in a pipe or file, a short log
+                                links to the full errors.
   --timeline                    Write build/hottest/timeline.html with test spans,
                                 worker CPU and memory. Refreshes on watch runs.
   --timeline-path=<path>        Write the timeline there instead.
