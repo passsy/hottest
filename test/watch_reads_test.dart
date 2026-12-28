@@ -539,7 +539,8 @@ void main() => test('$file', () {
     writeBytes('test/image.png', image);
     writeBytes('fonts/font.ttf', File('$fonts/Roboto-Regular.ttf').readAsBytesSync());
     final watch = await fixture.watch(['--workers=1', '--isolate-fonts']);
-    await watch.nextSummary(passed: 6);
+    // The golden that the first run writes can make it outdated on Windows.
+    await watch.nextSummary(passed: 6, states: const ['done', 'outdated']);
     await watch.next('Watching ');
     final fontRun = fixture.runCounts().keys.singleWhere((it) => it.startsWith('font'));
     // Nothing for the golden that the first run wrote.

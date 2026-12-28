@@ -445,7 +445,7 @@ class WorkerPool {
       if (tearingDown != null) {
         cancel.incompleteFiles.add(tearingDown);
       }
-      cancel.killedFiles.addAll([?tearingDown, ?worker.lastFile]);
+      cancel.killedFiles.addAll([?tearingDown, ...worker.openFiles]);
       unawaited(worker.kill());
     }
   }

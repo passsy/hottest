@@ -199,11 +199,12 @@ bool isWatchRunning() {
 /// shortcut: a watch that starts during a run still clears them, give it a
 /// folder of its own when that happens.
 bool lockFailureLogs() {
-  final file = File('$outDir/failures.lock').openSync(mode: FileMode.append);
+  RandomAccessFile? file;
   try {
+    file = File('$outDir/failures.lock').openSync(mode: FileMode.append);
     file.lockSync();
   } on FileSystemException {
-    file.closeSync();
+    file?.closeSync();
     return false;
   }
   heldLocks.add(file);
@@ -597,7 +598,12 @@ Future<({String? filter, bool restart})> _watchSession(
     isInterruptible = !expectedCounts.keys.any((it) => (interruptsInARow[it] ?? 0) >= 5);
     _stopRun = () {
       isStopped = true;
-      saveResults(pool.finishedResults, {...takeTearDownFailures().keys, ...tearDownCrashes.map((it) => it.file)});
+      saveResults(pool.finishedResults, {
+        ...takeTearDownFailures().keys,
+        ...tearDownCrashes.map((it) => it.file),
+        ...cancellation.incompleteFiles,
+        ...cancellation.killedFiles,
+      });
       return pool.describeStopped();
     };
     final results = await readReruns.run(
@@ -676,7 +682,12 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     }
     if (!isStopped) {
-      saveResults(results, {...tearDownFailures.keys, ...crashedTearDowns, ...cancellation.incompleteFiles});
+      saveResults(results, {
+        ...tearDownFailures.keys,
+        ...crashedTearDowns,
+        ...cancellation.incompleteFiles,
+        ...cancellation.killedFiles,
+      });
     }
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
@@ -698,7 +709,8 @@ Future<({String? filter, bool restart})> _watchSession(
     if (!isInterrupted && (isLog || ranFiles.isNotEmpty)) {
       final ranPaths = {for (final file in ranFiles) ?testPaths[file]};
       for (final path in changed) {
-        if (compiled.containsKey(path) && _contentOf(path) == compiled[path]) continue;
+        // One that did not compile runs once it does, also when it is undone.
+        if (!pending.contains(path) && compiled.containsKey(path) && _contentOf(path) == compiled[path]) continue;
         // The log says done only when no change waits, also for other tests.
         if (isLog) {
           outdated.add(_relative(path));
