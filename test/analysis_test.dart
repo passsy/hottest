@@ -70,4 +70,24 @@ void main() {
     expect((await analysis.changedInitializers(before: 'final a = 1;', after: 'final a = 1;')).parses, isNull);
     expect(analysis.problem, isNotNull);
   });
+
+  test('a helper that Ctrl+C ended gives no answer, instead of an error that ends hottest', () async {
+    // Reads no more, but has not exited yet.
+    final dart = write('dart', '''
+#!/bin/sh
+[ "\$1" = compile ] && exec "${Platform.resolvedExecutable}" "\$@"
+exec 0<&-
+touch "${temp.path}/closed"
+sleep 0.5
+exit 130
+''');
+    Process.runSync('chmod', ['+x', dart]);
+    final analysis = analysisWith('.dart_tool/package_config.json', dart: dart)..warmUp();
+    while (!File('${temp.path}/closed').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    expect((await analysis.changedInitializers(before: 'final a = 1;', after: 'final a = 2;')).parses, isNull);
+    expect(analysis.problem, contains('exited with 130'));
+  }, testOn: 'posix');
 }
