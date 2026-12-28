@@ -62,7 +62,7 @@ Report
   --verbose                     Print where the time went.
   --coverage                    Write coverage/lcov.info.
   --coverage-path=<path>        Write the coverage there instead.
-  --live=<timeline|workers|log> Show worker progress with a rolling test timeline
+  --live=<timeline|workers|log> Show worker progress with their latest tests
                                 (default) or without, in interactive terminals.
                                 log prints the plain log of CI and pipes, a line
                                 per second, failures, scaling and slow tests.

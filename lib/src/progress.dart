@@ -535,7 +535,6 @@ class LiveProgress implements Progress {
     String? failureLog,
   }) {
     stopped(worker);
-    state.fileDone[file] = (state.fileDone[file] ?? 0) + 1;
     state.finish(outcome);
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
@@ -566,7 +565,6 @@ class LiveProgress implements Progress {
   @override
   void stopped(WorkerId worker) {
     state.running.remove(worker.value);
-    state.batchLeft.remove(worker.value);
   }
 
   int _waiters = 0;
@@ -645,8 +643,16 @@ class LiveState {
   final fileTotals = <String, int>{};
   final fileDone = <String, int>{};
 
-  /// Only test isolation shares files. Its assignments end at the batch boundary.
-  final batchLeft = <int, int>{};
+  /// How many tests of a file each worker slot finished.
+  final slotDone = <({int slot, String file}), int>{};
+
+  void finishTest(int slot, String file, TestOutcome outcome, {required int ms}) {
+    timeline?.finish(slot, outcome, ms: ms);
+    fileDone[file] = (fileDone[file] ?? 0) + 1;
+    final own = (slot: slot, file: file);
+    slotDone[own] = (slotDone[own] ?? 0) + 1;
+  }
+
   double? cpuCapacity;
   ResourceSample? Function()? resources;
   List<WorkerRow> Function()? snapshot;
@@ -738,7 +744,12 @@ class _SlowTest {
 
 const _spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-/// The lines of the live view, each at most [width] visible characters.
+/// A test that runs longer stands out.
+bool _isSlow(Duration took) => took > const Duration(seconds: 5);
+
+const _slowNote = ' (slow)';
+
+/// The lines of the live view, each at most [width] columns.
 List<String> renderLiveView(
   LiveState state, {
   required int width,
@@ -775,11 +786,14 @@ List<String> renderLiveView(
   for (final MapEntry(key: worker, value: test) in running.take(maxWorkerLines)) {
     final took = now.difference(test.since);
     final time = formatDuration(took);
-    // A test that runs long stands out.
-    final color = took > const Duration(seconds: 10) ? _yellow : _cyan;
-    final prefix = ' $color$frame$_reset $_dim${worker.toString().padLeft(2)}$_reset  ';
+    final slow = _isSlow(took);
+    final color = slow ? _yellow : '';
+    final prefix = ' $_cyan$frame$_reset $_dim${worker.toString().padLeft(2)}$_reset  ';
     final room = width - visibleLength(prefix) - time.length - 2;
-    final label = truncate('$_dim${test.file} ›$_reset ${test.name}', max(10, room));
+    final note = slow && room - _slowNote.length >= 10 ? '$_yellow$_dim$_slowNote' : '';
+    final clean = test.name.replaceAll(_lineBreaks, ' ');
+    final name = truncate('$_dim${test.file} ›$_reset $color$clean', max(10, room - visibleLength(note)));
+    final label = '$name$note$_reset';
     final padding = ' ' * max(1, room - visibleLength(label) + 1);
     lines.add('$prefix$label$padding$color$time$_reset');
   }
@@ -862,7 +876,6 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   if (slots.isEmpty) return lines.map((line) => truncate(line, width)).toList();
 
   final timeline = width >= 54 ? state.timeline : null;
-  final tick = timeline?.tick ?? 0;
   final age = width >= (timeline == null ? 64 : 116);
   final fractionVisible = timeline == null || width >= 72;
   final barWidth = timeline == null ? min(24, max(5, width ~/ 3 - 13)) : ((width - 51) ~/ 2).clamp(6, 12);
@@ -870,13 +883,11 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   // the file bar and omit the numeric fraction before shrinking the lane.
   final fixed = 4 + 5 + cpuWidth + 5 + 5 + (fractionVisible ? 10 : 0) + (age ? 7 : 0) + (timeline == null ? 0 : 6);
   final free = width - fixed - barWidth;
-  final targetFileWidth = (width ~/ 8).clamp(8, 18);
-  final seconds = timeline == null
-      ? 0
-      : ((free - targetFileWidth) ~/ LiveTimeline.cellsPerSecond).clamp(2, LiveTimeline.seconds);
-  final laneWidth = seconds * LiveTimeline.cellsPerSecond;
+  // Enough for most names with the note that a test is slow.
+  final targetFileWidth = (width ~/ 4).clamp(8, 36);
+  final laneWidth = timeline == null ? 0 : (free - targetFileWidth).clamp(8, LiveTimeline.maxWidth);
   final fileWidth = free - laneWidth;
-  final axis = timeline == null ? '' : ' ${'-${seconds}s'.padRight(laneWidth - 3)}now';
+  final axis = timeline == null ? '' : ' ${'LATEST'.padRight(laneWidth)}';
   String field(String value, int size) {
     final text = truncate(value, size);
     return text + ' ' * max(0, size - visibleLength(text));
@@ -902,36 +913,59 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
           : 1;
     });
   }
+  // With test isolation, workers can share a file. They take its tests one by
+  // one, so what is left is split evenly between them.
+  final slotsOf = <String, List<int>>{};
+  for (final (slot, row) in slots) {
+    if (state.running[row.id] case final test? when !test.recheck) {
+      (slotsOf[test.file] ??= []).add(slot);
+    }
+  }
+  ({int done, int left}) workOf(int slot, String file) {
+    final done = state.fileDone[file] ?? 0;
+    final left = max(0, (state.fileTotals[file] ?? 0) - done);
+    final sharing = slotsOf[file]!;
+    if (sharing.length == 1) {
+      return (done: done, left: left);
+    }
+    final extra = sharing.indexOf(slot) < left % sharing.length ? 1 : 0;
+    return (done: state.slotDone[(slot: slot, file: file)] ?? 0, left: left ~/ sharing.length + extra);
+  }
+
   String label(int slot) => 'w${(slot + 1).toString().padLeft(2, '0')}';
   for (final (slot, row) in slots.take(limit)) {
     final test = state.running[row.id];
     final file = test?.file;
-    final done = state.fileDone[file] ?? 0;
-    final size = state.fileTotals[file] ?? 0;
-    final assigned = test == null || test.recheck ? 0 : state.batchLeft[row.id] ?? size - done;
+    final (:done, left: assigned) = test == null || test.recheck ? (done: 0, left: 0) : workOf(slot, test.file);
+    final size = done + assigned;
     final usage = sample?.workers[row.id];
     final took = test == null ? null : now.difference(test.since);
-    final slow = took != null && took > const Duration(seconds: 10);
+    final slow = took != null && _isSlow(took);
     final name = file == null ? row.status : file.split(_pathSeparator).last;
-    final display = name.length > fileWidth && name.endsWith('_test.dart')
+    final short = name.length > '_test.dart'.length && name.endsWith('_test.dart')
         ? name.substring(0, name.length - '_test.dart'.length)
         : name;
+    // The note goes first where the column is too narrow.
+    final (shown, note) = [
+      if (slow) ...[(name, _slowNote), (short, _slowNote)],
+      (name, ''),
+    ].firstWhere((it) => visibleLength(it.$1) + it.$2.length <= fileWidth, orElse: () => (short, ''));
+    final display = note.isEmpty ? shown : '$shown$_dim$note';
     final bar = test == null || test.recheck ? ' ' * barWidth : progressBar(done, size, barWidth, failed: false);
     final fraction = test == null
         ? ''
         : test.recheck
         ? 'recheck'
         : '$done/$size';
-    final color = slow || row.status == 'parked'
+    final color = slow
         ? _yellow
         : test == null
         ? _dim
-        : _cyan;
-    final rail = timeline == null ? '' : ' ${timeline.render(slot, tick, laneWidth, row.status)}';
-    final rate = timeline == null ? '' : ' ${timeline.rate(slot, tick).toString().padLeft(4)}';
-    final fileColor = timeline != null && file != null ? timeline.color(file) : color;
+        : '';
+    final rail = timeline == null ? '' : ' ${timeline.render(slot, laneWidth)}';
+    final rate = timeline == null ? '' : ' ${timeline.rate(slot).toString().padLeft(4)}';
     lines.add(
-      '$color${label(slot).padLeft(4)}$rail $fileColor${field(display, fileWidth)}$_reset $bar'
+      '$_dim${label(slot).padLeft(4)}$_reset$rail $color${field(display, fileWidth)}$_reset $bar'
       '${fractionVisible ? ' ${fraction.padLeft(9)}' : ''} ${assigned.toString().padLeft(5)}$rate ${(usage == null ? '—' : cpu(usage.cpuCores)).padLeft(cpuWidth)} '
       '${(usage == null ? '—' : formatRamGb(usage.rssBytes)).padLeft(5)}'
       '${age ? ' $color${(took == null ? '—' : formatDuration(took)).padLeft(6)}$_reset' : ''}',
@@ -943,9 +977,12 @@ List<String> _workerTable(LiveState state, String title, int width, int height, 
   for (final (index, (slot, row)) in active.take(min(2, height - lines.length)).indexed) {
     final test = state.running[row.id]!;
     final took = now.difference(test.since);
-    final slow = took > const Duration(seconds: 10);
+    final slow = _isSlow(took);
     if (!slow && !test.recheck && index > 0) break;
-    lines.add(' ${slow ? '$_yellow!' : '$_dim›'} ${label(slot)}  ${formatDuration(took)}  ${test.name}$_reset');
+    final prefix = ' $_dim› ${label(slot)}$_reset  ${slow ? _yellow : ''}${formatDuration(took)}  ';
+    final note = slow ? '$_yellow$_dim$_slowNote' : '';
+    final room = max(1, width - visibleLength(prefix) - visibleLength(note));
+    lines.add('$prefix${truncate(test.name.replaceAll(_lineBreaks, ' '), room)}$note$_reset');
   }
   return lines.map((line) => truncate(line.replaceAll(_lineBreaks, ' '), width)).toList();
 }
@@ -993,8 +1030,15 @@ String formatDuration(Duration duration) {
 final _escape = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
 final _escapeOrCharacter = RegExp(r'\x1B\[[0-9;]*[A-Za-z]|.', unicode: true, dotAll: true);
 
-/// The length of [text] without ANSI escapes.
-int visibleLength(String text) => text.replaceAll(_escape, '').runes.length;
+/// How many columns [text] takes in a terminal, without ANSI escapes.
+int visibleLength(String text) {
+  var cells = 0;
+  final counter = _CellCounter();
+  for (final rune in text.replaceAll(_escape, '').runes) {
+    cells += counter.next(rune);
+  }
+  return cells;
+}
 
 /// How many rows [line] takes in a terminal with [columns]. One when those are
 /// unknown, zero or less: a row too many would erase what is above.
@@ -1004,16 +1048,14 @@ int terminalRows(String line, int columns) {
   }
   int rows = 1;
   int column = 0;
-  bool isJoined = false;
+  final counter = _CellCounter();
   for (final rune in line.runes) {
+    final cells = counter.next(rune);
     if (rune == 0x09) {
       // The next tab stop, a tab never starts a new row.
       column = min(columns - 1, (column ~/ 8 + 1) * 8);
-      isJoined = false;
       continue;
     }
-    final cells = isJoined ? 0 : _cellsOf(rune);
-    isJoined = rune == _zeroWidthJoiner;
     if (column > 0 && column + cells > columns) {
       rows++;
       column = 0;
@@ -1023,7 +1065,26 @@ int terminalRows(String line, int columns) {
   return rows;
 }
 
-const _zeroWidthJoiner = 0x200D;
+/// How many columns each character takes after the ones before it.
+class _CellCounter {
+  int? _previous;
+  int _previousCells = 0;
+
+  int next(int rune) {
+    final int cells;
+    if (_previous == 0x200D) {
+      // Joined to the one before, as in family emojis.
+      cells = 0;
+    } else if (rune == 0xFE0F) {
+      // Turns a narrow symbol into a wide emoji.
+      cells = _previousCells == 1 ? 1 : 0;
+    } else {
+      cells = _cellsOf(rune);
+    }
+    _previous = rune;
+    return _previousCells = cells;
+  }
+}
 
 /// How many columns [rune] takes: none when it only changes the one before,
 /// two for East Asian characters and emojis. Only roughly, the marks of some
@@ -1036,27 +1097,39 @@ int _cellsOf(int rune) => switch (rune) {
   >= 0x1100 && <= 0x115F || >= 0x2E80 && <= 0xA4CF || >= 0xAC00 && <= 0xD7A3 => 2,
   >= 0xF900 && <= 0xFAFF || >= 0xFE30 && <= 0xFE6F || >= 0xFF00 && <= 0xFF60 || >= 0xFFE0 && <= 0xFFE6 => 2,
   >= 0x1F300 && <= 0x1FAFF || >= 0x20000 && <= 0x3FFFD => 2,
+  // Tangut, Khitan, Nushu and the old Japanese syllables.
+  >= 0x16FE0 && <= 0x18D08 || >= 0x1AFF0 && <= 0x1B2FB => 2,
+  0x1F004 || 0x1F0CF || 0x1F18E || >= 0x1F191 && <= 0x1F19A || >= 0x1F200 && <= 0x1F265 => 2,
+  // The symbols among narrow ones that are emojis on their own.
+  >= 0x231A && <= 0x231B || >= 0x2329 && <= 0x232A || >= 0x23E9 && <= 0x23EC || 0x23F0 || 0x23F3 => 2,
+  >= 0x25FD && <= 0x25FE || >= 0x2614 && <= 0x2615 || >= 0x2648 && <= 0x2653 || 0x267F || 0x2693 => 2,
+  0x26A1 || >= 0x26AA && <= 0x26AB || >= 0x26BD && <= 0x26BE || >= 0x26C4 && <= 0x26C5 || 0x26CE || 0x26D4 => 2,
+  0x26EA || >= 0x26F2 && <= 0x26F3 || 0x26F5 || 0x26FA || 0x26FD || 0x2705 || >= 0x270A && <= 0x270B => 2,
+  0x2728 || 0x274C || 0x274E || >= 0x2753 && <= 0x2755 || 0x2757 || >= 0x2795 && <= 0x2797 || 0x27B0 => 2,
+  0x27BF || >= 0x2B1B && <= 0x2B1C || 0x2B50 || 0x2B55 => 2,
   _ => 1,
 };
 
-/// [text] cut to [width] visible characters with an ellipsis, escapes kept.
+/// [text] cut to [width] columns with an ellipsis, escapes kept.
 String truncate(String text, int width) {
   if (visibleLength(text) <= width) {
     return text;
   }
   final buffer = StringBuffer();
   var visible = 0;
+  final counter = _CellCounter();
   for (final match in _escapeOrCharacter.allMatches(text)) {
     final token = match[0]!;
     if (token.startsWith('\x1B')) {
       buffer.write(token);
       continue;
     }
-    if (visible == width - 1) {
+    final cells = counter.next(token.runes.first);
+    if (visible + cells > width - 1) {
       break;
     }
     buffer.write(token);
-    visible++;
+    visible += cells;
   }
   return '$buffer…$_reset';
 }
