@@ -38,7 +38,7 @@ const String protocolPrefix = '\u0001HOTTEST ';
 /// on stdin, one at a time, in this warm process:
 ///
 /// - stdin: `FILES <json>` before declaration, then `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
-///   or `EXIT`
+///   or `EXIT`. `CANCEL` skips each `RUN` before it that has not started, with a `RESULT` that says `notRun`
 /// - stdout: `READY <json>` with name and declaration of each test and the
 ///   files whose main threw, `RESULT <json>`
 ///
@@ -225,17 +225,24 @@ void _noteReads(Iterable<String> sources, {required bool declaring}) {
 
 /// Unless it [isComplete], [source] read more than [reads].
 void _addReads(String source, List<(ReadKind, String)> reads, {required bool isComplete, required bool declaring}) {
-  _reads.add({
-    'source': source,
-    'declaring': declaring,
-    'isComplete': isComplete,
-    for (final kind in ReadKind.values)
-      kind.name: [
-        for (final (it, path) in reads)
-          if (it == kind) path,
-      ],
-  });
+  _reads.add(_readsMessage(source, reads, isComplete: isComplete, declaring: declaring));
 }
+
+Map<Object?, Object?> _readsMessage(
+  String source,
+  List<(ReadKind, String)> reads, {
+  required bool isComplete,
+  required bool declaring,
+}) => {
+  'source': source,
+  'declaring': declaring,
+  'isComplete': isComplete,
+  for (final kind in ReadKind.values)
+    kind.name: [
+      for (final (it, path) in reads)
+        if (it == kind) path,
+    ],
+};
 
 /// Moves what an engine attached to its message, the font sources and the
 /// files it read, to that of this process.
@@ -1017,6 +1024,23 @@ Future<void> _runWorker(
   final SendPort? worker = engineReplies;
   if (engineFile != null) {
     _declaring = {engineFile};
+    // Not through the worker, which waits for the result of the test. A test can
+    // replace stdout later.
+    final output = stdout;
+    _recorder?.onFile = (path) {
+      final read = _readsMessage(engineFile, [(ReadKind.path, path)], isComplete: true, declaring: false);
+      final message = jsonEncode({
+        'reads': [read],
+      });
+      try {
+        output.writeln('${protocolPrefix}READS $message');
+        return true;
+        // The test streams into stdout right now.
+        // ignore: avoid_catching_errors
+      } on StateError {
+        return false;
+      }
+    };
     _locate = engineLocate;
     _singleTestPosition = singleTest?.position;
   } else {
@@ -1031,6 +1055,12 @@ Future<void> _runWorker(
   // The worker's own isolate passes each file's tests on to an engine or
   // isolate of the file, which runs them.
   final relays = engineFile == null;
+
+  // `RUN` commands that arrived, that were taken, and that arrived before the
+  // last `CANCEL`.
+  var arrivedRuns = 0;
+  var takenRuns = 0;
+  var cancelledRuns = 0;
 
   final pendingDrains = <String, Completer<void>>{};
   late final StreamIterator<String> commandsFromHost;
@@ -1048,6 +1078,13 @@ Future<void> _runWorker(
               final id = line.substring('DRAINED '.length);
               pendingDrains.remove(id)?.complete();
               return;
+            }
+            if (line == 'CANCEL') {
+              cancelledRuns = arrivedRuns;
+              return;
+            }
+            if (line.startsWith('RUN ')) {
+              arrivedRuns++;
             }
             controller.add(line);
           },
@@ -1606,10 +1643,19 @@ Future<void> _runWorker(
       final position = int.parse(parts[1]);
       final file = parts.sublist(2).join(' ');
       if (relays) {
+        takenRuns++;
         try {
+          if (takenRuns > cancelledRuns && (_isolatePerTest && !_profiling || engine?.file != file)) {
+            await closeEngine();
+          }
+          // Not checked before, the tearDownAll of the file before can take a
+          // while.
+          if (takenRuns <= cancelledRuns) {
+            send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'notRun': true});
+            continue;
+          }
           final Map<String, Object?> result;
           if (_isolatePerTest && !_profiling) {
-            await closeEngine();
             final ran = await _FileEngine.runSingle(
               file,
               testMain,
@@ -1620,7 +1666,6 @@ Future<void> _runWorker(
             result = ran.result;
           } else {
             if (engine?.file != file) {
-              await closeEngine();
               final fileStartUs = _profiling ? developer.Timeline.now : 0;
               engine = await _FileEngine.spawn(file, testMain, testExecutable);
               if (_profiling) {

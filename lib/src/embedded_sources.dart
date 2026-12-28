@@ -46,7 +46,7 @@ const String protocolPrefix = '\u0001HOTTEST ';
 /// on stdin, one at a time, in this warm process:
 ///
 /// - stdin: `FILES <json>` before declaration, then `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
-///   or `EXIT`
+///   or `EXIT`. `CANCEL` skips each `RUN` before it that has not started, with a `RESULT` that says `notRun`
 /// - stdout: `READY <json>` with name and declaration of each test and the
 ///   files whose main threw, `RESULT <json>`
 ///
@@ -233,17 +233,24 @@ void _noteReads(Iterable<String> sources, {required bool declaring}) {
 
 /// Unless it [isComplete], [source] read more than [reads].
 void _addReads(String source, List<(ReadKind, String)> reads, {required bool isComplete, required bool declaring}) {
-  _reads.add({
-    'source': source,
-    'declaring': declaring,
-    'isComplete': isComplete,
-    for (final kind in ReadKind.values)
-      kind.name: [
-        for (final (it, path) in reads)
-          if (it == kind) path,
-      ],
-  });
+  _reads.add(_readsMessage(source, reads, isComplete: isComplete, declaring: declaring));
 }
+
+Map<Object?, Object?> _readsMessage(
+  String source,
+  List<(ReadKind, String)> reads, {
+  required bool isComplete,
+  required bool declaring,
+}) => {
+  'source': source,
+  'declaring': declaring,
+  'isComplete': isComplete,
+  for (final kind in ReadKind.values)
+    kind.name: [
+      for (final (it, path) in reads)
+        if (it == kind) path,
+    ],
+};
 
 /// Moves what an engine attached to its message, the font sources and the
 /// files it read, to that of this process.
@@ -1025,6 +1032,23 @@ Future<void> _runWorker(
   final SendPort? worker = engineReplies;
   if (engineFile != null) {
     _declaring = {engineFile};
+    // Not through the worker, which waits for the result of the test. A test can
+    // replace stdout later.
+    final output = stdout;
+    _recorder?.onFile = (path) {
+      final read = _readsMessage(engineFile, [(ReadKind.path, path)], isComplete: true, declaring: false);
+      final message = jsonEncode({
+        'reads': [read],
+      });
+      try {
+        output.writeln('${protocolPrefix}READS $message');
+        return true;
+        // The test streams into stdout right now.
+        // ignore: avoid_catching_errors
+      } on StateError {
+        return false;
+      }
+    };
     _locate = engineLocate;
     _singleTestPosition = singleTest?.position;
   } else {
@@ -1039,6 +1063,12 @@ Future<void> _runWorker(
   // The worker's own isolate passes each file's tests on to an engine or
   // isolate of the file, which runs them.
   final relays = engineFile == null;
+
+  // `RUN` commands that arrived, that were taken, and that arrived before the
+  // last `CANCEL`.
+  var arrivedRuns = 0;
+  var takenRuns = 0;
+  var cancelledRuns = 0;
 
   final pendingDrains = <String, Completer<void>>{};
   late final StreamIterator<String> commandsFromHost;
@@ -1056,6 +1086,13 @@ Future<void> _runWorker(
               final id = line.substring('DRAINED '.length);
               pendingDrains.remove(id)?.complete();
               return;
+            }
+            if (line == 'CANCEL') {
+              cancelledRuns = arrivedRuns;
+              return;
+            }
+            if (line.startsWith('RUN ')) {
+              arrivedRuns++;
             }
             controller.add(line);
           },
@@ -1614,10 +1651,19 @@ Future<void> _runWorker(
       final position = int.parse(parts[1]);
       final file = parts.sublist(2).join(' ');
       if (relays) {
+        takenRuns++;
         try {
+          if (takenRuns > cancelledRuns && (_isolatePerTest && !_profiling || engine?.file != file)) {
+            await closeEngine();
+          }
+          // Not checked before, the tearDownAll of the file before can take a
+          // while.
+          if (takenRuns <= cancelledRuns) {
+            send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'notRun': true});
+            continue;
+          }
           final Map<String, Object?> result;
           if (_isolatePerTest && !_profiling) {
-            await closeEngine();
             final ran = await _FileEngine.runSingle(
               file,
               testMain,
@@ -1628,7 +1674,6 @@ Future<void> _runWorker(
             result = ran.result;
           } else {
             if (engine?.file != file) {
-              await closeEngine();
               final fileStartUs = _profiling ? developer.Timeline.now : 0;
               engine = await _FileEngine.spawn(file, testMain, testExecutable);
               if (_profiling) {
@@ -2005,12 +2050,25 @@ final class ReadRecorder extends IOOverrides {
   /// to the one at the time of the read, which nothing tells.
   final Set<String> _workingDirectories = {};
 
+  /// The one of now, also after a test deleted it.
+  String _workingDirectory = '';
+
   /// More would cost more than running the file again on every change.
   static const _limit = 2000;
 
   /// Of the paths as the tests write them, before most turn out to be outside
   /// the project.
   static const _rawLimit = 10 * _limit;
+
+  /// Called with each file below the roots as soon as a test names it, once. A
+  /// test that writes it is then known before the change is seen, not only when
+  /// the test ends. Called again the next time when it returns false.
+  bool Function(String path)? onFile;
+  final Set<String> _announced = {};
+
+  /// The paths as tests write them that need no look again, in the working
+  /// directory of now.
+  final Set<String> _looked = {};
 
   static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
   static final _unnormalized = RegExp(r'(^|[/\\])\.{1,2}($|[/\\])|[/\\]{2}');
@@ -2019,6 +2077,23 @@ final class ReadRecorder extends IOOverrides {
     // Tests that work in a temp directory can make thousands of those.
     if (!_isOutside(path) && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
+    }
+  }
+
+  void _announce(String path) {
+    final onFile = this.onFile;
+    if (onFile == null || _announced.length >= _limit || _looked.contains(path) || _isOutside(path)) {
+      return;
+    }
+    final normalized = _normalized(_workingDirectory, path);
+    if (normalized != null && !_announced.contains(normalized) && isReadInScope(normalized, _roots)) {
+      if (!onFile(normalized)) {
+        return;
+      }
+      _announced.add(normalized);
+    }
+    if (_looked.length < _rawLimit) {
+      _looked.add(path);
     }
   }
 
@@ -2038,9 +2113,11 @@ final class ReadRecorder extends IOOverrides {
 
   /// The next file starts in the working directory of now.
   void resetDirectory() {
+    _looked.clear();
+    _workingDirectory = super.getCurrentDirectory().path;
     _workingDirectories
       ..clear()
-      ..add(super.getCurrentDirectory().path);
+      ..add(_workingDirectory);
   }
 
   /// What was read since the last call, as absolute paths. When that is too
@@ -2107,12 +2184,14 @@ final class ReadRecorder extends IOOverrides {
   @override
   void setCurrentDirectory(String path) {
     super.setCurrentDirectory(path);
-    _workingDirectories.add(super.getCurrentDirectory().path);
+    _looked.clear();
+    _workingDirectories.add(_workingDirectory = super.getCurrentDirectory().path);
   }
 
   @override
   File createFile(String path) {
     note(ReadKind.path, path);
+    _announce(path);
     return super.createFile(path);
   }
 

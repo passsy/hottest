@@ -65,12 +65,25 @@ final class ReadRecorder extends IOOverrides {
   /// to the one at the time of the read, which nothing tells.
   final Set<String> _workingDirectories = {};
 
+  /// The one of now, also after a test deleted it.
+  String _workingDirectory = '';
+
   /// More would cost more than running the file again on every change.
   static const _limit = 2000;
 
   /// Of the paths as the tests write them, before most turn out to be outside
   /// the project.
   static const _rawLimit = 10 * _limit;
+
+  /// Called with each file below the roots as soon as a test names it, once. A
+  /// test that writes it is then known before the change is seen, not only when
+  /// the test ends. Called again the next time when it returns false.
+  bool Function(String path)? onFile;
+  final Set<String> _announced = {};
+
+  /// The paths as tests write them that need no look again, in the working
+  /// directory of now.
+  final Set<String> _looked = {};
 
   static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
   static final _unnormalized = RegExp(r'(^|[/\\])\.{1,2}($|[/\\])|[/\\]{2}');
@@ -79,6 +92,23 @@ final class ReadRecorder extends IOOverrides {
     // Tests that work in a temp directory can make thousands of those.
     if (!_isOutside(path) && _reads.length <= _rawLimit) {
       _reads.add((kind, path));
+    }
+  }
+
+  void _announce(String path) {
+    final onFile = this.onFile;
+    if (onFile == null || _announced.length >= _limit || _looked.contains(path) || _isOutside(path)) {
+      return;
+    }
+    final normalized = _normalized(_workingDirectory, path);
+    if (normalized != null && !_announced.contains(normalized) && isReadInScope(normalized, _roots)) {
+      if (!onFile(normalized)) {
+        return;
+      }
+      _announced.add(normalized);
+    }
+    if (_looked.length < _rawLimit) {
+      _looked.add(path);
     }
   }
 
@@ -98,9 +128,11 @@ final class ReadRecorder extends IOOverrides {
 
   /// The next file starts in the working directory of now.
   void resetDirectory() {
+    _looked.clear();
+    _workingDirectory = super.getCurrentDirectory().path;
     _workingDirectories
       ..clear()
-      ..add(super.getCurrentDirectory().path);
+      ..add(_workingDirectory);
   }
 
   /// What was read since the last call, as absolute paths. When that is too
@@ -167,12 +199,14 @@ final class ReadRecorder extends IOOverrides {
   @override
   void setCurrentDirectory(String path) {
     super.setCurrentDirectory(path);
-    _workingDirectories.add(super.getCurrentDirectory().path);
+    _looked.clear();
+    _workingDirectories.add(_workingDirectory = super.getCurrentDirectory().path);
   }
 
   @override
   File createFile(String path) {
     note(ReadKind.path, path);
+    _announce(path);
     return super.createFile(path);
   }
 

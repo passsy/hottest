@@ -7,11 +7,21 @@ import 'package:hottest/src/project/paths.dart';
 /// Cooperative soft-cancellation token for a running `WorkerPool.runAll`.
 ///
 /// Stops dispatching further queued tests while letting in-flight tests finish
-/// cleanly so workers stay warm and `tearDownAll` still runs.
+/// cleanly so workers stay warm and `tearDownAll` still runs. Those that take
+/// longer than `cancelGrace` are killed, as if they never ran.
 class RunCancellation {
   bool _cancelled = false;
   String? _reason;
   final _completer = Completer<void>();
+
+  /// The files whose tests ran, but whose tearDownAll was killed.
+  final Set<String> incompleteFiles = {};
+
+  /// The files whose test or tearDownAll was killed.
+  final Set<String> killedFiles = {};
+
+  /// The indexes of the tests that failed and did not get their recheck.
+  final Set<int> skippedRechecks = {};
 
   /// Whether cancellation has been requested.
   bool get isCancelled => _cancelled;
@@ -31,6 +41,34 @@ class RunCancellation {
     _reason = reason;
     _completer.complete();
   }
+}
+
+/// How often in a row each test file started and an interrupt kept it from
+/// completing.
+///
+/// One that writes a file in a way nobody notices, like with another program,
+/// would interrupt itself forever.
+class InterruptStreaks {
+  static const _limit = 5;
+
+  final Map<String, int> _inARow = {};
+
+  /// Whether a change can interrupt a run of [files].
+  bool canInterrupt(Iterable<String> files) => files.every((it) => (_inARow[it] ?? 0) < _limit);
+
+  /// Notes the end of a run of [files], of which an interrupt kept those
+  /// [interrupted] from completing after they [started].
+  void addRun(Iterable<String> files, {required Set<String> interrupted, required Set<String> started}) {
+    for (final file in files) {
+      if (!interrupted.contains(file)) {
+        _inARow.remove(file);
+      } else if (started.contains(file)) {
+        _inARow.update(file, (count) => count + 1, ifAbsent: () => 1);
+      }
+    }
+  }
+
+  void clear() => _inARow.clear();
 }
 
 /// Tracks per-test-file execution windows (and declaration phases) so

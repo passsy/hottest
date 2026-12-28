@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
+import 'package:hottest/src/run/worker_pool.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -18,6 +20,55 @@ void main() {
       token.cancel('bar.dart changed');
       expect(token.reason, 'foo.dart changed');
     });
+  });
+
+  group('InterruptStreaks', () {
+    test('lets a file complete after five interrupted runs in a row', () {
+      final streaks = InterruptStreaks();
+      void interrupt() => streaks.addRun(['a', 'b'], interrupted: {'a', 'b'}, started: {'a'});
+      for (int i = 0; i < 4; i++) {
+        interrupt();
+      }
+      expect(streaks.canInterrupt(['a', 'b']), isTrue);
+      interrupt();
+      expect(streaks.canInterrupt(['a']), isFalse);
+      expect(streaks.canInterrupt(['a', 'b']), isFalse);
+      // It never started.
+      expect(streaks.canInterrupt(['b']), isTrue);
+
+      // A run without it says nothing about it.
+      streaks.addRun(['b'], interrupted: {}, started: {'b'});
+      expect(streaks.canInterrupt(['a']), isFalse);
+      streaks.addRun(['a'], interrupted: {}, started: {'a'});
+      expect(streaks.canInterrupt(['a']), isTrue);
+    });
+
+    test('starts over when the file completes in between, or on request', () {
+      final streaks = InterruptStreaks();
+      void interrupt() => streaks.addRun(['a'], interrupted: {'a'}, started: {'a'});
+      for (int i = 0; i < 4; i++) {
+        interrupt();
+      }
+      streaks.addRun(['a'], interrupted: {}, started: {'a'});
+      interrupt();
+      expect(streaks.canInterrupt(['a']), isTrue);
+      for (int i = 0; i < 4; i++) {
+        interrupt();
+      }
+      expect(streaks.canInterrupt(['a']), isFalse);
+      streaks.clear();
+      expect(streaks.canInterrupt(['a']), isTrue);
+    });
+  });
+
+  test('selectTests picks the tests of the shard among those that match', () {
+    const names = ['test/a_test.dart x1', 'test/a_test.dart y', 'test/a_test.dart x2', 'test/b_test.dart x3'];
+    List<int> select(List<String> arguments, String? filter, {Set<String>? files}) =>
+        selectTests(names, filter, files: files, options: Options.parse(arguments));
+    expect(select([], null), [0, 1, 2, 3]);
+    expect(select([], 'x', files: {'test/a_test.dart'}), [0, 2]);
+    expect(select(['--total-shards=2', '--shard-index=0'], 'x'), [0, 3]);
+    expect(select(['--total-shards=2', '--shard-index=1'], 'x'), [2]);
   });
 
   group('FileRunWindows', () {
