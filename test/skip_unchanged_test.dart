@@ -536,6 +536,8 @@ import 'package:flutter_test/flutter_test.dart';
 void main() => testWidgets('asset', (tester) async {
   expect(await tester.runAsync(() => rootBundle.loadString('assets/data.txt')), '1');
 });
+    // No test imports the draft, the results below are saved all the same.
+    Directory('${fixture.root}/lib/sub').renameSync('${fixture.root}/lib/sub2');
 ''');
     await _pause();
     final first = await _run(fixture, ['--skip-unchanged']);
@@ -586,7 +588,9 @@ void main() => test('saves', () {
     final run = await _run(fixture, ['--skip-unchanged']);
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.stdout, contains('number.dart changed during the run, run again to test it.'));
-    fixture.runCounts();
+    fixture
+      ..runCounts()
+      ..write('lib/sub/draft.dart', '1');
     final next = await _run(fixture, ['--skip-unchanged']);
     expect(next.exitCode, 0, reason: next.combined);
     expect(fixture.runCounts().keys, ['imports 1']);
@@ -670,7 +674,9 @@ void main() => test('slow', () async {
 
     // Known from the earlier run, no test of this session read it.
     await Future<void>.delayed(const Duration(milliseconds: 1100));
-    fixture.write('data.txt', 'b');
+    fixture
+      ..write('lib/sub/draft.dart', '10')
+      ..write('data.txt', 'b');
     await watch.nextSummary(passed: 1);
     expect(fixture.runCounts().keys, ['reads b'], reason: watch.log);
     fixture.write('lib/number.dart', 'const number = 2;\n');
@@ -681,7 +687,8 @@ void main() => test('slow', () async {
     final next = await _run(fixture, ['--skip-unchanged', 'test/imports_test.dart', 'test/alone_test.dart']);
     expect(next.exitCode, 1, reason: next.combined);
     expect(fixture.runCounts().keys, ['imports 2']);
-    fixture.write('lib/number.dart', 'const number = 1;\n');
+    // Not as before, which has a result already.
+    fixture.write('lib/number.dart', 'const number = 1; // fixed\n');
     await watch.nextSummary(passed: 1);
     expect(await watch.quit(), 0, reason: watch.log);
     fixture.runCounts();

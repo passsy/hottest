@@ -318,4 +318,36 @@ class _Project {
       declareStart: time,
     );
   }
+    test('is not stuck on a file that nothing compiled when that is gone', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('sub/draft.dart', '1');
+      sources
+        ..refresh([project.path('a_test.dart')])
+        ..settle()
+        ..refresh([project.path('sub/draft.dart')]);
+      // One event, which does not name the draft.
+      project.directory('sub').renameSync(project.path('sub2'));
+      sources
+        ..refresh([project.path('a_test.dart')])
+        ..settle();
+      expect(sources.isSettled, isTrue);
+      expect(sources.changed(), isEmpty);
+    });
+
+    test('is not of a draft that changed before the first compile with it', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('draft.dart', '1');
+      sources
+        ..refresh([project.path('a_test.dart')])
+        ..settle()
+        ..refresh([project.path('draft.dart')]);
+      project.write('a_test.dart', "import 'draft.dart';");
+      sources.refresh([project.path('a_test.dart')]);
+      project.write('draft.dart', '10');
+      sources.settle();
+      expect(sources.isSettled, isFalse);
+    });
+
 }

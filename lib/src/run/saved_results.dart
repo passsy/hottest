@@ -724,10 +724,17 @@ class SourceHashes {
 
   /// Reads [paths] again, and what they import for the first time.
   void refresh(Iterable<String> paths) {
-    for (final path in paths) {
+    // What no compile followed since can have changed without a call, like a
+    // draft whose directory was renamed. It would count as outdated for good.
+    final again = {
+      ...paths,
+      for (final path in _unsettled)
+        if (fileStamp(File(path)) != _sources[path]?.stamp) path,
+    };
+    for (final path in again) {
       _sources.remove(path);
     }
-    _readAll(paths);
+    _readAll(again);
     if (_sources.values.any((it) => it.startsProgram)) {
       final all = _dartFiles(_project);
       _readAll(all ?? const []);
