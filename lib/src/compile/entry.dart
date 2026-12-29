@@ -64,7 +64,9 @@ Future<({File file, String content})> writeEntry(List<String> testFiles, {requir
     // history and the reports.
     final name = file;
     final config = configs[file];
-    final execute = config == null ? '(main) async => main()' : '${configAliases[config]}.testExecutable';
+    final execute = config == null
+        ? '(Future<void> Function() main) async => main()'
+        : '${configAliases[config]}.testExecutable';
     // The file's declarer wraps the config too, so the config's setUp only
     // applies to this file, as in its own isolate.
     buffer.writeln("  await declareFile('$name', () async {");

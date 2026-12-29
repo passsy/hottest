@@ -91,7 +91,13 @@ bool printsLog = false;
 
 // Some CI systems set only their own marker. Their logs must include the
 // errors, as the machine with the failure files can be gone after the job.
-final _onCI = const ['CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL'].any(Platform.environment.containsKey);
+final _onCI = const [
+  'CI',
+  'TF_BUILD',
+  'TEAMCITY_VERSION',
+  'JENKINS_URL',
+  'CODEBUILD_BUILD_ID',
+].any(Platform.environment.containsKey);
 
 /// A local script or coding agent reads the redirected output.
 bool get printsShortLog => !printsLog && !stdout.hasTerminal && !_onCI;

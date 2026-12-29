@@ -304,7 +304,8 @@ void main() {
 
     for (final long in [
       await run(['--live=log']),
-      for (final key in ['CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL']) await run([], ci: {key: 'true'}),
+      for (final key in ['CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL', 'CODEBUILD_BUILD_ID'])
+        await run([], ci: {key: 'true'}),
     ]) {
       expect(long.stdout, allOf(contains('sum of test time'), contains('Expected: <2>')));
     }

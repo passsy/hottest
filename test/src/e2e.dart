@@ -369,8 +369,10 @@ void main() => test('none', () {
   }
 
   /// A local run even when the tests run on CI.
-  Map<String, String> get localEnvironment =>
-      environment..removeWhere((key, _) => const {'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL'}.contains(key));
+  Map<String, String> get localEnvironment => environment
+    ..removeWhere(
+      (key, _) => const {'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL', 'CODEBUILD_BUILD_ID'}.contains(key),
+    );
 
   Map<String, String> get _terminalEnvironment => {...localEnvironment, 'TERM': 'xterm-256color'};
 
