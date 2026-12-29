@@ -115,6 +115,12 @@ void main() {
     }, recorder);
   });
 
+  test('createTemp throws synchronously for an empty path', () {
+    _readsOf(_tempDirectory(), () {
+      expect(() => Directory('').createTemp().ignore(), throwsArgumentError);
+    });
+  });
+
   test('notes a directory whose symlinks are resolved', () async {
     final root = _tempDirectory();
     final recorder = ReadRecorder([root]);

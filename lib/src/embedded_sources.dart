@@ -2429,7 +2429,7 @@ class _RecordedDirectory implements Directory {
   void createSync({bool recursive = false}) => _directory.createSync(recursive: recursive);
 
   @override
-  Future<Directory> createTemp([String? prefix]) async => Directory((await _directory.createTemp(prefix)).path);
+  Future<Directory> createTemp([String? prefix]) => _directory.createTemp(prefix).then((it) => Directory(it.path));
 
   @override
   Directory createTempSync([String? prefix]) => Directory(_directory.createTempSync(prefix).path);

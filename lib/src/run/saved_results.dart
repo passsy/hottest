@@ -615,6 +615,9 @@ const _toolFiles = {'.dart_tool', '.git', '.idea', '.DS_Store'};
 class _ReadHashes {
   _ReadHashes(this._roots, {this.notAfter, this.known});
 
+  // Otherwise even a plain run could hash tens of thousands of files each time.
+  static const int _maxListedEntries = 5000;
+
   final List<String> _roots;
 
   /// What changed from then on has no hash, nobody knows which state the test
@@ -722,6 +725,9 @@ class _ReadHashes {
         if (!isReadInScope(real, _roots)) {
           // An output, through a symlink.
           continue;
+        }
+        if (entries.length >= _maxListedEntries) {
+          return null;
         }
         final state = isDirectory ? '$real/' : of(ReadKind.path, entity.path);
         if (state == null) {

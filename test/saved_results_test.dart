@@ -679,6 +679,25 @@ Future<String> run() => $call;
     expect(project.check().files, isEmpty);
   }, testOn: '!windows');
 
+  test('a listing with up to 5000 entries has a result', () {
+    final _Project project = _project();
+    final Directory data = project.directory('data')..createSync();
+    for (int i = 0; i < 5000; i++) {
+      Directory('${data.path}/$i').createSync();
+    }
+    final FileReads reads = project.reads(ReadKind.list, 'data');
+    final SavedResults saved = project.load();
+    bool hasResult() {
+      final DateTime start = DateTime.now().add(fileTimeLag * 2);
+      project.record(saved, {0: _pass}, reads: reads, start: start);
+      return saved.hasLoaded(_file);
+    }
+
+    expect(hasResult(), isTrue);
+    project.file('data/extra').createSync();
+    expect(hasResult(), isFalse);
+  });
+
   test('a listing has hidden directories, but not what tools write', () async {
     final project = _project();
     project
