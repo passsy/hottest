@@ -622,6 +622,10 @@ void main() => test('slow', () async {
     // On Windows, data.txt can have changed after its test started, see _pause.
     await after.next(Platform.isWindows ? 'done: ' : 'done: nothing to run');
     expect(fixture.runCounts().keys, isNot(contains('imports 1')), reason: after.log);
+    await after.next('Watching ');
+    fixture.write('lib/number.dart', 'const number = 3;\n');
+    await after.next('new failures: 1 in test/imports_test.dart');
+    await after.nextSummary(passed: 0, failed: 1);
     expect(await after.quit(), 0, reason: after.log);
   });
 

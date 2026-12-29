@@ -1571,6 +1571,7 @@ Future<({String? filter, bool restart})> _watchSession(
       if (names.any(isLeft)) {
         await runAffected(testFiles.where((it) => !unchanged.files.contains(it)).toSet());
       } else {
+        knownFailures.hasRun = true;
         logNoRun('nothing to run  (filter: ${filter ?? 'all'})${overallState()}');
         readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
       }
