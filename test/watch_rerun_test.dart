@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:test/test.dart';
@@ -62,11 +63,14 @@ void main() {
   });
 
   test('selectTests picks the tests of the shard among those that match', () {
-    const names = ['test/a_test.dart x1', 'test/a_test.dart y', 'test/a_test.dart x2', 'test/b_test.dart x3'];
+    final List<Declaration> names = [
+      for (final (file, name) in [('a b', 'x1'), ('a b', 'y'), ('a b', 'x2'), ('b', 'x3')])
+        (file: file, name: '$file $name', url: null, line: null, column: null, timeoutMs: null),
+    ];
     List<int> select(List<String> arguments, String? filter, {Set<String>? files}) =>
         selectTests(names, filter, files: files, options: Options.parse(arguments));
     expect(select([], null), [0, 1, 2, 3]);
-    expect(select([], 'x', files: {'test/a_test.dart'}), [0, 2]);
+    expect(select([], 'x', files: {'a b'}), [0, 2]);
     expect(select(['--total-shards=2', '--shard-index=0'], 'x'), [0, 3]);
     expect(select(['--total-shards=2', '--shard-index=1'], 'x'), [2]);
   });

@@ -34,19 +34,21 @@ String flakyStatement(List<String> names, TestResult result, {bool flutter = tru
 
 /// Prints the output and errors of failed and flaky tests, flaky ones as
 /// they failed first.
-void reportFailures(List<String> names, Map<int, TestResult> results, {bool flutter = true}) {
+void reportFailures(List<Declaration> declarations, Map<int, TestResult> results, {bool flutter = true}) {
+  final names = [for (final test in declarations) test.name];
   final unit = flutter ? 'engine' : 'isolate';
   for (final MapEntry(key: index, value: result) in results.entries) {
+    final test = declarations[index];
     final header = switch (result.outcome) {
       TestOutcome.failed =>
         result.passedAlone
-            ? '✗ ${testLabel(names[index])}\n'
+            ? '✗ ${test.file} "${test.testName}"\n'
                   '  It failed after earlier tests of its file, and passed alone in a fresh $unit.\n'
                   '  It may depend on state an earlier test of its file left behind, or be flaky itself.'
                   '${_settingsLines(result.differingSettings).map((line) => '\n$line').join()}'
-            : '✗ ${testLabel(names[index])}',
+            : '✗ ${test.file} "${test.testName}"',
       TestOutcome.flaky =>
-        '⚠ flaky: ${testLabel(names[index])}\n'
+        '⚠ flaky: ${test.file} "${test.testName}"\n'
             '${flakyStatement(names, result, flutter: flutter).split('\n').map((line) => '  $line').join('\n')}',
       TestOutcome.passed || TestOutcome.skipped => null,
     };
@@ -62,13 +64,35 @@ void reportFailures(List<String> names, Map<int, TestResult> results, {bool flut
 
 /// The state of all tests, also of those that did not run just now, for the end
 /// of a run.
-String overallStateText({required int tests, required int failing, required int unloaded}) {
+String overallStateText({
+  required int passed,
+  int failed = 0,
+  int skipped = 0,
+  int flaky = 0,
+  int unloaded = 0,
+  int tearDowns = 0,
+  bool noMatch = false,
+}) {
+  final total = passed + failed + skipped + flaky;
+  final String state;
+  if (total == 0) {
+    state = noMatch ? 'no matching tests' : 'no tests';
+  } else if (skipped > 0 || flaky > 0) {
+    state = [
+      if (passed > 0) '$passed passed',
+      if (failed > 0) '$failed failed',
+      if (skipped > 0) '$skipped skipped',
+      if (flaky > 0) '$flaky flaky',
+    ].join(', ');
+  } else if (failed == 0) {
+    state = total == 1 ? '1 test passes' : 'all $total tests pass';
+  } else {
+    state = total == 1 ? '1 test fails' : '$failed of $total tests fail';
+  }
   final parts = [
+    if (total > 0 || unloaded == 0) state,
+    if (tearDowns > 0) '$tearDowns tearDownAll failed',
     if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
-    if (failing > 0)
-      '$failing of $tests${unloaded > 0 ? ' other' : ''} tests fail'
-    else
-      'all $tests${unloaded > 0 ? ' other' : ''} tests pass',
   ];
   return '  => ${parts.join(', ')}';
 }
@@ -145,13 +169,6 @@ Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
 }
 
 /// The file and the rest of a test's name, which starts with the file.
-/// A test as hottest prints it, its name quoted to tell it from the text
-/// around it: `test/a_test.dart "group test"`.
-String testLabel(String fullName) {
-  final (file, name) = splitTestName(fullName);
-  return '$file "$name"';
-}
-
 (String, String) splitTestName(String name) {
   final space = name.indexOf(' ');
   return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));

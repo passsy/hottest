@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
@@ -13,364 +12,307 @@ import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
+import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/reads.dart';
-import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/test_report.dart';
 
-/// Which tests passed, and with what, kept for `--skip-unchanged` of a later
-/// run.
-///
-/// A passed test counts as long as its test file, all it imports, what it read
-/// and everything all tests depend on, like the packages, stay as they were.
-/// Whatever can't be told counts as changed.
-class SavedResults {
-  SavedResults(
-    this._file,
-    this._key,
-    this._packages, {
-    required this.sources,
-    required this.roots,
-    required this.configs,
+/// Take passes off disk before attempting their files. An interrupted run
+/// must leave no pass behind, even if it never reported a failure.
+abstract class _PassStore {
+  final _ticket = '$pid-${DateTime.now().microsecondsSinceEpoch}';
+  final _passes = <String, _Pass>{};
+  static final _version = stableHash(['10', hottestVersion, ...embeddedSources.values]);
+
+  void _reserve(void Function() select) {
+    _locked(() {
+      try {
+        final data = jsonDecode(_file.readAsStringSync()) as Map;
+        if (data['version'] == _version) {
+          for (final MapEntry(:key, :value) in (data['files'] as Map).entries) {
+            _passes[key as String] = _Pass.fromJson(value as Map);
+          }
+        }
+      } on Object {
+        _passes.clear();
+      }
+      select();
+      _write();
+    });
+  }
+
+  void _commit() {
+    _locked(() {
+      // A newer invocation owns the file, including its invalidations.
+      if (_file.existsSync() && (jsonDecode(_file.readAsStringSync()) as Map)['ticket'] == _ticket) {
+        _write();
+      }
+    });
+  }
+
+  void _write() {
+    final temporary = File('${_file.path}.$pid');
+    temporary
+      ..writeAsStringSync(jsonEncode({'version': _version, 'ticket': _ticket, 'files': _passes}))
+      ..renameSync(_file.path);
+  }
+}
+
+/// A plain run can disprove a saved pass, but cannot record a new one.
+class PlainRun extends _PassStore {
+  PlainRun._();
+
+  final _previous = <String, _Pass>{};
+
+  static PlainRun? begin(List<String> files) {
+    if (!_file.existsSync()) {
+      return null;
+    }
+    final run = PlainRun._();
+    run._reserve(() {
+      for (final file in files) {
+        final pass = run._passes.remove(file);
+        if (pass != null) {
+          run._previous[file] = pass;
+        }
+      }
+    });
+    return run._previous.isEmpty ? null : run;
+  }
+
+  void finish({
+    required List<Declaration> declarations,
+    required List<int> selected,
+    required Map<int, TestResult> results,
+    required Set<String> uncertain,
   }) {
-    _load();
-  }
-
-  /// Those of the project in the current directory. Before the compile, so the
-  /// compiler can only read newer sources, never older ones.
-  factory SavedResults.load(Sdk sdk, Options options, PackageConfig packages, List<String> testFiles) {
-    final configs = {for (final file in testFiles) file: sdk.isFlutter ? configOf(file) : null};
-    final packageConfig = jsonDecode(File(packageConfigPath).readAsStringSync()) as Map<String, dynamic>;
-    // Without the time when pub wrote it.
-    final packagesHash = stableHash([Directory.current.path, jsonEncode(packageConfig['packages'])]);
-    return SavedResults(
-        File('$outDir/results.json'),
-        stableHash([
-          hottestVersion,
-          embeddedSources.values.join(),
-          ...compileFlags(sdk, options),
-          fileStamp(File(sdk.dart)),
-          // A new Flutter can come with the same Dart.
-          if (sdk.flutterRoot case final root?)
-            for (final file in ['version', 'bin/cache/flutter.version.json']) '${digestOfFile('$root/$file')}',
-          options.isolation.name,
-          '${options.seed}',
-          '${options.isolateFonts} ${options.allowNetwork} ${options.dartFlags}',
-          ...options.tags,
-          '',
-          ...options.excludeTags,
-          Platform.environment['PATH'] ?? '',
-          packagesHash,
-          for (final path in ['pubspec.yaml', 'dart_test.yaml', ?nativeAssetsFile?.path])
-            '${digestOfFile(realPath(path))}',
-          // A build hook writes a new library to the same path.
-          for (final path in _nativeLibraries()) '${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
-        ]),
-        packagesHash,
-        sources: SourceHashes(packages, (path) => isPinnedPath(path, sdk)),
-        roots: readRoots(sdk, packages),
-        configs: configs,
-      )
-      ..refreshAssets()
-      ..refresh([
-        for (final file in testFiles) _absolute(file),
-        for (final it in configs.values.nonNulls) _absolute(it),
-      ]);
-  }
-
-  static const _version = 4;
-
-  /// How many states of its files a test file is kept with, to know it again
-  /// when a change is taken back or another branch checked out.
-  static const _maxRuns = 5;
-
-  final File _file;
-  final String _key;
-
-  /// Where the packages are, which the imports of the saved sources depend on.
-  final String _packages;
-  final SourceHashes sources;
-
-  /// The stamps of the assets that the tests run with.
-  String _assets = '';
-
-  /// Where a read counts, see [FileReads].
-  final List<String> roots;
-
-  /// The `flutter_test_config.dart` of each test file.
-  final Map<String, String?> configs;
-
-  /// The runs of each test file, each with other sources or reads, the last
-  /// one first.
-  Map<String, List<_Run>> _runs = {};
-
-  /// The run of each unchanged file that shows it, see [check].
-  final _unchanged = <String, _Run>{};
-
-  void _load() {
-    // Also when another hottest deleted or damaged them.
-    _runs = {};
-    try {
-      final json = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
-      if (json['version'] != _version) {
-        return;
+    for (final i in selected) {
+      final outcome = results[i]?.outcome;
+      if (outcome != TestOutcome.passed && outcome != TestOutcome.skipped) {
+        _previous.remove(declarations[i].file);
       }
-      final runs = {
-        for (final MapEntry(:key, :value) in (json['files'] as Map<String, dynamic>).entries)
-          key: [for (final run in value as List) _Run.fromJson(run as Map<String, dynamic>)],
-      };
-      if (json['packages'] == _packages) {
-        sources.restore(json['sources'] as Map<String, dynamic>);
-      }
-      _runs = runs;
-    } on Object {
-      // None yet, or one that another version or a full disk left behind.
+    }
+    for (final file in uncertain) {
+      _previous.remove(file);
+    }
+    if (_previous.isNotEmpty) {
+      _passes.addAll(_previous);
+      _commit();
     }
   }
+}
 
-  /// Reads [paths] again, and what they import for the first time. Before they
-  /// compile, so the hashes are never of newer files than the tests ran with.
-  void refresh(Iterable<String> paths) => sources.refresh(paths);
+/// One complete pass per file recorded with --skip-unchanged.
+class SavedResults extends _PassStore {
+  SavedResults(this.sdk, this.options, this.packages, this.filter)
+    : isPinned = pinnedPaths(sdk, pubCache: packages.pubCache),
+      _key = _runKey(sdk, options, filter);
 
-  /// Takes the assets as they were bundled last. Not while they are bundled.
-  void refreshAssets() => _assets = stableHash([bundledFingerprint()]);
+  final Sdk sdk;
+  final Options options;
+  final PackageConfig packages;
+  final String? filter;
+  final bool Function(String) isPinned;
+  final String? _key;
+  final _compiled = <String, String>{};
+  final _starters = <String>{};
+  final _alwaysRun = <String>{};
+  final _configs = <String, String?>{};
+  DateTime? _started;
 
-  /// What [testFile] runs with, without what it reads. Null when that can't be
-  /// told.
-  String? fingerprintOf(String testFile) {
-    final hash = sources.hashOf(_rootsOf(testFile));
-    return hash == null ? null : '$_key $_assets $hash';
-  }
-
-  List<String> _rootsOf(String testFile) => [
-    for (final it in [testFile, ?configs[testFile]]) _absolute(it),
+  Iterable<String> get roots => [
+    Directory.current.path,
+    for (final package in packages.packages)
+      if (!isPinned(package.lib)) package.root,
   ];
 
-  /// Which of [testFiles] can be left out, as their tests that match [filter]
-  /// all passed and would run with the same again, and why the others run.
-  UnchangedFiles check(Iterable<String> testFiles, String? filter) {
-    final reads = _ReadHashes(roots);
-    final skipped = <String, int>{};
-    final reasons = <RunReason, int>{};
-    for (final file in testFiles) {
-      final runs = _runs[file] ?? const [];
-      final current = runs.where((it) => _isCurrent(it, fingerprintOf(file), reads)).firstOrNull;
-      bool isSelected(String name) => filter == null || name.contains(filter);
-      final selected = current?.tests.where(isSelected).toSet();
-      if (current != null && current.passed.containsAll(selected!)) {
-        _unchanged[file] = current;
-        skipped[file] = selected.length;
+  /// Watch can reload or redeclare any file.
+  static void invalidate() {
+    if (_file.existsSync()) {
+      _locked(() {
+        if (_file.existsSync()) {
+          _file.deleteSync();
+        }
+      });
+    }
+  }
+
+  /// Reserve this run before compiling. Watch declares even the files it
+  /// skips, so it only restores their passes once declaration succeeded.
+  UnchangedFiles begin(List<String> files) {
+    final matches = <String, _Pass>{};
+    _reserve(() {
+      final stamps = <String, String>{};
+      for (final file in files) {
+        _configs[file] = _config(file);
+        final pass = _passes.remove(file);
+        if (pass != null && pass.key == _key && pass.config == _configs[file] && pass.current(file, stamps)) {
+          matches[file] = pass;
+        }
+      }
+      if (!options.watch) {
+        _passes.addAll(matches);
+      }
+    });
+    return UnchangedFiles._(matches);
+  }
+
+  String? _config(String file) => sdk.isFlutter ? configOf(file) : null;
+
+  /// Save the compiler's inputs before starting workers. Anything missing,
+  /// including the test file itself, disqualifies a pass.
+  void compiled(Iterable<String> paths) {
+    final generated = Directory.current.uri.resolve('$outDir/').toFilePath();
+    for (final path in paths) {
+      if (isPinned(path) || path.startsWith(generated)) {
         continue;
       }
-      final reason = switch (current) {
-        null => runs.isEmpty ? RunReason.isNew : RunReason.changed,
-        _ => current.failed.any(selected!.contains) ? RunReason.failed : RunReason.isNew,
-      };
-      reasons.update(reason, (it) => it + 1, ifAbsent: () => 1);
-    }
-    return UnchangedFiles(skipped, reasons);
-  }
-
-  static bool _isCurrent(_Run run, String? fingerprint, _ReadHashes reads) =>
-      run.fingerprint == fingerprint && run.reads.every((it) => reads.of(it.kind, it.path) == it.hash);
-
-  /// Whether [testFile] ever loaded, also with other sources.
-  bool hasLoaded(String testFile) => _runs[testFile]?.isNotEmpty ?? false;
-
-  /// The names of the tests of [testFile] that passed, when it is unchanged.
-  Iterable<String> passedOf(String testFile) => _unchanged[testFile]?.passed ?? const [];
-
-  /// Tells [into] what the tests of the unchanged [testFiles] read when they ran.
-  void restoreReads(Iterable<String> testFiles, FileReads into) {
-    for (final file in testFiles) {
-      for (final read in _unchanged[file]?.reads ?? const <_Read>[]) {
-        into.restore(read.kind, read.path, source: read.source, isDeclaring: read.isDeclaring);
+      final file = File(path);
+      _compiled[path] = fileStamp(file);
+      try {
+        final source = file.readAsStringSync();
+        if (startsIsolate(source)) {
+          _starters.add(path);
+        }
+        if (source.contains('// hottest: always-run')) {
+          _alwaysRun.add(path);
+        }
+      } on FileSystemException {
+        // We cannot rule out a separately loaded program.
+        _starters.add(path);
       }
     }
+    _started = DateTime.now();
   }
 
-  /// Keeps the results of a run that started at [runStart], where the tests
-  /// were declared from [declareStart] on: the [results] of the tests [names],
-  /// by their index. A flaky one counts as failed, it runs again. Nothing is
-  /// kept of the [uncertain] files, which did not load or failed as a whole. A
-  /// run that [isStopped] says nothing about files without a result.
-  void record({
-    required List<String> names,
+  bool get settled =>
+      _key != null &&
+      _key == _runKey(sdk, options, filter) &&
+      _compiled.entries.every((it) => it.value != 'missing' && fileStamp(File(it.key)) == it.value);
+
+  /// Positions are local to the file. A missing result, a failed retry or
+  /// an incomplete recording leaves no pass for that file.
+  void finish({
+    required List<Declaration> declarations,
     required Map<int, TestResult> results,
     required Set<String> uncertain,
     required FileReads reads,
-    required DateTime runStart,
-    required DateTime declareStart,
-    bool isStopped = false,
+    required ImportGraph? graph,
+    required UnchangedFiles reused,
   }) {
-    if (!sources.isSettled) {
-      // The tests ran with other sources than the hashes tell.
+    if (!settled) {
       return;
     }
-    final outcomes = {for (final MapEntry(:key, :value) in results.entries) names[key]: value.outcome};
-    final seen = <String>{};
-    final now = _ReadHashes(roots, notAfter: runStart.subtract(fileTimeLag));
-    final lock = _lock();
-    try {
-      _record(
-        declared: testsByFile(names)..removeWhere((_, tests) => isStopped && !tests.any(outcomes.containsKey)),
-        results: outcomes,
-        uncertain: {
-          ...uncertain,
-          // Of two tests with the same name, only one result would count.
-          for (final name in names)
-            if (!seen.add(name)) splitTestName(name).$1,
-        },
-        reads: reads,
-        now: now,
-        nowDeclared: declareStart == runStart ? now : _ReadHashes(roots, notAfter: declareStart.subtract(fileTimeLag)),
-      );
-    } finally {
-      lock?.closeSync();
+    final dependencies = graph?.inputs(_compiled.keys.toSet());
+    final selected = <String, List<int>>{};
+    for (final (index, test) in declarations.indexed) {
+      if (matchesName(test.name, filter)) {
+        (selected[test.file] ??= []).add(index);
+      }
     }
+    _passes.addAll(reused._files);
+    for (final file in uncertain) {
+      _passes.remove(file);
+    }
+    for (final MapEntry(key: file, value: indices) in selected.entries) {
+      if (reused.files.contains(file) || uncertain.contains(file)) {
+        continue;
+      }
+      final outcomes = [for (final i in indices) results[i]?.outcome];
+      if (outcomes.any((it) => it != TestOutcome.passed && it != TestOutcome.skipped)) {
+        continue;
+      }
+      final path = File(file).absolute.uri.toFilePath();
+      final config = _configs[file];
+      if (!_configs.containsKey(file) || config != _config(file)) {
+        continue;
+      }
+      if (!_compiled.containsKey(path) ||
+          config != null && !_compiled.containsKey(File(config).absolute.uri.toFilePath())) {
+        continue;
+      }
+      final inputs = _readsOf(reads, {file, ?config});
+      final sources = dependencies?[path] ?? _compiled.keys;
+      if (inputs == null || _alwaysRun.contains(path) || sources.any(_starters.contains)) {
+        continue;
+      }
+      _passes[file] = _Pass(
+        key: _key!,
+        config: config,
+        sources: {for (final source in sources) source: _compiled[source]!},
+        reads: inputs,
+        names: [for (final i in indices) declarations[i].name],
+        skipped: {
+          for (final (i, outcome) in outcomes.indexed)
+            if (outcome == TestOutcome.skipped) i,
+        },
+      );
+    }
+    _commit();
   }
 
-  void _record({
-    required Map<String, Set<String>> declared,
-    required Map<String, TestOutcome> results,
-    required Set<String> uncertain,
-    required FileReads reads,
-    required _ReadHashes now,
-    required _ReadHashes nowDeclared,
-  }) {
-    final before = _ReadHashes(roots, known: now);
-    final hasChanged = sources.changed().isNotEmpty;
-    // Another hottest can have saved other files meanwhile.
-    _load();
-    // Whatever was known of the files as they are now no longer holds.
-    void forget(String file) => _runs[file]?.removeWhere((it) => it.fingerprint == fingerprintOf(file));
-    uncertain.forEach(forget);
-    declared.forEach((file, tests) {
-      if (uncertain.contains(file)) {
-        return;
-      }
-      final ran = tests.where(results.containsKey).toSet();
-      final passedNow = {
-        for (final it in ran)
-          if (results[it] case TestOutcome.passed || TestOutcome.skipped) it,
-      };
-      final fingerprint = fingerprintOf(file);
-      if (fingerprint == null || (hasChanged && this.sources.startsProgram(_rootsOf(file)))) {
-        // The program compiled its sources later than the tests.
-        return;
-      }
-      final runs = _runs[file] ??= [];
-      if (ran.isEmpty && runs.any((it) => it.fingerprint == fingerprint)) {
-        // None of its tests ran.
-        return;
-      }
-      final sources = {file, ?configs[file]};
-      if (reads.isUnknown(sources)) {
-        forget(file);
-        return;
-      }
-      final hashed = <_Read>{};
-      for (final (:kind, :path, :source, :isDeclaring) in reads.readsOf(sources)) {
-        final hash = (isDeclaring ? nowDeclared : now).of(kind, path);
-        if (hash == null) {
-          // Changed since the run started, by the test or after it read it.
-          forget(file);
-          return;
-        }
-        hashed.add((kind: kind, path: path, source: source, isDeclaring: isDeclaring, hash: hash));
-      }
-      final same = runs.where((it) => _isCurrent(it, fingerprint, before)).toList();
-      final others = runs.where((it) => !same.contains(it) && it.passed.containsAll(it.tests));
-      _runs[file] = [
-        _Run(
-          fingerprint: fingerprint,
-          tests: tests,
-          passed: {for (final it in same) ...it.passed.difference(ran), ...passedNow},
-          failed: {for (final it in same) ...it.failed.difference(ran), ...ran.difference(passedNow)},
-          reads: {for (final it in same) ...it.reads, ...hashed},
-        ),
-        ...others.take(_maxRuns - 1),
-      ];
-    });
-    _save();
-  }
-
-  /// Keeps another hottest from saving until it is closed. Null where files
-  /// can't be locked.
-  RandomAccessFile? _lock() {
-    RandomAccessFile? file;
-    try {
-      _file.parent.createSync(recursive: true);
-      return (file = File('${_file.path}.lock').openSync(mode: FileMode.append))..lockSync(FileLock.blockingExclusive);
-    } on FileSystemException {
-      file?.closeSync();
+  Map<String, String>? _readsOf(FileReads reads, Set<String> sources) {
+    final started = _started;
+    if (started == null || !reads.canReuse(sources)) {
       return null;
     }
-  }
-
-  void _save() {
-    final json = jsonEncode({'version': _version, 'packages': _packages, 'files': _runs, 'sources': sources});
-    final temporary = File('${_file.path}.$pid');
-    try {
-      // Never half of one, for a hottest that reads it now.
-      temporary
-        ..writeAsStringSync(json)
-        ..renameSync(_file.path);
-    } on FileSystemException catch (error) {
-      // Without the file all tests run next time. The one from before can call
-      // a test passed that failed now.
-      for (final file in [temporary, _file]) {
-        try {
-          file.deleteSync();
-        } on FileSystemException {
-          // Not there, or as locked as before.
-        }
+    final inputs = <String, String>{};
+    final cutoff = started.subtract(fileTimeLag);
+    for (final read in reads.readsOf(sources)) {
+      final path = read.path;
+      final digest = _readDigest(path);
+      final stat = File(path).statSync();
+      if (read.kind != ReadKind.path ||
+          digest == null ||
+          !stat.modified.isBefore(cutoff) ||
+          !stat.changed.isBefore(cutoff)) {
+        return null;
       }
-      if (_file.existsSync()) {
-        stderr.writeln('Could not save the results for --skip-unchanged, run once without it: $error');
-      }
+      inputs[path] = digest;
     }
+    return inputs;
   }
 }
 
-/// Why `--skip-unchanged` runs a test file.
-enum RunReason {
-  changed('changed'),
-  failed('failed before'),
-  isNew('without a result');
+File get _file => File('$outDir/results.json');
 
-  const RunReason(this.label);
-
-  final String label;
+void _locked(void Function() body) {
+  _file.parent.createSync(recursive: true);
+  final lock = File('${_file.path}.lock').openSync(mode: FileMode.append);
+  try {
+    lock.lockSync(FileLock.blockingExclusive);
+    body();
+  } finally {
+    lock.closeSync();
+  }
 }
 
-/// What [SavedResults.check] found: the [skipped] files with how many tests
-/// each, and how many files run for each of the [reasons].
-class UnchangedFiles {
-  const UnchangedFiles([this.skipped = const {}, this.reasons = const {}]);
-
-  final Map<String, int> skipped;
-  final Map<RunReason, int> reasons;
-
-  int get tests => skipped.values.fold(0, (sum, it) => sum + it);
-
-  /// `skipped 27 unchanged test files with 180 passed tests`.
-  String describeSkipped() =>
-      'skipped ${_count(skipped.length, 'unchanged test file')} with ${_count(tests, 'passed test')}';
-
-  /// `running 30 test files: 28 changed, 2 failed before`.
-  String describeRunning() {
-    final parts = [
-      for (final reason in RunReason.values)
-        if (reasons[reason] case final count?) '$count ${reason.label}',
-    ];
-    return 'running ${_count(reasons.values.fold(0, (sum, it) => sum + it), 'test file')}: ${parts.join(', ')}';
+String? _runKey(Sdk sdk, Options options, String? filter) {
+  final assets = sdk.isFlutter ? bundledFingerprint() : '';
+  if (sdk.isFlutter && assets.isEmpty) {
+    return null;
   }
-
-  static String _count(int count, String what) => '$count $what${count == 1 ? '' : 's'}';
+  return stableHash([
+    Directory.current.path,
+    assets,
+    fileStamp(File(sdk.dart)),
+    File('${sdk.dartSdk}/version').readAsStringSync(),
+    ...compileFlags(sdk, options),
+    options.isolation.name,
+    '${options.isolateFonts} ${options.allowNetwork} ${options.dartFlags}',
+    jsonEncode([filter, options.tags, options.excludeTags, testConfigEnvironment]),
+    for (final path in [
+      packageConfigPath,
+      'pubspec.yaml',
+      lockfilePath,
+      ?nativeAssetsFile?.path,
+      ..._nativeLibraries(),
+    ])
+      '${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
+  ]);
 }
 
 /// The libraries that the build hooks built, see `buildNativeAssets`.
@@ -383,447 +325,117 @@ List<String> _nativeLibraries() {
   return [
     for (final assets in (json['native-assets'] as Map<String, dynamic>).values)
       for (final asset in (assets as Map<String, dynamic>).values)
-        if (asset case ['absolute', final String path]) path,
+        if (asset is List && asset.length == 2 && asset.first == 'absolute' && asset.last is String)
+          asset.last as String,
   ];
 }
 
-/// A package in the pub cache, like `hosted/pub.dev/path-1.9.0/`.
-final _hostedPackage = RegExp(r'[/\\]hosted[/\\][^/\\]+[/\\][^/\\]+-\d+\.\d+\.\d[^/\\]*[/\\]');
-
-String _absolute(String path) => File(path).absolute.uri.toFilePath();
-
-/// Whether [path] never changes: in the pub cache or the Flutter SDK.
-bool isPinnedPath(String path, Sdk sdk) {
-  // Also when that is a package of the Flutter SDK.
-  final isInProject = path.startsWith(withSeparator(Directory.current.path));
-  return !isInProject &&
-      (path.contains(_hostedPackage) || (sdk.flutterRoot != null && path.startsWith(withSeparator(sdk.flutterRoot!))));
+String? _readDigest(String path) {
+  if (realPath(path) != path) {
+    return null;
+  }
+  final digest = digestOfFile(path);
+  return digest == null ? null : '$digest:${File(path).statSync().mode}';
 }
 
-/// The project and its path dependencies, where the files that tests read
-/// count, also by their paths without symlinks.
-List<String> readRoots(Sdk sdk, PackageConfig packages) => {
-  for (final root in [
-    Directory.current.path,
-    for (final package in packages.packages)
-      if (!isPinnedPath(withSeparator(package.root), sdk)) package.root,
-  ]) ...[root, realPath(root)],
-}.toList();
-
-typedef _Read = ({ReadKind kind, String path, String source, bool isDeclaring, String hash});
-
-class _Run {
-  _Run({
-    required this.fingerprint,
-    required this.tests,
-    required this.passed,
-    required this.failed,
+class _Pass {
+  _Pass({
+    required this.key,
+    required this.config,
+    required this.sources,
     required this.reads,
+    required this.names,
+    required this.skipped,
   });
 
-  factory _Run.fromJson(Map<String, dynamic> json) => _Run(
-    fingerprint: json['fingerprint'] as String,
-    tests: (json['tests'] as List).cast<String>().toSet(),
-    passed: (json['passed'] as List).cast<String>().toSet(),
-    failed: (json['failed'] as List).cast<String>().toSet(),
-    reads: {
-      for (final [kind, path, source, isDeclaring, hash] in (json['reads'] as List).cast<List<dynamic>>())
-        (
-          kind: ReadKind.values.byName(kind as String),
-          path: path as String,
-          source: source as String,
-          isDeclaring: isDeclaring as bool,
-          hash: hash as String,
-        ),
-    },
+  factory _Pass.fromJson(Map data) => _Pass(
+    key: data['key'] as String,
+    config: data['config'] as String?,
+    sources: Map.from(data['sources'] as Map),
+    reads: Map.from(data['reads'] as Map),
+    names: List.from(data['names'] as List),
+    skipped: Set.from(data['skipped'] as List),
   );
 
-  final String fingerprint;
+  final String key;
+  final String? config;
+  final Map<String, String> sources;
+  final Map<String, String> reads;
+  final List<String> names;
+  final Set<int> skipped;
 
-  /// All tests that the file declares, also those that did not run.
-  final Set<String> tests;
-  final Set<String> passed;
-  final Set<String> failed;
-  final Set<_Read> reads;
+  bool current(String file, Map<String, String> stamps) =>
+      sources.containsKey(File(file).absolute.uri.toFilePath()) &&
+      (config == null || sources.containsKey(File(config!).absolute.uri.toFilePath())) &&
+      names.isNotEmpty &&
+      sources.entries.every((it) => stamps.putIfAbsent(it.key, () => fileStamp(File(it.key))) == it.value) &&
+      reads.entries.every((it) => _readDigest(it.key) == it.value);
 
-  Map<String, Object> toJson() => {
-    'fingerprint': fingerprint,
-    'tests': [...tests],
-    'passed': [...passed],
-    'failed': [...failed],
-    'reads': [
-      for (final it in reads) [it.kind.name, it.path, it.source, it.isDeclaring, it.hash],
-    ],
+  Map<String, Object?> toJson() => {
+    'key': key,
+    'config': config,
+    'sources': sources,
+    'reads': reads,
+    'names': names,
+    'skipped': skipped.toList(),
   };
 }
 
-/// The state of what tests read, each looked at once.
-class _ReadHashes {
-  _ReadHashes(this._roots, {this.notAfter, this.known});
+/// Saved passes that still match the selected files and their inputs.
+class UnchangedFiles {
+  const UnchangedFiles() : this._(const {});
+  const UnchangedFiles._(this._files);
 
-  final List<String> _roots;
+  final Map<String, _Pass> _files;
+  Iterable<String> get files => _files.keys;
+  int get skipped => _files.values.fold(0, (sum, it) => sum + it.skipped.length);
+  int get passed => _files.values.fold<int>(0, (sum, it) => sum + it.names.length) - skipped;
 
-  /// What changed from then on has no hash, nobody knows which state the test
-  /// saw.
-  final DateTime? notAfter;
-
-  /// Looked at files right now too, so what it has a hash of needs no second look.
-  final _ReadHashes? known;
-  final _hashes = <(ReadKind, String), String?>{};
-
-  String? of(ReadKind kind, String path) => _hashes.putIfAbsent((kind, path), () {
-    if (known?._hashes[(kind, path)] case final hash?) {
-      return hash;
-    }
-    try {
-      return switch (kind) {
-        ReadKind.path => _file(path),
-        ReadKind.list => _entries(path, isRecursive: false),
-        ReadKind.tree => _entries(path, isRecursive: true),
-      };
-    } on FileSystemException {
-      return null;
-    }
-  });
-
-  /// A file that was moved here keeps when it was modified.
-  ///
-  /// shortcut: not noticed when a whole directory is swapped for an older one
-  /// during the run, or a single file on Windows, which keeps both times. Check
-  /// the directories above when that matters.
-  bool _isTooNew(FileStat stat) =>
-      notAfter != null && !(stat.modified.isBefore(notAfter!) && stat.changed.isBefore(notAfter!));
-
-  /// Whether a symlink in [path] can lead elsewhere since [notAfter], which the
-  /// time of its directory tells.
-  bool _hasNewLink(String path) => notAfter != null && linksTo(path).any((it) => _isTooNew(File(it).parent.statSync()));
-
-  String? _file(String path) {
-    final real = realPath(path);
-    if (real != path && _hasNewLink(path)) {
-      return null;
-    }
-    final state = _stateOf(real);
-    // A symlink can lead somewhere else, where it looks the same.
-    return state == null || real == path ? state : '$state $real';
-  }
-
-  String? _stateOf(String real) {
-    final stat = File(real).statSync();
-    if (stat.type == FileSystemEntityType.notFound) {
-      // Deleted just now, which the time of the closest directory tells.
-      Directory parent = File(real).parent;
-      while (!parent.existsSync() && parent.path != parent.parent.path) {
-        parent = parent.parent;
+  /// Confirm the actual selection before leaving any of it out. A change
+  /// during startup or an ambiguous declaration invalidates the whole match.
+  bool matches(List<Declaration> tests, String? filter) {
+    final selected = <String, List<String>>{};
+    final seen = <String>{};
+    for (final test in tests) {
+      if (!seen.add(test.name)) {
+        return false;
       }
-      return _isTooNew(parent.statSync()) ? null : 'missing';
-    }
-    if (_isTooNew(stat)) {
-      return null;
-    }
-    if (stat.type == FileSystemEntityType.directory) {
-      return 'directory';
-    }
-    final digest = digestOfFile(real);
-    // Too large to read, or no regular file.
-    return digest == null ? fileStamp(File(real)) : '${digest.length}:${digest.hash}';
-  }
-
-  /// The names of the files and what is in them, as a test can read a file that
-  /// it got from a list without a read of its own. Null when that includes
-  /// something outside the project, which can be any number of files.
-  String? _entries(String path, {required bool isRecursive}) {
-    final directory = Directory(path);
-    if (!directory.existsSync()) {
-      return _file(path);
-    }
-    bool isElsewhere(String real) => !_roots.any((it) => real == it || real.startsWith(withSeparator(it)));
-    final realDirectory = realPath(path);
-    if (isElsewhere(realDirectory) || realDirectory != path && _hasNewLink(path)) {
-      return null;
-    }
-    final entries = <String>[];
-    final open = [directory];
-    // Symlinks can lead to a directory above.
-    final visited = {realDirectory};
-    while (open.isNotEmpty) {
-      final it = open.removeLast();
-      if (_isTooNew(it.statSync())) {
-        return null;
-      }
-      for (final entity in it.listSync(followLinks: false)) {
-        final isDirectory = FileSystemEntity.isDirectorySync(entity.path);
-        if (!isVisibleBelow(path, entity.path, isDirectory: isDirectory) || !isReadInScope(entity.path, _roots)) {
-          continue;
-        }
-        final real = realPath(entity.path);
-        if (real != entity.path && _hasNewLink(entity.path)) {
-          return null;
-        }
-        if (isElsewhere(real)) {
-          return null;
-        }
-        if (!isReadInScope(real, _roots)) {
-          // An output, through a symlink.
-          continue;
-        }
-        final state = isDirectory ? '$real/' : of(ReadKind.path, entity.path);
-        if (state == null) {
-          return null;
-        }
-        entries.add('${entity.path} $state');
-        if (isDirectory && isRecursive && visited.add(real)) {
-          open.add(Directory(entity.path));
-        }
+      if (matchesName(test.name, filter)) {
+        (selected[test.file] ??= []).add(test.name);
       }
     }
-    return stableHash(entries..sort());
-  }
-}
-
-/// The tests of each file, by the [names] of all tests.
-Map<String, Set<String>> testsByFile(Iterable<String> names) {
-  final byFile = <String, Set<String>>{};
-  for (final name in names) {
-    (byFile[splitTestName(name).$1] ??= {}).add(name);
-  }
-  return byFile;
-}
-
-/// A Dart file: when it was read, the hash of its path and content, what it
-/// imports, which test files it names, and whether it starts another program.
-class _Source {
-  _Source({
-    required this.stamp,
-    required this.hash,
-    this.imports = const [],
-    this.namedTests = const [],
-    this.startsProgram = false,
-    this.isRecent = false,
-  });
-
-  final String stamp;
-  final int hash;
-
-  /// Whether it changed right before it was read. Another change then can leave
-  /// it with the same stamp.
-  final bool isRecent;
-  final List<String> imports;
-  final List<String> namedTests;
-  final bool startsProgram;
-}
-
-/// The sources of the project and its path dependencies, to tell for a test
-/// file whether anything it imports changed.
-///
-/// The imports come from a search in the text, which finds too much rather
-/// than too little. A conditional import counts with all its files.
-class SourceHashes {
-  SourceHashes(this._packages, this._isPinned);
-
-  final PackageConfig _packages;
-  final bool Function(String path) _isPinned;
-  final _sources = <String, _Source>{};
-
-  /// Those of an earlier run, right as long as the file has the same stamp.
-  final _saved = <String, _Source>{};
-
-  /// The hash of all Dart files of the project, once one starts a program. Null
-  /// when some can't be found.
-  int? _programs = 0;
-
-  /// Those read since the last [settle].
-  final _unsettled = <String>{};
-
-  /// Those that changed before they were compiled.
-  final _outdated = <String>{};
-
-  /// Call it after each compile, which can have read a source later than this.
-  void settle() {
-    _outdated.addAll(changed().intersection(_unsettled));
-    _unsettled.clear();
-  }
-
-  /// Whether the hashes are of the sources that were compiled.
-  bool get isSettled => _outdated.isEmpty;
-
-  /// All or nothing, when [json] is not what [toJson] wrote.
-  void restore(Map<String, dynamic> json) {
-    final restored = <String, _Source>{};
-    json.forEach((path, value) {
-      final [stamp, hash, startsProgram, namedTests, ...imports] = value as List<dynamic>;
-      restored[path] = _Source(
-        stamp: stamp as String,
-        hash: int.parse(hash as String),
-        startsProgram: startsProgram as bool,
-        imports: List.from(imports),
-        namedTests: List.from(namedTests as List),
-      );
-    });
-    _saved.addAll(restored);
-  }
-
-  Map<String, Object> toJson() => {
-    for (final MapEntry(key: path, value: it) in {..._saved, ..._sources}.entries)
-      if (!it.isRecent) path: [it.stamp, '${it.hash}', it.startsProgram, it.namedTests, ...it.imports],
-  };
-
-  /// Reads [paths] again, and what they import for the first time.
-  void refresh(Iterable<String> paths) {
-    paths.forEach(_sources.remove);
-    _readAll(paths);
-    if (_sources.values.any((it) => it.startsProgram)) {
-      final all = _dartFiles();
-      _readAll(all ?? const []);
-      // A test that nothing names is no part of another program.
-      final namedBy = <String, Set<String>>{};
-      _sources.forEach((path, source) {
-        for (final name in source.namedTests) {
-          (namedBy[name] ??= {}).add(path);
-        }
-      });
-      bool isUsed(String path) =>
-          !path.endsWith('_test.dart') || (namedBy[baseName(path)]?.any((it) => it != path) ?? false);
-      _programs = all?.where(isUsed).fold<int>(0, (sum, path) => sum + _sources[path]!.hash);
-    }
-  }
-
-  void _readAll(Iterable<String> paths) {
-    final open = [...paths];
-    while (open.isNotEmpty) {
-      final path = open.removeLast();
-      if (!_sources.containsKey(path)) {
-        _unsettled.add(path);
-        _outdated.remove(path);
-        open.addAll((_sources[path] = _read(path)).imports);
-      }
-    }
-  }
-
-  /// The files that changed since they were read.
-  Set<String> changed() => {
-    for (final MapEntry(key: path, value: it) in _sources.entries)
-      if (fileStamp(File(path)) != it.stamp) path,
-  };
-
-  _Source _read(String path) {
-    final stamp = fileStamp(File(path));
-    if (_saved[path] case final saved? when saved.stamp == stamp) {
-      return saved;
-    }
-    final isRecent = !File(path).statSync().modified.isBefore(DateTime.now().subtract(fileTimeLag));
-    final Uint8List bytes;
-    try {
-      bytes = File(path).readAsBytesSync();
-    } on FileSystemException {
-      return _Source(stamp: stamp, hash: _hash(utf8.encode('$path missing')));
-    }
-    final source = utf8.decode(bytes, allowMalformed: true);
-    return _Source(
-      stamp: stamp,
-      hash: _hash(bytes, _hash(utf8.encode(path))),
-      imports: _importsOf(path, source),
-      namedTests: {for (final it in _testName.allMatches(source)) it[0]!}.toList(),
-      startsProgram: startsDartProgram(source),
-      isRecent: isRecent,
+    final stamps = <String, String>{};
+    return _files.entries.every(
+      (it) => jsonEncode(selected[it.key]) == jsonEncode(it.value.names) && it.value.current(it.key, stamps),
     );
   }
 
-  /// Up to the first semicolon that is not in a comment.
-  static final _directive = RegExp(
-    r'\b(?:import|export|part)\b(?:/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n|/(?![/*])|[^;/])*;',
-  );
-
-  /// Consumes only the first quote, an apostrophe in a comment hides nothing.
-  static final _string = RegExp(r'''(['"])(?=([^'"\n]+)\1)''');
-
-  static final _testName = RegExp(r'[\w.-]+_test\.dart\b');
-
-  List<String> _importsOf(String path, String source) {
-    final base = File(path).uri;
-    return {
-      for (final directive in _directive.allMatches(source))
-        for (final string in _string.allMatches(directive[0]!))
-          if (string[2]!.endsWith('.dart'))
-            if (_pathOf(base, string[2]!) case final imported? when !_isPinned(imported)) imported,
-    }.toList();
-  }
-
-  /// Null for what no file can have as its path, like some text in quotes.
-  String? _pathOf(Uri base, String import) {
-    try {
-      final uri = base.resolve(import);
-      // A look at another host can take a minute on Windows.
-      final isElsewhere = uri.isScheme('file') && uri.host != base.host;
-      return isElsewhere ? null : _packages.pathOf(uri);
-    } on Object {
-      // Uri throws exceptions and errors, like for %FF or for a character that
-      // Windows does not take.
-      return null;
-    }
-  }
-
-  static int _hash(List<int> bytes, [int seed = 0x14650fb0739d0383]) {
-    int hash = seed;
-    for (int i = 0; i < bytes.length; i++) {
-      hash = (hash ^ bytes[i]) * 0x100000001b3;
-    }
-    // Sums of these should differ in all bits.
-    hash = (hash ^ (hash >>> 32)) * 0x4cf5ad432745937f;
-    return hash ^ (hash >>> 29);
-  }
-
-  /// A hash of [roots] and everything they import, in any order. Null when they
-  /// start a program and it can't be told what that needs.
-  String? hashOf(List<String> roots) {
-    final sources = _reachableFrom(roots);
-    final sum = sources.fold(0, (sum, it) => sum + it.hash);
-    if (!sources.any((it) => it.startsProgram)) {
-      return '$sum';
-    }
-    return _programs == null ? null : '$sum $_programs';
-  }
-
-  /// Whether one of [roots] or anything they import starts another program.
-  bool startsProgram(List<String> roots) => _reachableFrom(roots).any((it) => it.startsProgram);
-
-  List<_Source> _reachableFrom(List<String> roots) {
-    final visited = {...roots};
-    final open = [...roots];
-    final sources = <_Source>[];
-    while (open.isNotEmpty) {
-      if (_sources[open.removeLast()] case final source?) {
-        sources.add(source);
-        open.addAll(source.imports.where(visited.add));
+  Map<TestId, TestOutcome> outcomes(List<Declaration> tests, String? filter) {
+    final ids = testIds(tests);
+    final counts = <String, int>{};
+    final restored = <TestId, TestOutcome>{};
+    for (final (i, test) in tests.indexed) {
+      final pass = _files[test.file];
+      if (pass != null && matchesName(test.name, filter)) {
+        final index = counts.update(test.file, (it) => it + 1, ifAbsent: () => 0);
+        restored[ids[i]] = pass.skipped.contains(index) ? TestOutcome.skipped : TestOutcome.passed;
       }
     }
-    return sources;
+    return restored;
   }
 
-  /// Those of the project, another program can need each. Null when a directory
-  /// can't be read, what is in it can change unnoticed.
-  static List<String>? _dartFiles() {
-    final files = <String>[];
-    final open = [Directory.current];
-    while (open.isNotEmpty) {
-      final directory = open.removeLast();
-      final List<FileSystemEntity> entities;
-      try {
-        entities = directory.listSync(followLinks: false);
-      } on FileSystemException {
-        return null;
-      }
-      // Only next to it, build/ is the output of a package.
-      final isPackage = entities.any((it) => baseName(it.path) == 'pubspec.yaml');
-      for (final entity in entities) {
-        final name = baseName(entity.path);
-        if (entity is Directory && !name.startsWith('.') && !(isPackage && name == 'build')) {
-          open.add(entity);
-        } else if (entity is File && name.endsWith('.dart')) {
-          files.add(entity.path);
-        }
+  void restoreReads(FileReads into) {
+    for (final MapEntry(key: file, value: pass) in _files.entries) {
+      for (final path in pass.reads.keys) {
+        // Redeclare on any change. We don't need to store when the read happened.
+        into.restore(ReadKind.path, path, source: file, isDeclaring: true);
       }
     }
-    return files;
+  }
+
+  String describeSkipped() {
+    String count(int n, String what) => '$n $what${n == 1 ? '' : 's'}';
+    final results = [if (passed > 0) count(passed, 'passed test'), if (skipped > 0) count(skipped, 'skipped test')];
+    return 'skipped ${count(files.length, 'unchanged test file')} with ${results.join(' and ')}';
   }
 }

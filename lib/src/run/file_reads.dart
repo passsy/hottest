@@ -31,12 +31,17 @@ class FileReads {
   /// Those that did so while they declared their tests.
   final Set<String> _unknownDeclaring = {};
 
+  final Set<String> _unsupported = {};
+
   /// Adds one entry of the `reads` of a worker.
   void add(Map<Object?, Object?> message) {
     final source = message['source']! as String;
     final isDeclaring = message['declaring']! as bool;
     void addTo(Map<String, bool> readers) =>
         readers.update(source, (before) => before || isDeclaring, ifAbsent: () => isDeclaring);
+    if (message['unsupported'] == true) {
+      _unsupported.add(source);
+    }
     if (message['isComplete'] == false) {
       (isDeclaring ? _unknownDeclaring : _unknown).add(source);
     }
@@ -63,15 +68,16 @@ class FileReads {
   Iterable<({ReadKind kind, String path, String source, bool isDeclaring})> readsOf(Set<String> sources) sync* {
     for (final MapEntry(key: (kind, path), value: readers) in _readers.entries) {
       for (final source in sources) {
-        if (readers[source] case final isDeclaring?) {
+        final isDeclaring = readers[source];
+        if (isDeclaring != null) {
           yield (kind: kind, path: path, source: source, isDeclaring: isDeclaring);
         }
       }
     }
   }
 
-  /// Whether one of [sources] read too much to tell.
-  bool isUnknown(Set<String> sources) => sources.any((it) => _unknown.contains(it) || _unknownDeclaring.contains(it));
+  bool canReuse(Set<String> sources) =>
+      !sources.any((it) => _unsupported.contains(it) || _unknown.contains(it) || _unknownDeclaring.contains(it));
 
   /// Any change can matter to [source] until it runs again.
   void addUnknown(String source) => _unknown.add(source);

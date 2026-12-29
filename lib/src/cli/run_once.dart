@@ -27,9 +27,8 @@ import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/file_reads.dart';
-import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/saved_results.dart';
-import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -84,7 +83,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   // the bundle, in a configuration of its own, and a hook that writes into
   // its package directory would race with itself (#18).
   final assetsPhase = Stopwatch()..start();
-  final assetsRebuilt = ensureTestAssets(sdk).whenComplete(assetsPhase.stop);
+  final packages = PackageConfig.load();
+  final assets = AssetPackages(sdk, packages);
+  final assetsRebuilt = ensureTestAssets(sdk, assets).whenComplete(assetsPhase.stop);
   // Not awaited before the tests compile.
   unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
 
@@ -97,29 +98,31 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
+  final plain = options.skipUnchanged ? null : PlainRun.begin(testFiles);
+  final SavedResults? saved;
+  final UnchangedFiles unchanged;
   if (options.skipUnchanged) {
-    // Which tests are left depends on them.
+    phase.stop();
     status.show('bundling assets');
-    await assetsRebuilt;
-  }
-  // CI starts from a fresh checkout, where nothing would read them.
-  final saved = options.skipUnchanged || !Platform.environment.containsKey('CI')
-      ? SavedResults.load(sdk, options, PackageConfig.load(), testFiles)
-      : null;
-  final unchanged = options.skipUnchanged ? saved!.check(testFiles, options.name) : const UnchangedFiles();
-  if (unchanged.skipped.length == testFiles.length) {
+    final bundled = await assetsRebuilt;
     status.clear();
-    await assetsRebuilt;
-    writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
-    final state = overallStateText(tests: unchanged.tests, failing: 0, unloaded: 0);
-    stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
-    return 0;
+    phases[bundled ? 'assets' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
+    markPhase('assets');
+    phase.start();
+    saved = SavedResults(sdk, options, packages, options.name);
+    unchanged = saved.begin(testFiles);
+    testFiles = testFiles.where((it) => !unchanged.files.contains(it)).toList();
+    if (testFiles.isEmpty) {
+      writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
+      final state = overallStateText(passed: unchanged.passed, skipped: unchanged.skipped);
+      stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
+      return 0;
+    }
+  } else {
+    saved = null;
+    unchanged = const UnchangedFiles();
   }
-  if (options.skipUnchanged) {
-    status.clear();
-    stdout.writeln(unchanged.describeRunning());
-  }
-  testFiles = testFiles.where((it) => !unchanged.skipped.containsKey(it)).toList();
+  final compileStart = DateTime.now();
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
@@ -150,6 +153,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final kernelCache = KernelCache(sdk, options)..restoreTimings();
   var compileLabel = 'compile (cached)';
   Future<void>? cachingPackages;
+  bool canSave = saved != null;
   if (!upToDate) {
     compileLabel = 'compile';
     status.show('compiling ${testFiles.length} test files');
@@ -169,18 +173,16 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
-    final compileStart = DateTime.now();
     final compiled = await compileTestFiles(sdk, dill, options, testFiles);
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
-    // Before the checks, which then also see a change right after it.
     final compiledFingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options))!;
-    saved?.sources.settle();
-    final isOutdated = !(saved?.sources.isSettled ?? true) || changedWhileCompiling(sourcesFile, compileStart);
-    // Only the flags make the next run compile again.
-    fingerprintFile.writeAsStringSync(isOutdated ? flags : compiledFingerprint);
+    saved?.compiled(compiler.sourcePaths);
+    final outdated = !compiled.isEntryIntact || changedWhileCompiling(compiler.sourcePaths, compileStart);
+    canSave = canSave && !outdated;
+    fingerprintFile.writeAsStringSync(outdated ? flags : compiledFingerprint);
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
@@ -195,22 +197,12 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       }
     }
   }
-  saved?.sources.settle();
-  if (broken.isNotEmpty) {
-    // Right away, the tests of the others can take minutes.
-    status.clear();
-    reportBroken(broken);
-    if (options.skipUnchanged && broken.keys.any(saved!.hasLoaded)) {
-      // The change is not finished. The others run with the next call. Not for
-      // a file that never compiled, it would keep them from running at all.
-      await assetsRebuilt;
-      await cachingPackages;
-      writeFileReports(options, const [], const {}, broken, flutter: sdk.isFlutter);
-      stdout.writeln(
-        '✗ ${broken.length} ${broken.length == 1 ? 'test file does' : 'test files do'} not compile, no test ran',
-      );
-      return 1;
+  if (canSave) {
+    if (upToDate) {
+      saved!.compiled(sourcesFile.readAsLinesSync());
+      canSave = fingerprint == compileFingerprint(sourcesFile, compileFlags(sdk, options));
     }
+    fileReads = FileReads(saved!.roots);
   }
   if (upToDate) {
     // Ends the scan, whose line comes first.
@@ -220,14 +212,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phases[compileLabel] = phase.elapsedMilliseconds;
   markPhase(compileLabel);
 
-  phase = Stopwatch()..start();
-  status.show('bundling assets');
-  final bundled = await assetsRebuilt;
-  saved?.refreshAssets();
-  phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
-  phases['wait for assets'] = phase.elapsedMilliseconds;
-  markPhase(bundled ? 'assets' : 'wait for assets');
-
+  if (!options.skipUnchanged) {
+    phase = Stopwatch()..start();
+    status.show('bundling assets');
+    final bundled = await assetsRebuilt;
+    phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
+    phases['wait for assets'] = phase.elapsedMilliseconds;
+    markPhase(bundled ? 'assets' : 'wait for assets');
+  }
   phase = Stopwatch()..start();
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
@@ -240,11 +232,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     liveWorkers: () => pool.liveWorkerPids,
     interval: recordTimeline ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
   )..start();
-  final reads = fileReads = saved == null ? null : FileReads(saved.roots);
-  final runStart = DateTime.now();
   final names = await pool.start();
   status.clear();
-  reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
   markPhase('workers ready');
@@ -257,49 +246,37 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   if (failureLogs == null && printsShortLog) {
     printsLog = true;
   }
-  bool isStopping = false;
-  void save(Map<int, TestResult> results, Set<String> uncertain) {
-    saved?.record(
-      names: names,
-      results: results,
-      uncertain: uncertain,
-      reads: reads!,
-      runStart: runStart,
-      declareStart: runStart,
-      isStopped: isStopping,
+  // The compiler lists sources for the whole program. The VM knows which
+  // test imports which. If it is unavailable, keep the full list.
+  Future<ImportGraph?> imports() async {
+    if (!canSave || testFiles.length == 1) {
+      return null;
+    }
+    String absolute(String path) => File(path).absolute.uri.toFilePath();
+    final graph = ImportGraph(
+      entry: absolute('$outDir/entry.dart'),
+      configs: {
+        for (final file in testFiles)
+          absolute(file): switch (sdk.isFlutter ? configOf(file) : null) {
+            final config? => absolute(config),
+            null => null,
+          },
+      },
     );
+    try {
+      await pool.updateGraph(graph, changed: const {}, packages: packages).timeout(const Duration(seconds: 3));
+      return graph.isComplete ? graph : null;
+    } on Object catch (error, stackTrace) {
+      if (options.verbose) {
+        stderr.writeln('Could not narrow the compiler inputs to individual tests: $error');
+        stderr.writeln(stackTrace);
+      }
+      return null;
+    }
   }
 
-  final interrupts = [
-    for (final (signal, code) in [(ProcessSignal.sigint, 130), if (!Platform.isWindows) (ProcessSignal.sigterm, 143)])
-      signal.watch().listen((_) async {
-        if (isStopping) {
-          // The failures of tearDownAll are taken, saving again would miss them.
-          return;
-        }
-        isStopping = true;
-        try {
-          clearScreen();
-          stdout.writeln(pool.describeStopped());
-          try {
-            save(pool.finishedResults, {...takeTearDownFailures().keys, ...tearDownCrashes.map((it) => it.file)});
-          } finally {
-            await Worker.killAll();
-          }
-          await stdout.flush();
-        } finally {
-          exit(code);
-        }
-      }),
-  ];
+  final dependencies = await imports();
   final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor, failureLogs: failureLogs);
-  for (final it in interrupts) {
-    await it.cancel();
-  }
-  if (isStopping) {
-    // Its results are of killed workers, the exit is on its way.
-    await Completer<void>().future;
-  }
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');
   final coveragePath = options.coveragePath;
@@ -386,15 +363,29 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
   if (failureLogs == null) {
-    reportFailures(names, results, flutter: sdk.isFlutter);
+    reportFailures(pool.declarations, results, flutter: sdk.isFlutter);
   }
-  for (final file in broken.keys) {
-    stdout.writeln('✗ $file does not load, see its error above');
-  }
+  reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
-  final tearDownCrashed = reportTearDownCrashes(failureLogs: failureLogs);
-  save(results, {...broken.keys, ...tearDownFailures.keys, ...tearDownCrashed});
+  final crashed = reportTearDownCrashes(failureLogs: failureLogs);
+  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed};
+  plain?.finish(
+    declarations: pool.declarations,
+    selected: selectTests(pool.declarations, options.name, files: null, options: options),
+    results: results,
+    uncertain: uncertain,
+  );
+  if (canSave) {
+    saved!.finish(
+      declarations: pool.declarations,
+      results: results,
+      uncertain: uncertain,
+      reads: fileReads!,
+      graph: dependencies,
+      reused: unchanged,
+    );
+  }
   writeFileReports(
     options,
     await pool.locatedDeclarations,
@@ -409,9 +400,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
   final isInteractive = isInteractiveTerminal();
+  final passed = results.length + broken.length + tearDownFailures.length - failed - flaky - skipped;
   final summary = summaryLine(
-    // A broken file counts as one failed test, not as one of the results.
-    passed: results.length + broken.length + tearDownFailures.length - failed - flaky - skipped,
+    passed: passed,
     failed: failed,
     skipped: skipped,
     flaky: flaky,
@@ -420,14 +411,17 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     color: isInteractive,
   );
   if (options.skipUnchanged) {
-    final skipped = unchanged.skipped.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
+    final reused = unchanged.files.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
     final state = overallStateText(
-      // A failed tearDownAll counts as a test, as in the summary.
-      tests: results.length + tearDownFailures.length + unchanged.tests,
-      failing: failed - broken.length,
+      passed: passed + unchanged.passed,
+      failed: failed - broken.length - tearDownFailures.length,
+      skipped: skipped + unchanged.skipped,
+      flaky: flaky,
+      tearDowns: tearDownFailures.length,
+      noMatch: options.name != null,
       unloaded: broken.length,
     );
-    stdout.writeln('$summary$skipped$state');
+    stdout.writeln('$summary$reused$state');
   } else {
     stdout.writeln(summary);
   }
@@ -480,12 +474,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     // A hook that runs every time, like for a changed environment variable.
     for (final reason in hookReruns) {
       stdout.writeln('  $reason');
-    }
-  }
-  if (options.skipUnchanged) {
-    final changed = saved!.sources.changed();
-    if (changed.isNotEmpty) {
-      stdout.writeln('${formatChangedNames(changed.map(baseName))} changed during the run, run again to test it.');
     }
   }
   return failed == 0 ? 0 : 1;

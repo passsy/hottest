@@ -29,13 +29,17 @@ import 'package:hottest/src/windows_resources.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
-/// The indexes of the tests in [names] that this shard runs: those that contain
+/// The indexes of the tests in [declarations] that this shard runs: those that contain
 /// [filter], only those in [files] when given.
-List<int> selectTests(List<String> names, String? filter, {required Set<String>? files, required Options options}) {
+List<int> selectTests(
+  List<Declaration> declarations,
+  String? filter, {
+  required Set<String>? files,
+  required Options options,
+}) {
   final selected = [
-    for (final (i, name) in names.indexed)
-      if (filter == null || name.contains(filter))
-        if (files == null || files.contains(splitTestName(name).$1)) i,
+    for (final (i, test) in declarations.indexed)
+      if (matchesName(test.name, filter) && (files == null || files.contains(test.file))) i,
   ];
   return [for (var i = options.shardIndex; i < selected.length; i += options.totalShards) selected[i]];
 }
@@ -107,46 +111,19 @@ class WorkerPool {
   /// The tests of the program, in declaration order.
   List<Declaration> declarations = const [];
 
-  /// The results of the current run so far, for one that is stopped. Without
-  /// the files that still run, or whose tearDownAll might.
-  Map<int, TestResult> get finishedResults {
-    final open = {
-      for (final worker in {..._workers, ..._allWorkers.skip(_workersBefore)}) ...worker.openFiles,
-    };
-    return {
-      for (final MapEntry(key: index, value: result) in _results.entries)
-        if (!open.contains(splitTestName(declarations[index].name).$1)) index: result,
-    };
-  }
-
-  Map<int, TestResult> _results = const {};
-
-  /// How many workers there were before the current run.
-  int _workersBefore = 0;
-
-  /// How many tests the current run has.
-  int _total = 0;
-
-  /// What the current run got done, for one that is stopped.
-  String describeStopped() {
-    final failed = _results.values.where((it) => it.outcome == TestOutcome.failed).length;
-    return 'stopped: ${_results.length - failed} of $_total tests passed'
-        '${failed == 0 ? '' : ', $failed failed'}, ${_total - _results.length} did not run to the end';
-  }
-
   List<String> get _names => [for (final it in declarations) it.name];
 
   /// The tests by name with where they are declared, see [_locate].
-  Future<Map<String, Declaration>>? _located;
+  Future<Map<(String, String), Declaration>>? _located;
 
   /// [declarations] with where each test is declared, when a file report
   /// asked for it.
   Future<List<Declaration>> get locatedDeclarations async {
-    final located = await _located?.catchError((Object _) => <String, Declaration>{});
+    final located = await _located?.catchError((Object _) => <(String, String), Declaration>{});
     if (located == null) {
       return declarations;
     }
-    return [for (final declaration in declarations) located[declaration.name] ?? declaration];
+    return [for (final declaration in declarations) located[(declaration.file, declaration.name)] ?? declaration];
   }
 
   /// Starts a worker per slot, each declares a share of the files, as
@@ -205,7 +182,7 @@ class WorkerPool {
     for (final it in declared) {
       final ofWorker = <String, List<Declaration>>{};
       for (final declaration in it.tests) {
-        (ofWorker[splitTestName(declaration.name).$1] ??= []).add(declaration);
+        (ofWorker[declaration.file] ??= []).add(declaration);
       }
       for (final MapEntry(:key, :value) in ofWorker.entries) {
         byFile.putIfAbsent(key, () => value);
@@ -228,14 +205,14 @@ class WorkerPool {
     _firstOfFile.clear();
     _countOfFile.clear();
     for (final (i, declaration) in declarations.indexed) {
-      final file = splitTestName(declaration.name).$1;
+      final file = declaration.file;
       _firstOfFile.putIfAbsent(file, () => i);
       _countOfFile.update(file, (count) => count + 1, ifAbsent: () => 1);
     }
   }
 
-  int? _historyTimingMs(List<String> names, int index) {
-    final file = splitTestName(names[index]).$1;
+  int? _historyTimingMs(int index) {
+    final file = declarations[index].file;
     final first = _firstOfFile[file];
     if (first == null) {
       return null;
@@ -247,17 +224,17 @@ class WorkerPool {
   /// there, so a worker that has not declared the file yet can.
   String _address(int index) {
     final name = declarations[index].name;
-    final file = splitTestName(name).$1;
+    final file = declarations[index].file;
     return '$index ${index - _firstOfFile[file]!} $file\t${jsonEncode(name)}';
   }
 
   /// Only file reports list where tests are. That takes a stack trace per
   /// test, slow for thousands, so workers of their own find out, split by
   /// file, while the tests run.
-  Future<Map<String, Declaration>> _locate() async {
+  Future<Map<(String, String), Declaration>> _locate() async {
     final testsPerFile = <String, int>{};
     for (final declaration in declarations) {
-      testsPerFile.update(splitTestName(declaration.name).$1, (count) => count + 1, ifAbsent: () => 1);
+      testsPerFile.update(declaration.file, (count) => count + 1, ifAbsent: () => 1);
     }
     final chunks = List.generate(min(testsPerFile.length, max(1, availableProcessors() ~/ 2)), (_) => <String>{});
     final sizes = List.filled(chunks.length, 0);
@@ -279,7 +256,7 @@ class WorkerPool {
     ]);
     return {
       for (final tests in located)
-        for (final test in tests) test.name: test,
+        for (final test in tests) (test.file, test.name): test,
     };
   }
 
@@ -455,7 +432,7 @@ class WorkerPool {
       if (tearingDown != null) {
         cancel.incompleteFiles.add(tearingDown);
       }
-      cancel.killedFiles.addAll([?(tearingDown ?? worker.lastFile), ?worker.previousFile]);
+      cancel.killedFiles.addAll([?(tearingDown ?? worker.lastFile)]);
       unawaited(worker.kill(willRunAgain: true));
     }
   }
@@ -472,17 +449,17 @@ class WorkerPool {
   }) async {
     bool isCancelled() => cancel?.isCancelled ?? false;
     final occurrences = nameOccurrences(names);
-    final queue = selectTests(names, filter, files: onlyFiles, options: _options);
+    final queue = selectTests(declarations, filter, files: onlyFiles, options: _options);
     final seed = _options.seed;
     final isolation = _options.isolation;
     // A test costs about a millisecond more than it runs, sending it to a
     // worker and its result back.
-    int? expectedMs(int index) => switch (_historyTimingMs(names, index)) {
+    int? expectedMs(int index) => switch (_historyTimingMs(index)) {
       final ms? => ms + 1,
       null => null,
     };
     bool failedLast(int index) {
-      final file = splitTestName(names[index]).$1;
+      final file = declarations[index].file;
       final first = _firstOfFile[file];
       return first != null && _history.failedAt(file, index - first);
     }
@@ -502,7 +479,7 @@ class WorkerPool {
 
     final byFile = <String, List<int>>{};
     for (final index in [...queue]..sort()) {
-      (byFile[splitTestName(names[index]).$1] ??= []).add(index);
+      (byFile[declarations[index].file] ??= []).add(index);
     }
     final files = byFile.keys.toList();
     final live = progress is LiveProgress ? progress.state : null;
@@ -582,11 +559,9 @@ class WorkerPool {
         declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
       );
     }
-    Duration expected(int index) => Duration(milliseconds: _historyTimingMs(names, index) ?? 0);
+    Duration expected(int index) => Duration(milliseconds: _historyTimingMs(index) ?? 0);
     progress.queued(_id, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
-    final results = _results = <int, TestResult>{};
-    _total = queue.length;
-    _workersBefore = _allWorkers.length;
+    final results = <int, TestResult>{};
     final drives = <Future<void>>[];
     late Future<void> Function(int slot) drive;
     late Future<void> Function(int slot) driveSlot;
@@ -716,14 +691,14 @@ class WorkerPool {
               seq: prev.seq,
             );
             final logPath = failureLogs?.writeFailure(
-              fullName: names[lastIdx],
+              test: declarations[lastIdx],
               occurrence: occurrences[lastIdx],
               result: timedOut,
               isolation: isolation,
               flutter: _sdk.isFlutter,
             );
             if (logPath != null) {
-              final (file, testName) = splitTestName(names[lastIdx]);
+              final (file, testName) = (declarations[lastIdx].file, declarations[lastIdx].testName);
               progress.rechecked(
                 file,
                 testName,
@@ -879,7 +854,7 @@ class WorkerPool {
           }
           var worker = _workers[slot];
           final decision = pick;
-          final batchFile = splitTestName(names[batch.first]).$1;
+          final batchFile = declarations[batch.first].file;
           // A file's tests stay in one worker with --isolation=file.
           final startsUnit = isolation == Isolation.test || worker.lastFile != batchFile;
           if (_isolateFonts && startsUnit && worker.lastFile != null && !worker.hasExited) {
@@ -912,9 +887,6 @@ class WorkerPool {
           }
           worker.enginesSpawned += isolation == Isolation.test ? batch.length : (worker.lastFile == batchFile ? 0 : 1);
           final fileBefore = worker.lastFile;
-          if (worker.lastFile != batchFile) {
-            worker.previousFile = worker.lastFile;
-          }
           worker.lastFile = batchFile;
           final pending = worker.runBatch(batch.map(_address).toList());
           var hung = false;
@@ -926,7 +898,7 @@ class WorkerPool {
           try {
             for (int i = 0; i < batch.length; i++) {
               final index = batch[i];
-              final (file, name) = splitTestName(names[index]);
+              final (file, name) = (declarations[index].file, declarations[index].testName);
               live?.timeline?.start(slot);
               progress.started(worker.id, file, name, expected: expected(index));
               final spanStartUs = timelineClock?.elapsedMicroseconds;
@@ -936,7 +908,7 @@ class WorkerPool {
                 return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
               }
 
-              final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(names, index));
+              final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(index));
               final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
               final spanEndUs = timelineClock?.elapsedMicroseconds;
               if (result.notRun || worker.isKilled) {
@@ -1010,14 +982,14 @@ class WorkerPool {
               String? failureLog;
               if (result.outcome == TestOutcome.failed) {
                 failureLog = failureLogs?.writeFailure(
-                  fullName: names[index],
+                  test: declarations[index],
                   occurrence: occurrences[index],
                   result: result,
                   isolation: isolation,
                   flutter: _sdk.isFlutter,
                 );
               } else {
-                failureLogs?.clearTest(names[index], occurrence: occurrences[index]);
+                failureLogs?.clearTest(declarations[index], occurrence: occurrences[index]);
               }
               progress.finished(
                 worker.id,
@@ -1177,7 +1149,7 @@ class WorkerPool {
       ];
       final failedByFile = <String, List<int>>{};
       for (final index in failed) {
-        (failedByFile[splitTestName(names[index]).$1] ??= []).add(index);
+        (failedByFile[declarations[index].file] ??= []).add(index);
       }
       for (final indices in failedByFile.values) {
         indices.sort();
@@ -1262,7 +1234,7 @@ class WorkerPool {
         final collectCov = _options.coveragePath != null;
 
         Future<TestResult> runOneOn(Worker worker, int index) async {
-          final file = splitTestName(names[index]).$1;
+          final file = declarations[index].file;
           worker.enginesSpawned++;
           worker.isRechecking = true;
           worker.windows = windows;
@@ -1273,7 +1245,7 @@ class WorkerPool {
               running,
               declarations[index].timeoutMs,
               (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true),
-              maxLimit: rerunLimit(_historyTimingMs(names, index)),
+              maxLimit: rerunLimit(_historyTimingMs(index)),
             );
           } finally {
             windows?.endFile(file);
@@ -1290,7 +1262,7 @@ class WorkerPool {
           List<String> differingSettings = const [],
         }) {
           final failureLog = failureLogs?.writeRecheck(
-            fullName: names[index],
+            test: declarations[index],
             occurrence: occurrences[index],
             retry: retry,
             flutter: _sdk.isFlutter,
@@ -1302,7 +1274,7 @@ class WorkerPool {
           if (failureLog == null) {
             return;
           }
-          final (file, name) = splitTestName(names[index]);
+          final (file, name) = (declarations[index].file, declarations[index].testName);
           progress.rechecked(
             file,
             name,
@@ -1488,7 +1460,7 @@ class WorkerPool {
         await _removeGoneWorkers();
       }
     }
-    _remember(names, results);
+    _remember(results);
     return results;
   }
 
@@ -1627,12 +1599,12 @@ class WorkerPool {
     }
   }
 
-  void _remember(List<String> names, Map<int, TestResult> results) {
+  void _remember(Map<int, TestResult> results) {
     final passedMs = <String, Map<int, int>>{};
     final failedMs = <String, Map<int, int?>>{};
     final ranPositions = <String, Set<int>>{};
     for (final MapEntry(key: index, value: result) in results.entries) {
-      final file = splitTestName(names[index]).$1;
+      final file = declarations[index].file;
       final first = _firstOfFile[file];
       if (first == null) {
         continue;
@@ -1675,7 +1647,7 @@ class WorkerPool {
     final all = await Future.wait(_workers.map((w) => w.redeclare()));
     final declared = {
       for (final it in all)
-        for (final declaration in it.tests) splitTestName(declaration.name).$1,
+        for (final declaration in it.tests) declaration.file,
     };
     // Files only workers that are gone had declared, also without a test so far.
     final missing = allFiles.toSet().difference(declared);

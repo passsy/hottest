@@ -5,8 +5,8 @@ import 'dart:io';
 import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/live_timeline.dart';
 import 'package:hottest/src/progress.dart';
-import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -325,7 +325,7 @@ void main() {
         ..byFile['b_test.dart'] = {'unloaded'}
         ..retainTests(
           [
-            for (final name in ['skipped', 'flaky', 'passes']) 'a_test.dart $name',
+            for (final name in ['skipped', 'flaky', 'passes']) _declaration(name),
           ],
           unloaded: {'b_test.dart'},
         );
@@ -380,14 +380,14 @@ void main() {
       }
 
       await run(TestOutcome.failed, TestOutcome.failed);
-      known.retainTests(['a_test.dart same', 'a_test.dart same']);
+      known.retainTests([_declaration('same'), _declaration('same')]);
       await run(TestOutcome.passed, TestOutcome.failed);
       expect(await output(), [
         for (var i = 0; i < 3; i++) '✗ a_test.dart "same" (0ms)',
         'fixed: 1 in a_test.dart',
         'still failing: 1 in a_test.dart',
       ]);
-      known.retainTests(['a_test.dart same']);
+      known.retainTests([_declaration('same')]);
       expect(known.byFile, isEmpty);
     });
 
@@ -410,13 +410,21 @@ void main() {
       String? filter,
       Set<String> failedTearDowns = const {},
       int unloadedFiles = 0,
-    }) => formatWatchOverallState(
-      names: names ?? [...outcomes.keys],
-      filter: filter,
-      outcomes: outcomes,
-      failedTearDowns: failedTearDowns,
-      unloadedFiles: unloadedFiles,
-    );
+    }) {
+      final tests = [
+        for (final name in names ?? outcomes.keys)
+          (file: name.split(' ').first, name: name, url: null, line: null, column: null, timeoutMs: null),
+      ];
+      final keys = testIds(tests);
+      return formatWatchOverallState(
+        tests: tests,
+        filter: filter,
+        outcomes: {for (final (i, outcome) in outcomes.values.indexed) keys[i]: outcome},
+        failedTearDowns: failedTearDowns,
+        unloadedFiles: unloadedFiles,
+      );
+    }
+
     const passed = {'a_test.dart 1': TestOutcome.passed, 'a_test.dart 2': TestOutcome.passed};
     const one = {'a_test.dart 1': TestOutcome.failed};
     expect(state(passed), '  => all 2 tests pass');
@@ -428,9 +436,9 @@ void main() {
     expect(state({}), '  => no tests');
     expect(state({}, unloadedFiles: 2), '  => 2 test files do not load');
     expect(state(passed, names: [...passed.keys, 'b_test.dart 1']), isEmpty);
-    // The key of the second one ends with a 1, which is not in its name.
+    // The position of the second one is 1, which is not in its name.
     const same = ['a_test.dart same', 'a_test.dart same'];
-    final outcomes = {same.first: TestOutcome.passed, testKeys(same).last: TestOutcome.failed};
+    final outcomes = {same.first: TestOutcome.passed, 'second': TestOutcome.failed};
     expect(state(outcomes, names: same), '  => 1 of 2 tests fail');
     expect(state(outcomes, names: same, filter: '1'), '  => no matching tests');
     expect(
@@ -927,3 +935,6 @@ void main() {
     });
   });
 }
+
+Declaration _declaration(String name) =>
+    (file: 'a_test.dart', name: 'a_test.dart $name', url: null, line: null, column: null, timeoutMs: null);

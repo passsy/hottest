@@ -21,10 +21,9 @@ void writeFileReports(
     for (final MapEntry(key: index, value: result) in results.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
       () {
         final declaration = declarations[index];
-        final [file, ...name] = declaration.name.split(' ');
         return TestRecord(
-          file: file,
-          name: name.join(' '),
+          file: declaration.file,
+          name: declaration.testName,
           outcome: result.outcome,
           duration: Duration(milliseconds: result.ms),
           url: declaration.url,

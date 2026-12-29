@@ -41,9 +41,6 @@ class ReadReruns {
   final bool isMacOS;
 
   final DateTime _sessionStart;
-
-  /// When the last run started, or the session before the first one.
-  DateTime get runStart => _runStart;
   DateTime _runStart;
 
   /// Null until the first run ended.
@@ -113,6 +110,12 @@ class ReadReruns {
     required Set<String> Function() watchReads,
     required void Function(String path, {required bool isStructural, DateTime? eventAt}) onChange,
   }) {
+    if (_runEnd == null && !_isRunning) {
+      // With nothing to run at startup, still check what changed during
+      // declaration and count later saves as outside the run.
+      _runStart = now();
+      _runEnd = _runStart;
+    }
     for (final (:path, :isStructural, :eventAt) in _unwatchedChanges(watchReads())) {
       onChange(path, isStructural: isStructural, eventAt: eventAt);
     }

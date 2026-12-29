@@ -29,9 +29,9 @@ final fileTimeLag = Duration(milliseconds: Platform.isWindows ? 1000 : 20);
 /// Whether a source or the packages changed since the compile started at
 /// [compileStart]. The compiler can have read them before, which their stamps
 /// do not show.
-bool changedWhileCompiling(File sourcesFile, DateTime compileStart) {
+bool changedWhileCompiling(Iterable<String> paths, DateTime compileStart) {
   final generated = Directory.current.uri.resolve('$outDir/').toFilePath();
-  final sources = sourcesFile.readAsLinesSync().where((it) => it.isNotEmpty && !it.startsWith(generated));
+  final sources = paths.where((it) => it.isNotEmpty && !it.startsWith(generated));
   bool isRecent(String path) => !File(path).statSync().modified.isBefore(compileStart.subtract(fileTimeLag));
   return sources.any((it) => !File(it).existsSync() || isRecent(it)) || [lockfilePath, packageConfigPath].any(isRecent);
 }

@@ -388,17 +388,10 @@ void main() => test('none', () {
   /// Starts `hottest --watch` with [args], killed at the end of the test.
   ///
   /// Windows can't run it [inTerminal].
-  Future<WatchSession> watch(List<String> args, {bool inTerminal = false}) {
-    return start(['--watch', ...args], inTerminal: inTerminal);
-  }
-
-  /// Starts hottest with [args], killed at the end of the test.
-  ///
-  /// Windows can't run it [inTerminal].
-  Future<WatchSession> start(List<String> args, {bool inTerminal = false}) async {
+  Future<WatchSession> watch(List<String> args, {bool inTerminal = false}) async {
     final process = await Process.start(
       inTerminal ? 'python3' : Platform.resolvedExecutable,
-      inTerminal ? _terminalCommand(args) : _command(args),
+      inTerminal ? _terminalCommand(['--watch', ...args]) : _command(['--watch', ...args]),
       workingDirectory: root,
       environment: inTerminal ? _terminalEnvironment : environment,
       includeParentEnvironment: !inTerminal,

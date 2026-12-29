@@ -13,7 +13,7 @@ import 'package:hottest/src/test_config.dart';
 /// relative to that file for Flutter, as `flutter test` sets up per file,
 /// and `test/flutter_test_config.dart` wraps them. The worker
 /// leaves out files of other workers, see `declareFile`.
-Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
+Future<({File file, String content})> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   final flutter = sdk.isFlutter;
   // Both files sit in the project and would get its language version,
   // which can predate records. The SDK's own one evaluates constants the
@@ -92,11 +92,9 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
       // runs before the setUp above restores it.
       buffer.writeln('      setUpAll(() => comparator = goldenFileComparator);');
     }
-    final testOn = testOnOf(file);
-    final annotations = fileAnnotationArguments(File(file).readAsStringSync());
     buffer
       ..writeln('    });')
-      ..writeln('  }${testOn == null ? '' : ', testOn: ${jsonEncode(testOn)}'}$annotations);');
+      ..writeln('  }${declareArguments(File(file).readAsStringSync())});');
   }
   buffer
     ..writeln('}')
@@ -134,14 +132,17 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
       ..writeln('}');
   }
   final entry = File('$outDir/entry.dart');
-  writeIfChanged(entry, buffer.toString());
-  return entry;
+  final content = buffer.toString();
+  writeIfChanged(entry, content);
+  return (file: entry, content: content);
 }
 
-/// The platform selector of the `@TestOn` annotation of [testFile].
-String? testOnOf(String testFile) {
+/// The arguments of `declareFile` that the entry has from the annotations in the
+/// [source] of a test file: `@TestOn`, `@Timeout`, `@Skip` and `@Tags`.
+String declareArguments(String source) {
   final annotation = RegExp(r'''^@TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
-  return annotation.firstMatch(File(testFile).readAsStringSync())?.group(2);
+  final testOn = annotation.firstMatch(source)?.group(2);
+  return '${testOn == null ? '' : ', testOn: ${jsonEncode(testOn)}'}${fileAnnotationArguments(source)}';
 }
 
 /// The closest `flutter_test_config.dart` to [testFile], in its directory
@@ -162,7 +163,9 @@ String? configOf(String testFile) {
 /// Keeps the modification time of unchanged files, which the compile
 /// fingerprint does not cover but the frontend server does.
 void writeIfChanged(File file, String content) {
-  if (!file.existsSync() || file.readAsStringSync() != content) {
+  if (!hasContent(file, content)) {
     file.writeAsStringSync(content);
   }
 }
+
+bool hasContent(File file, String content) => file.existsSync() && file.readAsStringSync() == content;
