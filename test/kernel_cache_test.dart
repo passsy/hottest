@@ -42,6 +42,14 @@ void main() {
     final second = await _package('${temp.path}/second');
 
     await _hottest(first, cache);
+    for (final name in ['entry', 'worker', 'hybrid', 'reads']) {
+      final source = File('${first.path}/build/hottest/$name.dart').readAsLinesSync();
+      expect(source.take(3), contains('// ignore_for_file: type=lint, unused_import'), reason: name);
+    }
+    expect(
+      File('${first.path}/build/hottest/entry.dart').readAsStringSync(),
+      contains('(Future<void> Function() main) async => main()'),
+    );
 
     expect(await _hottest(second, cache), contains('compile (from ~/.cache)'));
   }, timeout: const Timeout(Duration(minutes: 3)));
@@ -65,7 +73,7 @@ void main() {
 Future<String> _hottest(Directory project, Directory cache, [List<String> arguments = const []]) async {
   final result = await Process.run(
     Platform.resolvedExecutable,
-    [...await HottestBinary.command, ...arguments],
+    [...await HottestBinary.command, '--live=log', ...arguments],
     workingDirectory: project.path,
     environment: {...HottestBinary.environment, 'XDG_CACHE_HOME': cache.path},
   );

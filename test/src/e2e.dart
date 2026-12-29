@@ -306,12 +306,12 @@ void main() => test('none', () {
   }
 
   /// Runs hottest once with a JSON file reporter and parses every test
-  /// outcome by name.
+  /// outcome by name. Prints the log of CI, also where no CI runs.
   Future<RunOutcome> run(List<String> args, {Map<String, String> extraEnvironment = const {}}) async {
     final report = File('$root/report_${DateTime.now().microsecondsSinceEpoch}.json');
     final result = await Process.run(
       Platform.resolvedExecutable,
-      _command(['--file-reporter=json:${report.path}', ...args]),
+      _command(['--live=log', '--file-reporter=json:${report.path}', ...args]),
       workingDirectory: root,
       environment: {...environment, ...extraEnvironment},
       // hottest prints UTF-8, like ⚠, which the code page of Windows garbles.
@@ -368,16 +368,21 @@ void main() => test('none', () {
     return ['-c', _terminal, Platform.resolvedExecutable, ..._command(args)];
   }
 
-  /// Without CI, which makes hottest print as if there was no terminal.
-  Map<String, String> get _terminalEnvironment => {...environment, 'TERM': 'xterm-256color'}..remove('CI');
+  /// A local run even when the tests run on CI.
+  Map<String, String> get localEnvironment => environment
+    ..removeWhere(
+      (key, _) => const {'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL', 'CODEBUILD_BUILD_ID'}.contains(key),
+    );
+
+  Map<String, String> get _terminalEnvironment => {...localEnvironment, 'TERM': 'xterm-256color'};
 
   /// Runs hottest once in a terminal, which Windows can't.
-  Future<({int exitCode, String output})> runInTerminal(List<String> args) async {
+  Future<({int exitCode, String output})> runInTerminal(List<String> args, {String term = 'xterm-256color'}) async {
     final result = await Process.run(
       'python3',
       _terminalCommand(args),
       workingDirectory: root,
-      environment: _terminalEnvironment,
+      environment: {...localEnvironment, 'TERM': term},
       includeParentEnvironment: false,
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
@@ -393,8 +398,8 @@ void main() => test('none', () {
       inTerminal ? 'python3' : Platform.resolvedExecutable,
       inTerminal ? _terminalCommand(['--watch', ...args]) : _command(['--watch', ...args]),
       workingDirectory: root,
-      environment: inTerminal ? _terminalEnvironment : environment,
-      includeParentEnvironment: !inTerminal,
+      environment: inTerminal ? _terminalEnvironment : localEnvironment,
+      includeParentEnvironment: false,
     );
     final session = WatchSession._(process, this);
     addTearDown(session._kill);

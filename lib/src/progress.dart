@@ -3,7 +3,6 @@
 library;
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -21,15 +20,15 @@ abstract interface class Progress {
   void queued(PoolId pool, int count, Duration expected, int workers);
 
   /// [worker] started the test [name] of [file].
-  void started(WorkerId worker, String file, String name);
+  void started(WorkerId worker, String file, String name, {required Duration expected});
 
   /// [worker] does [what] with [file], which is no test.
   void busy(WorkerId worker, String file, String what);
 
   /// [expected] is what earlier runs took, zero when unknown. [errors] say
-  /// why a failed test failed. [failureLog] is the path to the written log
-  /// file in interactive mode, null in log/CI mode. [occurrence] tells tests
-  /// with the same name apart, see [nameOccurrences].
+  /// why a failed test failed. [failureLog] is the path of the log file with
+  /// them, null when there is none, as in the log of CI. [occurrence] tells
+  /// tests with the same name apart, see [nameOccurrences].
   void finished(
     WorkerId worker,
     String file,
@@ -74,23 +73,39 @@ abstract interface class Progress {
 }
 
 /// The live view when stdout is a terminal that understands ANSI escapes and
-/// no CI runs, the log otherwise.
+/// no CI runs, a log otherwise.
 Progress createProgress({required int workers, bool timeline = false, bool watch = false}) {
   if (!isInteractiveTerminal()) {
-    return watch ? WatchLogProgress(stdout) : LogProgress(stdout);
+    if (watch || printsShortLog) {
+      return ShortLogProgress(stdout, known: watch ? knownFailures : null, printsErrors: !printsShortLog);
+    }
+    return LogProgress(stdout);
   }
   final progress = LiveProgress(stdout, workers: workers);
   if (timeline) progress.state.timeline = LiveTimeline();
   return progress;
 }
 
-/// `--live=log`: print the log of CI also in a terminal.
+/// `--live=log`: print the log of CI also elsewhere.
 bool printsLog = false;
+
+// Some CI systems set only their own marker. Their logs must include the
+// errors, as the machine with the failure files can be gone after the job.
+final _onCI = const [
+  'CI',
+  'TF_BUILD',
+  'TEAMCITY_VERSION',
+  'JENKINS_URL',
+  'CODEBUILD_BUILD_ID',
+].any(Platform.environment.containsKey);
+
+/// A local script or coding agent reads the redirected output.
+bool get printsShortLog => !printsLog && !stdout.hasTerminal && !_onCI;
 
 /// A human watches: stdout is a terminal that understands ANSI escapes,
 /// no CI runs, and `--live=log` didn't ask for the log.
 bool isInteractiveTerminal() {
-  return !printsLog && stdout.hasTerminal && stdout.supportsAnsiEscapes && !Platform.environment.containsKey('CI');
+  return !printsLog && stdout.hasTerminal && stdout.supportsAnsiEscapes && !_onCI;
 }
 
 /// The result of a run in one line, colored for a terminal.
@@ -116,7 +131,10 @@ String summaryLine({
 /// A test name in quotes, to tell it from the text around it.
 String quoteTestName(String name) => '"$name"';
 
-/// A log for CI and pipes, where nothing redraws in place.
+String _indentError(String error) =>
+    error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n');
+
+/// The log of CI, where nothing redraws in place.
 ///
 /// Each second a line with how many tests finished, failed and run, when
 /// that changed. Failures with their errors as they happen, and when the
@@ -169,7 +187,12 @@ class LogProgress implements Progress {
   }
 
   @override
-  void started(WorkerId worker, String file, String name) => busy(worker, file, quoteTestName(name));
+  void started(WorkerId worker, String file, String name, {Duration expected = Duration.zero}) {
+    _running[worker] = _SlowTest(
+      RunningTest(file: file, name: quoteTestName(name), since: now()),
+      expected: expected,
+    );
+  }
 
   @override
   void busy(WorkerId worker, String file, String what) {
@@ -214,17 +237,20 @@ class LogProgress implements Progress {
     );
   }
 
-  /// Prints the tests that run longer than [slowAfter], again each
+  /// When a test that should take [expected] runs long.
+  Duration slowFrom(Duration expected) => slowAfter;
+
+  /// Prints the tests that run longer than [slowFrom], again each
   /// [slowEvery].
   void reportSlow() {
     final at = now();
     for (final MapEntry(key: worker, value: slow) in _running.entries.toList()) {
       final test = slow.test;
       final took = at.difference(test.since);
-      if (took < slowAfter + slowEvery * slow.lines) {
+      if (took < slowFrom(slow.expected) + slowEvery * slow.lines) {
         continue;
       }
-      _running[worker] = _SlowTest(test, lines: slow.lines + 1);
+      _running[worker] = _SlowTest(test, expected: slow.expected, lines: slow.lines + 1);
       message('⏳ still running after ${formatDuration(took)}: ${test.file} ${test.name} (worker $worker)');
     }
   }
@@ -252,8 +278,12 @@ class LogProgress implements Progress {
 
   void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
     message('✗ $file ${quoteTestName(name)} (${formatDuration(took)})');
+    printErrors(errors);
+  }
+
+  void printErrors(List<String> errors) {
     for (final error in errors) {
-      message(error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n'));
+      message(_indentError(error));
     }
   }
 
@@ -297,14 +327,28 @@ class LogProgress implements Progress {
   }
 }
 
-/// The log of `--watch`, which scripts and agents read while they edit.
+/// The log in a pipe or file, which scripts and coding agents read.
 ///
-/// A failure is a few lines, its log file has the rest. Counts come only every
-/// ten seconds. The end of a run is up to `--watch`, which says `done:`.
-class WatchLogProgress extends LogProgress {
-  WatchLogProgress(super._out, {super.now, KnownFailures? known})
-    : _known = known ?? knownFailures,
-      super(interval: const Duration(seconds: 10));
+/// A failure is its name and its log file, which has the errors and output,
+/// and also its errors when it has no log file or [printsErrors] is true.
+/// Counts come only every thirty seconds. The end of a run is up to the
+/// caller, `--watch` says `done:`.
+class ShortLogProgress extends LogProgress {
+  ShortLogProgress(super._out, {super.now, KnownFailures? known, this.printsErrors = false})
+    : _known = known ?? KnownFailures(),
+      super(
+        interval: const Duration(seconds: 30),
+        slowAfter: const Duration(seconds: 30),
+        slowEvery: const Duration(seconds: 30),
+      );
+
+  /// Print the errors also when a log file has them, as the reader may be on
+  /// another machine.
+  final bool printsErrors;
+
+  /// A test that always takes long is no news.
+  @override
+  Duration slowFrom(Duration expected) => expected * 2 > slowAfter ? expected * 2 : slowAfter;
 
   final KnownFailures _known;
 
@@ -394,8 +438,8 @@ class WatchLogProgress extends LogProgress {
   void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
     final line = lineInFile(file, errors);
     message('✗ $file${line == null ? '' : ':$line'} ${quoteTestName(name)} (${formatDuration(took)})');
-    for (final text in shortErrors(errors)) {
-      message(text.isEmpty ? '' : '  $text');
+    if (printsErrors || failureLog == null) {
+      printErrors(errors);
     }
     if (failureLog != null) {
       message('  $failureLog');
@@ -485,38 +529,20 @@ String? lineInFile(String file, List<String> errors) {
   return RegExp('(?:^|[/(\\s])$path[ :]+(\\d+)', multiLine: true).firstMatch(text)?[1];
 }
 
-// Of the VM, like `#0 main (file:///a_test.dart:7:3)`, and of
-// package:stack_trace, like `a_test.dart 7:3  main` or `dart:async  _run`.
-final _stackFrame = RegExp(
-  r'^\s*(?:#\d+\s|.+\.dart \d+(?::\d+)?\s{2,}\S|(?:dart|package):\S+(?: \d+(?::\d+)?)?\s{2,}\S|=+ asynchronous gap =+)',
-);
-
-/// The lines of [errors] without their stack traces, at most [max].
-List<String> shortErrors(List<String> errors, {int max = 12}) {
-  final lines = <String>[];
-  for (final error in errors) {
-    final body = LineSplitter.split(
-      error.trimRight(),
-    ).takeWhile((it) => !_stackFrame.hasMatch(it)).join('\n').trimRight();
-    if (body.isNotEmpty) {
-      lines.addAll(body.split('\n'));
-    }
-  }
-  return lines.length <= max ? lines : [...lines.take(max - 1), '…'];
-}
-
 /// What hottest does before the first test runs, like compiling.
 ///
 /// In an interactive terminal a spinner line that redraws in place, with
 /// the time the step takes so far. Elsewhere a step gets a line with what it
 /// took once it ends, and one more once it takes [quietFor], so a log that
-/// ends in a timeout says what hottest waited for.
+/// ends in a timeout says what hottest waited for. With [onlySlow], a quicker
+/// step gets no line.
 class StatusLine {
-  StatusLine(this._out, {bool? live, this.quietFor = const Duration(seconds: 2)})
+  StatusLine(this._out, {bool? live, this.onlySlow = false, this.quietFor = const Duration(seconds: 2)})
     : _live = live ?? isInteractiveTerminal();
 
   final IOSink _out;
   final bool _live;
+  final bool onlySlow;
   final Duration quietFor;
   final Stopwatch _took = Stopwatch();
   String? _what;
@@ -547,7 +573,7 @@ class StatusLine {
 
   /// A line in a log only, the live line shows the steps.
   void note(String line) {
-    if (!_live) {
+    if (!_live && !onlySlow) {
       _out.writeln(line);
     }
   }
@@ -555,7 +581,7 @@ class StatusLine {
   /// In a log, what the step took.
   void _ended() {
     final what = _what;
-    if (!_live && what != null) {
+    if (!_live && what != null && (!onlySlow || _printed || _took.elapsed >= quietFor)) {
       _out.writeln('$what: ${formatDuration(_took.elapsed)}');
     }
   }
@@ -734,7 +760,7 @@ class LiveProgress implements Progress {
   }
 
   @override
-  void started(WorkerId worker, String file, String name) {
+  void started(WorkerId worker, String file, String name, {Duration expected = Duration.zero}) {
     state.running[worker.value] = RunningTest(file: file, name: quoteTestName(name), since: DateTime.now());
   }
 
@@ -761,7 +787,9 @@ class LiveProgress implements Progress {
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
       final header = '$_red✗$_reset $_dim$file$_reset ${quoteTestName(name)} $_dim(${formatDuration(took)})$_reset';
-      message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
+      message(
+        [header, if (failureLog != null) '  $_dim$failureLog$_reset' else ...errors.map(_indentError)].join('\n'),
+      );
     }
   }
 
@@ -957,9 +985,12 @@ class RunningTest {
 
 /// A test [LogProgress] names while it runs too long.
 class _SlowTest {
-  const _SlowTest(this.test, {this.lines = 0});
+  const _SlowTest(this.test, {this.expected = Duration.zero, this.lines = 0});
 
   final RunningTest test;
+
+  /// How long it took before, zero when unknown.
+  final Duration expected;
 
   /// How many lines said that it still runs.
   final int lines;

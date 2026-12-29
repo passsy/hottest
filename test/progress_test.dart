@@ -224,8 +224,8 @@ void main() {
       ]);
     });
 
-    test('of --watch, it is short', () async {
-      final watch = WatchLogProgress(sink, now: () => clock, known: KnownFailures())
+    test('in a pipe, it is short', () async {
+      final watch = ShortLogProgress(sink, now: () => clock)
         ..queued(const PoolId(0), 2, Duration.zero, 1)
         ..scaled(4, 6, 'the CPU has room')
         ..started(const WorkerId(3), 'test/a_test.dart', 'breaks');
@@ -241,7 +241,7 @@ void main() {
           pool: const PoolId(0),
           expected: Duration.zero,
           errors: [
-            '${[for (var i = 0; i < 20; i++) 'line $i'].join('\n')}\n\n#0 fail (package:matcher/a.dart:1:2)\n#1 main (file:///p/test/a_test.dart:7:3)',
+            'Expected: 1\n  Actual: 2\n\n#0 fail (package:matcher/a.dart:1:2)\n#1 main (file:///p/test/a_test.dart:7:3)',
           ],
           failureLog: 'build/a.log',
         )
@@ -249,16 +249,56 @@ void main() {
       expect(await output(), [
         '0/2 done, 0 failed, 1 running  (10.0s)',
         '✗ test/a_test.dart:7 "breaks" (1.2s)',
-        for (var i = 0; i < 11; i++) '  line $i',
-        '  …',
         '  build/a.log',
       ]);
     });
 
-    test('of --watch, it says what is fixed as soon as it is, also after an interrupted run', () async {
+    test('the live view prints the errors below a failure without a log file', () async {
+      LiveProgress(sink, workers: 1)
+        ..finished(
+          const WorkerId(0),
+          'a_test.dart',
+          'breaks',
+          TestOutcome.failed,
+          const Duration(seconds: 1),
+          pool: const PoolId(0),
+          expected: Duration.zero,
+          errors: ['Expected: 1\n  Actual: 2\n'],
+        )
+        ..done();
+      expect(
+        _plain((await output()).join('\n')),
+        contains('✗ a_test.dart "breaks" (1.0s)\n  Expected: 1\n    Actual: 2'),
+      );
+    });
+
+    test('in a pipe, it prints the errors of a failure without a log file', () async {
+      ShortLogProgress(sink, now: () => clock)
+        ..reportFailure('a_test.dart', 'breaks', const Duration(seconds: 1), ['Expected: 1\n  Actual: 2\n'], null)
+        ..done();
+      expect(await output(), ['✗ a_test.dart "breaks" (1.0s)', '  Expected: 1', '    Actual: 2']);
+    });
+
+    test('in a pipe, it names only a test that runs longer than usual', () async {
+      final log = ShortLogProgress(sink, now: () => clock)
+        ..started(const WorkerId(3), 'a_test.dart', 'slow', expected: const Duration(seconds: 50))
+        ..started(const WorkerId(4), 'a_test.dart', 'hangs');
+      for (var i = 0; i < 4; i++) {
+        clock = clock.add(const Duration(seconds: 30));
+        log.reportSlow();
+      }
+      log.done();
+      expect(await output(), [
+        for (final it in ['30.0s', '1m00s', '1m30s']) '⏳ still running after $it: a_test.dart "hangs" (worker 4)',
+        '⏳ still running after 2m00s: a_test.dart "slow" (worker 3)',
+        '⏳ still running after 2m00s: a_test.dart "hangs" (worker 4)',
+      ]);
+    });
+
+    test('in a pipe, it says what is fixed as soon as it is, also after an interrupted run', () async {
       final known = KnownFailures();
       Future<void> run(Map<String, TestOutcome> outcomes) async {
-        final watch = WatchLogProgress(sink, now: () => clock, known: known);
+        final watch = ShortLogProgress(sink, now: () => clock, known: known);
         for (final MapEntry(key: name, value: outcome) in outcomes.entries) {
           watch.finished(
             const WorkerId(3),
@@ -312,7 +352,7 @@ void main() {
         'a_test.dart': {'skipped', 'flaky', 'passes'},
         'b_test.dart': {'unloaded'},
       });
-      final watch = WatchLogProgress(sink, now: () => clock, known: known);
+      final watch = ShortLogProgress(sink, now: () => clock, known: known);
       void finish(String name, TestOutcome outcome) => watch.finished(
         const WorkerId(3),
         'a_test.dart',
@@ -339,10 +379,10 @@ void main() {
       expect(known.byFile.keys, ['b_test.dart']);
     });
 
-    test('of --watch, tests with the same name count each', () async {
+    test('in a pipe, tests with the same name count each', () async {
       final known = KnownFailures();
       Future<void> run(TestOutcome first, TestOutcome second) async {
-        final watch = WatchLogProgress(sink, now: () => clock, known: known);
+        final watch = ShortLogProgress(sink, now: () => clock, known: known);
         for (final (occurrence, outcome) in [first, second].indexed) {
           watch.finished(
             const WorkerId(3),
@@ -376,22 +416,7 @@ void main() {
     });
   });
 
-  test('a short error has no stack trace, also with the line ends of Windows', () {
-    expect(shortErrors(['Expected: 1\r\n  Actual: 2\r\n#0 main (a_test.dart:3)', '#0 only (a.dart:1)', '']), [
-      'Expected: 1',
-      '  Actual: 2',
-    ]);
-    // Of package:stack_trace, also a terse one.
-    for (final frame in [
-      'test/a_test.dart 7:3                main.<fn>',
-      'package:matcher                     expect',
-      'package:test_api/src/a.dart 12:5    Declarer.test',
-      'dart:async                          _startMicrotaskLoop',
-      '===== asynchronous gap ===========================',
-    ]) {
-      expect(shortErrors(['Bad state: boom\n$frame\nmore']), ['Bad state: boom'], reason: frame);
-    }
-    expect(shortErrors(['a.dart 1 is not\npackage: b']), ['a.dart 1 is not', 'package: b']);
+  test('finds the line of the test file in a stack trace', () {
     expect(lineInFile('a_test.dart', ['#0 x (file:///p/extra_test.dart:1:2)\n#1 y (file:///p/a_test.dart:7:3)']), '7');
     expect(lineInFile('data_test.dart', ['#0 x (file:///p/bdata_test.dart:1:2)']), isNull);
     expect(lineInFile(r'test\a_test.dart', [r'test\a_test.dart 7:3  main']), '7');
@@ -904,6 +929,21 @@ void main() {
         text.replaceAll(RegExp(r'\d+ms'), '0ms'),
         'compiling 3 test files…\na note\ncompiling 3 test files, from ~/.cache: 0ms\nstarting workers…\nstarting workers: 0ms\n',
       );
+    });
+
+    test('in the short log, only a slow step gets a line, also one that blocks the timer', () async {
+      final controller = StreamController<List<int>>();
+      final text = controller.stream.transform(utf8.decoder).join();
+      final sink = IOSink(controller.sink);
+      final status = StatusLine(sink, live: false, onlySlow: true, quietFor: const Duration(milliseconds: 200))
+        ..show('finding the test files');
+      sleep(const Duration(milliseconds: 250));
+      status
+        ..note('a note')
+        ..show('starting workers')
+        ..clear();
+      await sink.close();
+      expect(await text, matches(r'^finding the test files: \d+ms\n$'));
     });
 
     test('in a terminal, the line redraws in place and disappears', () async {

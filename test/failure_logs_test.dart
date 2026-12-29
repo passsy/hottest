@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import 'package:hottest/src/test_report.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
+import 'src/hottest_binary.dart';
 
 Declaration _declaration(String file, String name) =>
     (file: file, name: '$file $name', url: null, line: null, column: null, timeoutMs: null);
@@ -266,6 +268,118 @@ void main() {
     });
   });
 
+  test('in a pipe, a run prints each failure once and links its log', () async {
+    final fixture = await Fixture.dart('hottest_short_log_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/fail_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  test('passes', () {});
+  test('breaks', () => expect(1, 2));
+}
+''');
+    Future<ProcessResult> run(List<String> args, {Map<String, String> ci = const {}}) async => Process.run(
+      Platform.resolvedExecutable,
+      [...await HottestBinary.command, ...args],
+      workingDirectory: fixture.root,
+      environment: {...fixture.localEnvironment, ...ci},
+      includeParentEnvironment: false,
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+
+    final result = await run([]);
+    expect(result.exitCode, 1, reason: '${result.stderr}');
+    final lines = '${result.stdout}'.trimRight().split('\n').map((it) => it.trimRight()).toList();
+    expect(lines, isNot(contains(matches(r'^finding the test files: (?:[0-9]+ms|1\.\ds)$'))));
+    // Steps and counts only when they take long, as on a busy machine.
+    final failure = lines.indexWhere((it) => it.startsWith('✗ test/'));
+    expect(failure, isNot(-1), reason: '${result.stdout}');
+    expect(lines.skip(failure), [
+      matches(r'^✗ test/fail_test\.dart:4 "breaks" \(.+\)$'),
+      startsWith('  build/hottest/failures/test_fail_test__breaks_'),
+      matches('^✗ 1 failed  ✓ 1 passed  in .+ on 1 workers\$'),
+    ]);
+    expect(File('${fixture.root}/${lines[failure + 1].trim()}').readAsStringSync(), contains('Expected: <2>'));
+
+    for (final long in [
+      await run(['--live=log']),
+      for (final key in ['CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL', 'CODEBUILD_BUILD_ID'])
+        await run([], ci: {key: 'true'}),
+    ]) {
+      expect(long.stdout, allOf(contains('sum of test time'), contains('Expected: <2>')));
+    }
+
+    // Each has a log file of its own.
+    fixture.write('test/fail_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  test('same', () => fail('the first'));
+  test('same', () => fail('the second'));
+  test('same', () {});
+}
+''');
+    for (final isolation in ['file', 'test']) {
+      final same = await run(['--isolation=$isolation']);
+      final links = RegExp(r'^  (build/hottest/failures/\S+(?<!recheck)\.log)$', multiLine: true);
+      final logs = [
+        for (final link in links.allMatches('${same.stdout}'.replaceAll('\r', '')))
+          File('${fixture.root}/${link[1]}').readAsStringSync(),
+      ];
+      expect(logs, unorderedEquals([contains('the first'), contains('the second')]), reason: '${same.stdout}');
+    }
+  });
+
+  test('in a pipe, a run next to another one keeps its logs and prints the errors', () async {
+    final fixture = await Fixture.dart('hottest_overlap_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/fail_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  test('breaks', () => expect(1, 2));
+  test('waits', () async {
+    while (!File('go').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  });
+}
+''');
+    Future<Process> start(List<String> args) async => Process.start(
+      Platform.resolvedExecutable,
+      [...await HottestBinary.command, '--workers=1', '--isolation=test', ...args],
+      workingDirectory: fixture.root,
+      environment: fixture.localEnvironment,
+      includeParentEnvironment: false,
+    );
+
+    final first = await start([]);
+    addTearDown(first.kill);
+    unawaited(first.stderr.drain<void>());
+    final path = Completer<String>();
+    final firstEnded = first.stdout.transform(utf8.decoder).transform(const LineSplitter()).forEach((line) {
+      if (line.startsWith('  build/hottest/failures/')) {
+        path.complete(line.trim());
+      }
+    });
+    final log = File('${fixture.root}/${await path.future}');
+
+    final second = await start(['--name=breaks']);
+    addTearDown(second.kill);
+    unawaited(second.stderr.drain<void>());
+    final output = await second.stdout.transform(utf8.decoder).join();
+    expect(
+      output,
+      allOf(contains('finding the test files:'), contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))),
+    );
+    expect(log.readAsStringSync(), contains('Expected: <2>'));
+
+    fixture.write('go', '');
+    await firstEnded;
+    expect(await first.exitCode, 1);
+    expect(log.existsSync(), isTrue);
+  });
+
   test('an interactive run links every failure to its log instead of printing it', testOn: 'posix', () async {
     final fixture = await Fixture.dart('hottest_tty_failures_');
     addTearDown(fixture.dispose);
@@ -309,6 +423,8 @@ void main() {
 }
 ''');
     final run = await fixture.runInTerminal(['--workers=1']);
+    final plain = await fixture.runInTerminal(['--name=fails twice'], term: 'dumb');
+    expect(plain.output, allOf(contains('FIRST_ERROR'), contains('sum of test time')));
     final printed = _onScreen(run.output);
     expect(run.exitCode, 1, reason: printed);
 
@@ -409,7 +525,8 @@ void main() => test('fixed', () {});
 import 'package:test/test.dart';
 void main() => test('passes', () {});
 ''');
-    await watch.next('(1 of 2 test files)  (filter: all)');
+    await watch.next(RegExp(r'crash_test\.dart.* changed \(compiled'));
+    await watch.next('  (filter: all)');
     expect(Directory('${fixture.root}/build/hottest/failures').listSync(), isEmpty);
     // The prompt of each round was erased before the next one.
     expect(watch.raw, matches(RegExp(r'Watching fixture[^\n]*\r?\n\r\x1B\[2A\x1B\[J')));

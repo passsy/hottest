@@ -7,16 +7,33 @@ import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 
-/// Writes per-test failure and recheck logs into `build/hottest/failures/` for
-/// interactive terminal runs so failures appear as compact, clickable links
-/// above the live view instead of dumping stack traces after the run, and for
-/// `--watch`, where the log stays short.
+/// Reserves the failure logs for this run until the file is closed, unless
+/// another run has them. It would delete the logs that run already linked.
+///
+/// shortcut: a watch that starts during a run still clears them, give it a
+/// folder of its own when that happens.
+RandomAccessFile? lockFailureLogs() {
+  RandomAccessFile? file;
+  try {
+    final lock = File('$outDir/failures.lock');
+    lock.parent.createSync(recursive: true);
+    file = lock.openSync(mode: FileMode.append);
+    file.lockSync();
+  } on FileSystemException {
+    file?.closeSync();
+    return null;
+  }
+  return file;
+}
+
+/// Writes per-test failure and recheck logs into `build/hottest/failures/` so
+/// failures appear as compact, clickable links above the live view and in the
+/// short log, instead of dumping stack traces. The long log of CI has none.
 ///
 /// Holds the tests that failed, also those that passed on a recheck. Files that
 /// don't compile or load get no log.
 ///
-/// shortcut: every run in a project uses the same directory, so a second one
-/// at the same time removes the logs of the first. Lock it when that matters.
+/// Every run in a project uses the same directory, see [lockFailureLogs].
 class FailureLogs {
   FailureLogs({String? directory, this.now = DateTime.now}) : directory = directory ?? '$outDir/failures';
 

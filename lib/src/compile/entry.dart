@@ -18,7 +18,7 @@ Future<({File file, String content})> writeEntry(List<String> testFiles, {requir
   // Both files sit in the project and would get its language version,
   // which can predate records. The SDK's own one evaluates constants the
   // way the SDK's libraries expect.
-  final languageVersion = '// @dart=${sdk.languageVersion}';
+  final languageVersion = '// @dart=${sdk.languageVersion}\n// ignore_for_file: type=lint, unused_import';
   Directory(outDir).createSync(recursive: true);
   // The worker compiles with the project's packages, so the project needs no
   // dependency on this package.
@@ -64,7 +64,9 @@ Future<({File file, String content})> writeEntry(List<String> testFiles, {requir
     // history and the reports.
     final name = file;
     final config = configs[file];
-    final execute = config == null ? '(main) async => main()' : '${configAliases[config]}.testExecutable';
+    final execute = config == null
+        ? '(Future<void> Function() main) async => main()'
+        : '${configAliases[config]}.testExecutable';
     // The file's declarer wraps the config too, so the config's setUp only
     // applies to this file, as in its own isolate.
     buffer.writeln("  await declareFile('$name', () async {");

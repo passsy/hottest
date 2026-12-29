@@ -113,7 +113,7 @@ void _writeLink(String text) =>
 
 /// Prints the errors of the tearDownAlls that threw, by file.
 ///
-/// When [failureLogs] is provided (interactive terminal or `--watch`), writes each failure
+/// When [failureLogs] is provided (not in the long log), writes each failure
 /// to its own log file and prints only the compact link instead of dumping
 /// errors after the run.
 void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? failureLogs}) {

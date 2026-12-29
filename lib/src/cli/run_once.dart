@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
@@ -33,18 +34,27 @@ import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
+  // The short log and the live view link to failure logs. Never clear
+  // those of a watch session or another run in this project.
+  final needsLogs = isInteractiveTerminal() || printsShortLog;
+  final lock = needsLogs && !isWatchRunning() ? lockFailureLogs() : null;
+  if (lock == null && printsShortLog) {
+    printsLog = true;
+  }
+  final failureLogs = lock == null ? null : FailureLogs();
   // Until the first test runs, which can take a while on a cold start.
-  final status = StatusLine(stdout);
+  final status = StatusLine(stdout, onlySlow: printsShortLog);
   try {
-    return await _runOnce(options, status);
+    return await _runOnce(options, status, failureLogs);
   } finally {
     // An error that ends the run gets a line of its own, and the line's
     // timer no longer keeps the process alive.
     status.clear();
+    lock?.closeSync();
   }
 }
 
-Future<int> _runOnce(Options options, StatusLine status) async {
+Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLogs) async {
   final total = Stopwatch()..start();
   // Hottest itself lives in the cache too, the kernels only after a run.
   // Before this run stores its own, see where it fills the package kernels.
@@ -234,7 +244,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
+  failureLogs?.clearAll();
   // The compiler lists sources for the whole program. The VM knows which
   // test imports which. If it is unavailable, keep the full list.
   Future<ImportGraph?> imports() async {
@@ -437,7 +447,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     }
   }
   // Where the time went, for logs and for --verbose.
-  if (!isInteractive || options.verbose) {
+  if (options.verbose || !isInteractive && !printsShortLog) {
     for (final e in phases.entries) {
       stdout.writeln('  ${e.key.padRight(18)} ${e.value}ms');
     }

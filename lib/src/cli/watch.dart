@@ -249,6 +249,23 @@ File watchDill() {
   }
 }
 
+/// Whether another hottest watches this project, see [watchDill].
+bool isWatchRunning() {
+  final lock = File('$outDir/watch.lock');
+  if (!lock.existsSync()) {
+    return false;
+  }
+  RandomAccessFile? file;
+  try {
+    (file = lock.openSync(mode: FileMode.append)).lockSync();
+    return false;
+  } on FileSystemException {
+    return true;
+  } finally {
+    file?.closeSync();
+  }
+}
+
 Future<({String? filter, bool restart})> watchSession(
   Options options,
   StreamSubscription<String> input,
