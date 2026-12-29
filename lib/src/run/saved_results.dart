@@ -565,6 +565,10 @@ class _Run {
   };
 }
 
+/// What tools write all the time in any directory. A test that lists it does not
+/// mean them.
+const _toolFiles = {'.dart_tool', '.git', '.idea', '.DS_Store'};
+
 /// The state of what tests read, each looked at once.
 class _ReadHashes {
   _ReadHashes(this._roots, {this.notAfter, this.known});
@@ -661,10 +665,10 @@ class _ReadHashes {
         return null;
       }
       for (final entity in it.listSync(followLinks: false)) {
-        final isDirectory = FileSystemEntity.isDirectorySync(entity.path);
-        if (!isVisibleBelow(path, entity.path, isDirectory: isDirectory) || !isReadInScope(entity.path, _roots)) {
+        if (_toolFiles.contains(baseName(entity.path)) || !isReadInScope(entity.path, _roots)) {
           continue;
         }
+        final isDirectory = FileSystemEntity.isDirectorySync(entity.path);
         final real = realPath(entity.path);
         if (real != entity.path && _hasNewLink(entity.path)) {
           return null;

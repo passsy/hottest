@@ -192,6 +192,30 @@ Future<String> run() => $call;
     expect(project.check().files, isEmpty);
   }, testOn: '!windows');
 
+  test('a listing has hidden directories, but not what tools write', () async {
+    final project = _project();
+    project
+      ..write('configs/.well-known/info.json', '1')
+      ..write('example/pubspec.yaml', '')
+      // Where the results are, a new directory would be too new.
+      ..write('build/it', '0');
+    await project.settle();
+    final tree = project.reads(ReadKind.tree, '../project');
+    project.record(project.load(), {0: _pass}, reads: tree);
+    for (final path in ['.dart_tool/it', '.git/it', 'build/it', 'example/.dart_tool/it', '.idea/it', '.DS_Store']) {
+      project.write(path, '1');
+    }
+    expect(project.check().files, [_file]);
+    project.write('configs/.well-known/info.json', '2');
+    expect(project.check().files, isEmpty);
+
+    await project.settle();
+    project.record(project.load(), {0: _pass}, reads: project.reads(ReadKind.list, 'configs'));
+    expect(project.check().files, [_file]);
+    project.directory('configs/.new').createSync();
+    expect(project.check().files, isEmpty);
+  });
+
   for (final (name, file, change) in [
     // From outside the project, where no read counts.
     (
@@ -477,7 +501,7 @@ class _Project {
   final Directory root;
 
   String path(String name) => file(name).path;
-  File get results => file('results.json');
+  File get results => file('build/results.json');
   File file(String path) => File.fromUri(root.uri.resolve(path));
   Directory directory(String path) => Directory.fromUri(root.uri.resolve(path));
 
