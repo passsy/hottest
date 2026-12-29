@@ -525,7 +525,7 @@ void main() => test('fixed', () {});
 import 'package:test/test.dart';
 void main() => test('passes', () {});
 ''');
-    await watch.next('crash_test.dart changed (compiled');
+    await watch.next(RegExp(r'crash_test\.dart.* changed \(compiled'));
     await watch.next('  (filter: all)');
     expect(Directory('${fixture.root}/build/hottest/failures').listSync(), isEmpty);
     // The prompt of each round was erased before the next one.
