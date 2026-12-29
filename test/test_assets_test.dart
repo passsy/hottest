@@ -72,6 +72,15 @@ void main() {
     expect(canBeNewAsset('images/foo.DS_Store'), isTrue);
   });
 
+  _assetTest('Finder metadata already in the bundle is not an asset source', (packages) {
+    _write('$testAssetsDirectory/assets/.DS_Store');
+    final metadata = File(_write('assets/.DS_Store'));
+    expect(assetSources(packages), isEmpty);
+    final before = assetFingerprint(packages);
+    metadata.writeAsStringSync('changed');
+    expect(assetFingerprint(packages), before);
+  });
+
   _assetTest('a Dart save next to an asset leaves the bundle current, a new asset does not', (packages) {
     _write('$testAssetsDirectory/packages/kit/data.txt');
     _write('../kit/lib/data.txt');

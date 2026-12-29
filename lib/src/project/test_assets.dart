@@ -103,6 +103,7 @@ List<String> assetSources(AssetPackages packages, {Set<String>? directories}) {
   return bundle
       .listSync(recursive: true)
       .whereType<File>()
+      .where((file) => baseName(file.path) != '.DS_Store')
       .expand((file) => packages.projectAssets(file.path.substring(bundle.path.length + 1), directories: directories))
       .toList()
     ..sort();
