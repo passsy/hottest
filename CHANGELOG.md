@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
 
