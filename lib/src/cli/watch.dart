@@ -1604,7 +1604,8 @@ Future<({String? filter, bool restart})> _watchSession(
     };
     // None when the files that are left do not load or have no matching test.
     final bool hasLeft = leftFiles.isNotEmpty;
-    if (hasLeft && unchanged.reasons.isNotEmpty) {
+    // The name of a test doesn't tell its file when the path has a space.
+    if (hasLeft && unchanged.reasons.isNotEmpty && leftFiles.every(testPaths.containsKey)) {
       prompt.log(unchanged.describeRunning(only: leftFiles));
     }
     if (unchanged.files.isEmpty) {
