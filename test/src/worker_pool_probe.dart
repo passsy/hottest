@@ -364,7 +364,10 @@ void main() {
       sdk: null,
     );
     final dill = File('build/hottest/watch_pool.dill');
-    final (:compiler, :entry, broken: _) = await compileTestFiles(sdk, dill, options, [...files, ...empty]);
+    final (:compiler, :entry, broken: _, isEntryIntact: _) = await compileTestFiles(sdk, dill, options, [
+      ...files,
+      ...empty,
+    ]);
     final decisions = StreamController<ScaleDecision>.broadcast(sync: true);
     final pool = WorkerPool(sdk, dill, options, [...files, ...empty], scaleDecisions: decisions.stream);
     addTearDown(() async {

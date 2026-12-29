@@ -649,7 +649,7 @@ void main() {
     expect(results.readAsStringSync(), before);
   });
 
-  test('saves nothing when a test file changes during the compile', () async {
+  test('saves nothing when a test file or the entry changes during the compile', () async {
     final fixture = await _fixture();
     final sdk = _sdkThatEdits(fixture);
     const skipped = "@Skip('later')\nlibrary;\n";
@@ -664,6 +664,13 @@ void main() {
     expect(await watch.signal(ProcessSignal.sigterm), 143, reason: watch.log);
     final results = File('${fixture.root}/build/hottest/results.json');
     expect(results.existsSync(), isFalse, reason: watch.log);
+
+    // As another hottest writes it.
+    fixture.write('build/edits/build/hottest/entry.dart', '// other');
+    final run = await _run(fixture, ['--skip-unchanged', '--dart-sdk=$sdk', 'test/alone_test.dart']);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(File('${fixture.root}/build/hottest/entry.dart').readAsStringSync(), '// other');
+    expect(results.existsSync(), isFalse, reason: run.combined);
   }, testOn: '!windows');
 
   test('--watch runs a test without its @Skip once that is removed', () async {

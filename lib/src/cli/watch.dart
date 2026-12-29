@@ -337,7 +337,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
   status.show('compiling ${testFiles.length} test files');
-  final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
+  final (:compiler, :entry, :broken, :isEntryIntact) = await compileTestFiles(sdk, dill, options, testFiles);
   status.clear();
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
   reportBroken(broken);
@@ -1538,6 +1538,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // Nobody knows what the program has of a change from before the watches.
   saved.sources.settle();
   canSave =
+      isEntryIntact &&
       saved.sources.isSettled &&
       changedDependencies().isEmpty &&
       assetStamps.entries.every((it) => fileStamp(File(it.key)) == it.value);

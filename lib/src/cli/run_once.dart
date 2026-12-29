@@ -153,6 +153,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final kernelCache = KernelCache(sdk, options)..restoreTimings();
   var compileLabel = 'compile (cached)';
   Future<void>? cachingPackages;
+  bool isEntryIntact = true;
   if (!upToDate) {
     compileLabel = 'compile';
     status.show('compiling ${testFiles.length} test files');
@@ -176,12 +177,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     final compiled = await compileTestFiles(sdk, dill, options, testFiles);
     final compiler = compiled.compiler;
     broken = compiled.broken;
+    isEntryIntact = compiled.isEntryIntact;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
     // Before the checks, which then also see a change right after it.
     final compiledFingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options))!;
     saved?.sources.settle();
-    final isOutdated = !(saved?.sources.isSettled ?? true) || changedWhileCompiling(sourcesFile, compileStart);
+    final isOutdated =
+        !isEntryIntact || !(saved?.sources.isSettled ?? true) || changedWhileCompiling(sourcesFile, compileStart);
     // Only the flags make the next run compile again.
     fingerprintFile.writeAsStringSync(isOutdated ? flags : compiledFingerprint);
     kernelCache.store(dill);
@@ -200,6 +203,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   } else {
     saved?.sources.settle();
   }
+  final dillStamp = fileStamp(dill);
   if (broken.isNotEmpty) {
     // Right away, the tests of the others can take minutes.
     status.clear();
@@ -264,6 +268,10 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final failureLogs = isInteractiveTerminal() && !isWatchRunning() ? (FailureLogs()..clearAll()) : null;
   bool isStopping = false;
   void save(Map<int, TestResult> results, Set<String> uncertain) {
+    if (!isEntryIntact || fileStamp(dill) != dillStamp) {
+      // Workers can have the program of another hottest in this project.
+      return;
+    }
     saved?.record(
       names: names,
       results: results,

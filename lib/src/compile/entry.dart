@@ -13,7 +13,7 @@ import 'package:hottest/src/test_config.dart';
 /// relative to that file for Flutter, as `flutter test` sets up per file,
 /// and `test/flutter_test_config.dart` wraps them. The worker
 /// leaves out files of other workers, see `declareFile`.
-Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
+Future<({File file, String content})> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   final flutter = sdk.isFlutter;
   // Both files sit in the project and would get its language version,
   // which can predate records. The SDK's own one evaluates constants the
@@ -132,8 +132,9 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
       ..writeln('}');
   }
   final entry = File('$outDir/entry.dart');
-  writeIfChanged(entry, buffer.toString());
-  return entry;
+  final content = buffer.toString();
+  writeIfChanged(entry, content);
+  return (file: entry, content: content);
 }
 
 /// The arguments of `declareFile` that the entry has from the annotations in the
@@ -162,7 +163,9 @@ String? configOf(String testFile) {
 /// Keeps the modification time of unchanged files, which the compile
 /// fingerprint does not cover but the frontend server does.
 void writeIfChanged(File file, String content) {
-  if (!file.existsSync() || file.readAsStringSync() != content) {
+  if (!hasContent(file, content)) {
     file.writeAsStringSync(content);
   }
 }
+
+bool hasContent(File file, String content) => file.existsSync() && file.readAsStringSync() == content;
