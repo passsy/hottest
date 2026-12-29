@@ -77,7 +77,7 @@ abstract interface class Progress {
 Progress createProgress({required int workers, bool timeline = false, bool watch = false}) {
   if (!isInteractiveTerminal()) {
     if (watch || printsShortLog) {
-      return ShortLogProgress(stdout, known: watch ? knownFailures : null);
+      return ShortLogProgress(stdout, known: watch ? knownFailures : null, printsErrors: !printsShortLog);
     }
     return LogProgress(stdout);
   }
@@ -329,17 +329,22 @@ class LogProgress implements Progress {
 
 /// The log in a pipe or file, which scripts and coding agents read.
 ///
-/// A failure is its name and its log file, which has the errors and output, or
-/// its errors when it has no log file. Counts come only every thirty seconds.
-/// The end of a run is up to the caller, `--watch` says `done:`.
+/// A failure is its name and its log file, which has the errors and output,
+/// and also its errors when it has no log file or [printsErrors] is true.
+/// Counts come only every thirty seconds. The end of a run is up to the
+/// caller, `--watch` says `done:`.
 class ShortLogProgress extends LogProgress {
-  ShortLogProgress(super._out, {super.now, KnownFailures? known})
+  ShortLogProgress(super._out, {super.now, KnownFailures? known, this.printsErrors = false})
     : _known = known ?? KnownFailures(),
       super(
         interval: const Duration(seconds: 30),
         slowAfter: const Duration(seconds: 30),
         slowEvery: const Duration(seconds: 30),
       );
+
+  /// Print the errors also when a log file has them, as the reader may be on
+  /// another machine.
+  final bool printsErrors;
 
   /// A test that always takes long is no news.
   @override
@@ -433,10 +438,11 @@ class ShortLogProgress extends LogProgress {
   void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
     final line = lineInFile(file, errors);
     message('✗ $file${line == null ? '' : ':$line'} ${quoteTestName(name)} (${formatDuration(took)})');
+    if (printsErrors || failureLog == null) {
+      printErrors(errors);
+    }
     if (failureLog != null) {
       message('  $failureLog');
-    } else {
-      printErrors(errors);
     }
   }
 

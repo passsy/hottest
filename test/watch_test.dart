@@ -65,6 +65,21 @@ void main() {
     await watch.next('  stopped');
   });
 
+  test('--live=log prints the errors of a failure too', () async {
+    final fixture = await Fixture.dart('hottest_watch_log_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/a_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('a', () => expect(1, 2));
+''');
+    final watch = await fixture.watch(['--workers=1', '--live=log']);
+    await watch.next('✗ test/a_test.dart:2 "a"');
+    await watch.next('  Expected: <2>');
+    await watch.next('  build/hottest/failures/');
+    await watch.next('  done: ');
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('in a pipe, tests with the same name count each', () async {
     final fixture = await Fixture.dart('hottest_watch_names_');
     addTearDown(fixture.dispose);

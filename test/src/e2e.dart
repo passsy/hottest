@@ -398,8 +398,8 @@ void main() => test('none', () {
       inTerminal ? 'python3' : Platform.resolvedExecutable,
       inTerminal ? _terminalCommand(['--watch', ...args]) : _command(['--watch', ...args]),
       workingDirectory: root,
-      environment: inTerminal ? _terminalEnvironment : environment,
-      includeParentEnvironment: !inTerminal,
+      environment: inTerminal ? _terminalEnvironment : localEnvironment,
+      includeParentEnvironment: false,
     );
     final session = WatchSession._(process, this);
     addTearDown(session._kill);
