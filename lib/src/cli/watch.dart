@@ -383,10 +383,11 @@ Future<({String? filter, bool restart})> _watchSession(
     final sources = compiler.sourcePaths.toSet();
     compiled.removeWhere((path, _) => !sources.contains(path));
     starters.removeWhere((path) => !sources.contains(path));
-    for (final path in sources.difference(compiled.keys.toSet())) {
-      final isOwn = !isPinnedPath(path, sdk);
+    for (final String path in sources.difference(compiled.keys.toSet())) {
+      final bool isOwn = !isPinnedPath(path, sdk, pubCache: packages.pubCache);
       if (isOwn && !path.startsWith(generatedDirectory)) {
-        if (_contentOf(path) case final source?) {
+        final String? source = _contentOf(path);
+        if (source != null) {
           remember(path, source);
         }
       }
@@ -396,17 +397,10 @@ Future<({String? filter, bool restart})> _watchSession(
   readNewSources();
   // After reading them, so [compiled] is what the program has.
   saved.sources.settle();
-  final outdated = saved.sources.outdated;
-  if (!sourcesChangedByCompiles.containsAll(outdated)) {
-    // Not reloaded, nobody knows which variables the program has.
-    stdout.writeln('${formatChangedNames(outdated.map(baseName))} changed while the tests compiled, restarting.');
-    sourcesChangedByCompiles.addAll(outdated);
-    await compiler.quit();
-    return (filter: initialFilter, restart: true);
-  }
-  if (outdated.isEmpty) {
-    sourcesChangedByCompiles.clear();
-  }
+  // Compiled sources whose state in the program is unknown; startup replay
+  // recompiles them, and a successful delta restarts once per source in a row.
+  final Set<String> staleCompiled = saved.sources.outdated.intersection(compiler.sourcePaths.toSet());
+  sourcesChangedByCompiles.retainAll(staleCompiled);
   final reads = fileReads = FileReads(saved.roots);
 
   phase = Stopwatch()..start();
@@ -640,7 +634,7 @@ Future<({String? filter, bool restart})> _watchSession(
   );
 
   bool isStopped = false;
-  void saveResults(Map<int, TestResult> results, Set<String> uncertain) {
+  void saveResults(Map<int, TestResult> results, Set<String> uncertain, {Iterable<String> files = const []}) {
     // After a failed compile the workers still have the code before.
     if (pending.isNotEmpty) {
       return;
@@ -652,6 +646,7 @@ Future<({String? filter, bool restart})> _watchSession(
       reads: reads,
       runStart: readReruns.runStart,
       declareStart: declareStart,
+      files: files,
       isStopped: isStopped,
     );
   }
@@ -843,12 +838,16 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     }
     if (!isStopped) {
-      saveResults(results, {
-        ...tearDownFailures.keys,
-        ...crashedTearDowns,
-        ...cancellation.incompleteFiles,
-        ...cancellation.killedFiles,
-      });
+      saveResults(
+        results,
+        {...tearDownFailures.keys, ...crashedTearDowns, ...cancellation.incompleteFiles, ...cancellation.killedFiles},
+        files: cancellation.isCancelled
+            ? const []
+            : [
+                for (final String file in targets)
+                  if (testPaths.containsKey(file) && !pool.undeclarable.containsKey(file)) file,
+              ],
+      );
     }
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
@@ -1260,6 +1259,19 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         // Not before it compiles, a new session ends on an error.
+        final Set<String> stale = paths.intersection(staleCompiled);
+        if (stale.isNotEmpty && !sourcesChangedByCompiles.containsAll(stale)) {
+          // Their compiled content is unknown, so initializers or annotations
+          // could be stale.
+          prompt.log(
+            '${formatChangedNames(stale.map((String path) => baseName(withoutSlash(path))))} '
+            'changed while the tests compiled, restarting.',
+          );
+          sourcesChangedByCompiles.addAll(stale);
+          compiler.reject();
+          restartWorkers();
+          return;
+        }
         if (retained.isNotEmpty) {
           prompt.log('${retained.join(', ')} changed its initializer, restarting workers.');
           compiler.reject();
@@ -1306,6 +1318,7 @@ Future<({String? filter, bool restart})> _watchSession(
         final known = compiler.sourcePaths.toSet();
         compiler.accept();
         saved.sources = nextSources;
+        staleCompiled.removeAll(paths);
         // The VM keeps a library that nothing imports, as it was. One that is
         // imported again can have changed since.
         final imported = compiler.sourcePaths.toSet().difference(known);
@@ -1570,28 +1583,31 @@ Future<({String? filter, bool restart})> _watchSession(
   }
   unchanged.restoreReads(reads);
   testOutcomes.addAll(unchanged.outcomes);
-  // After the watches and the keys, to notice both during it.
-  serialize(() async {
-    logRun('Watch started');
-    if (options.skipUnchanged && unchanged.reasons.isNotEmpty) {
-      prompt.log(unchanged.describeRunning());
-    }
-    if (unchanged.files.isEmpty) {
-      await runAndUpdateGraph();
-    } else {
-      bool isLeft(String name) => matchesName(name, filter) && !unchanged.files.contains(splitTestName(name).$1);
-      prompt.log(unchanged.describeSkipped());
-      if (names.any(isLeft)) {
-        await runAffected(testFiles.where((it) => !unchanged.files.contains(it)).toSet());
+  // After the watches and the keys, to notice both during it. Skip while
+  // compiled sources are stale; the startup replay above compiles them first.
+  if (staleCompiled.isEmpty) {
+    serialize(() async {
+      logRun('Watch started');
+      if (options.skipUnchanged && unchanged.reasons.isNotEmpty) {
+        prompt.log(unchanged.describeRunning());
+      }
+      if (unchanged.files.isEmpty) {
+        await runAndUpdateGraph();
       } else {
-        logNoRun('nothing to run  (filter: ${filter ?? 'all'})${overallState()}');
-        readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
+        bool isLeft(String name) => matchesName(name, filter) && !unchanged.files.contains(splitTestName(name).$1);
+        prompt.log(unchanged.describeSkipped());
+        if (names.any(isLeft)) {
+          await runAffected(testFiles.where((it) => !unchanged.files.contains(it)).toSet());
+        } else {
+          logNoRun('nothing to run  (filter: ${filter ?? 'all'})${overallState()}');
+          readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
+        }
+        if (!done.isCompleted) {
+          await updateGraph(null, const {});
+        }
       }
-      if (!done.isCompleted) {
-        await updateGraph(null, const {});
-      }
-    }
-  });
+    });
+  }
   await busy;
   isWatching = true;
 

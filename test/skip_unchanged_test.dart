@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/compile/fingerprint.dart';
+import 'package:hottest/src/project/sdk.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -612,6 +613,79 @@ void main() {
     expect(fixture.runCounts().keys, ['imports 2'], reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
+
+  test('--watch recovers from a broken edit during the first compile with stdin closed', () async {
+    final Fixture fixture = await Fixture.dart('hottest_watch_mid_compile_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('lib/runs.dart', Fixture.runsLibrary)
+      ..write('lib/api.dart', 'int value() => 1;\n')
+      ..write('test/api_test.dart', '''
+import 'package:fixture/api.dart';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('api', () {
+  recordRun('api \${value()}');
+  expect(value(), 1);
+});
+''');
+    // A wrapper Dart SDK whose dartaotruntime renames `value` in lib/api.dart
+    // right as the first compile finishes, before hottest settles its stamps.
+    final String realSdk = dartSdkOfHottest();
+    final Directory fakeSdk = Directory('${fixture.temp.path}/fake_sdk')..createSync();
+    Directory('${fakeSdk.path}/bin').createSync();
+    for (final String entry in ['version', 'lib']) {
+      Link('${fakeSdk.path}/$entry').createSync('$realSdk/$entry');
+    }
+    for (final String entry in ['dart', 'snapshots']) {
+      Link('${fakeSdk.path}/bin/$entry').createSync('$realSdk/bin/$entry');
+    }
+    final File trigger = File('${fixture.root}/build/rename_trigger')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('int renamedValue() => 1;\n');
+    final File wrapper = File('${fakeSdk.path}/bin/dartaotruntime')
+      ..writeAsStringSync('''
+#!/usr/bin/env python3
+import os, subprocess, sys
+
+proc = subprocess.Popen(
+    [${jsonEncode('$realSdk/bin/dartaotruntime')}, *sys.argv[1:]],
+    stdout=subprocess.PIPE,
+)
+trigger = ${jsonEncode(trigger.path)}
+target = ${jsonEncode('${fixture.root}/lib/api.dart')}
+for raw in proc.stdout:
+    line = raw.decode('utf-8', errors='replace')
+    if os.path.exists(trigger) and '.dill 0' in line:
+        os.replace(trigger, target)
+    sys.stdout.buffer.write(raw)
+    sys.stdout.buffer.flush()
+sys.exit(proc.wait())
+''');
+    Process.runSync('chmod', ['+x', wrapper.path]);
+
+    final WatchSession watch = await fixture.watch(['--workers=1', '--dart-sdk=${fakeSdk.path}']);
+    await watch.closeInput();
+    await watch.next('done: compile failed, fix the error and save again');
+    // No stale tests ran while the compiled source was outdated.
+    expect(fixture.runCounts(), isEmpty, reason: watch.log);
+
+    fixture.write('test/api_test.dart', '''
+import 'package:fixture/api.dart';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('api', () {
+  recordRun('api \${renamedValue()}');
+  expect(renamedValue(), 1);
+});
+''');
+    await watch.next('api.dart changed while the tests compiled, restarting.');
+    await watch.nextSummary(passed: 1);
+    expect(fixture.runCounts(), {'api 1': 1}, reason: watch.log);
+    expect(await watch.signal(ProcessSignal.sigterm), 143, reason: watch.log);
+  }, testOn: '!windows');
 
   test('--watch runs a test without its @Skip once that is removed', () async {
     final fixture = await _fixture();
