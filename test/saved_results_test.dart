@@ -412,7 +412,11 @@ class TestProcess {
     });
   }
 
-  for (final call in ["Isolate.run(() => read('data.txt'))", "compute<String, String>(read, 'data.txt')"]) {
+  for (final call in [
+    "Isolate.run(() => read('data.txt'))",
+    "compute<String, String>(read, 'data.txt')",
+    "File.fromRawPath(utf8.encode('data.txt')).readAsString()",
+  ]) {
     test('a read inside $call cannot be reused', () {
       final project = _project("import 'helper.dart';");
       project.write('helper.dart', '''

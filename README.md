@@ -463,7 +463,7 @@ running 4 test files: 3 changed, 1 failed before
 - Hottest checks imports, project files the tests read or list, packages, assets, the SDK and options like `--isolation`.
 - If a test starts another Dart program, hottest checks every Dart source in the project and follows its imports into path dependencies. It follows symlinks to other places in there and ignores those to pub packages and Flutter SDKs. It includes a `*_test.dart` file only if another source names it. If hottest can't read a project directory or a symlink leads elsewhere, the test runs again.
 - Failed and flaky tests run again. A flaky test passed on retry and counts as flaky in the summary. Tests marked `skip` stay skipped. If nothing needs to run, hottest says so and returns 0.
-- A file always runs if two tests have the same name or if hottest finds a call to `Isolate.run` or `compute` in the file or its imports. A new isolate doesn't report the files it reads.
+- A file always runs if two tests have the same name or if hottest finds a call to `Isolate.run`, `compute` or a `fromRawPath` constructor like `File.fromRawPath` in the file or its imports. Hottest doesn't see the files that these read.
 - A file gets a result once one of its tests ran or was skipped.
   Without one, like when `--name` or a tag leaves out all of them, hottest loads it again each time.
   The same goes for a file with a space in its path.

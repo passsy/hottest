@@ -91,7 +91,7 @@ class SavedResults {
       ]);
   }
 
-  static const _version = 6;
+  static const _version = 7;
 
   /// How many runs of a test file are kept, each with another state of its files
   /// or other selected tests, to know it again when a change is taken back or
@@ -1004,7 +1004,7 @@ class SourceHashes {
       imports: _importsOf(path, text),
       namedTests: namedTestsIn(text),
       startsProgram: startsDartProgram(text),
-      isUnknown: _startsIsolate.hasMatch(text),
+      isUnknown: _hidesReads.hasMatch(text),
       isRecent: isRecent,
     );
     if (!isRecent) {
@@ -1093,7 +1093,7 @@ class SourceHashes {
   /// start a program and it can't be told what that needs.
   String? hashOf(List<String> roots) {
     final sources = _reachableFrom(roots);
-    // A child isolate does not inherit the worker's IOOverrides.
+    // Their reads bypass the worker's IOOverrides.
     if (sources.any((it) => it.isUnknown)) {
       return null;
     }
@@ -1140,7 +1140,8 @@ int _hash(List<int> bytes, [int seed = 0x14650fb0739d0383]) {
 /// Whether [path] is one of [roots] or below it.
 bool _isIn(Iterable<String> roots, String path) => roots.any((it) => path == it || path.startsWith(withSeparator(it)));
 
-final RegExp _startsIsolate = RegExp(r'\bIsolate\s*\.\s*run\b|\bcompute\s*[<(]');
+/// A new isolate and the `fromRawPath` constructors bypass [IOOverrides].
+final RegExp _hidesReads = RegExp(r'\bIsolate\s*\.\s*run\b|\bcompute\s*[<(]|\bfromRawPath\b');
 
 final RegExp _testName = RegExp(r'(?<![\w.-])[\w.-]+_test\.dart\b');
 
