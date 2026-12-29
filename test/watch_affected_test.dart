@@ -252,17 +252,23 @@ void main() {
     },
   );
 
-  test('notices a save that renames a temporary file to the source', () async {
+  test('hot reloads an atomic Dart save next to an asset', () async {
     final fixture = await _fixture();
     fixture
+      ..write('lib/data.txt', 'a')
+      ..write('build/unit_test_assets/lib/data.txt', 'a')
       ..write('lib/a.dart', 'int a() => 1;\n')
       ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart'], body: 'expect(a(), 1);'));
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 1);
     await watch.next('Watching ');
+    fixture.write('lib/.a.dart.swp', '');
     fixture.write('lib/a.dart.tmp', 'int a() => 2;\n');
     File('${fixture.root}/lib/a.dart.tmp').renameSync('${fixture.root}/lib/a.dart');
     await watch.nextSummary(passed: 0, failed: 1);
+    expect(watch.log, isNot(contains('restarting.')));
+    File('${fixture.root}/lib/data.txt').deleteSync();
+    await watch.next('data.txt changed, restarting.');
     expect(await watch.quit(), 0, reason: watch.log);
   });
 

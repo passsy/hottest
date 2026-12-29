@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -7,23 +8,22 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('finds the sources of bundled assets in the project and its path packages', () {
-    final packages = _project();
+  _assetTest('finds the sources of bundled assets in the project and its path packages', (packages) {
     for (final name in ['images/a.png', 'images/2.0x/a.png', 'fonts/a.ttf', 'shaders/a.frag', 'lib/a.txt']) {
       final source = _write('../kit/$name');
       final path = 'packages/kit/${name.replaceFirst('lib/', '')}';
       _write('$testAssetsDirectory/$path');
-      expect(packages.projectAsset(path), source);
-      expect(packages.projectAsset(path.replaceAll('/', r'\')), source);
+      expect(packages.projectAssets(path), [source]);
+      expect(packages.projectAssets(path.replaceAll('/', r'\')), [source]);
       final before = assetFingerprint(packages);
       File(source).setLastModifiedSync(DateTime(2010));
       expect(assetFingerprint(packages), isNot(before));
     }
     _write('packages/kit/a.txt');
-    expect(
-      packages.projectAsset('packages/kit/a.txt'),
+    expect(packages.projectAssets('packages/kit/a.txt'), [
       'packages${Platform.pathSeparator}kit${Platform.pathSeparator}a.txt',
-    );
+      Directory.current.uri.resolve('../kit/lib/a.txt').toFilePath(),
+    ]);
     _write('$testAssetsDirectory/assets/data.txt');
     final asset = _write('assets/data.txt');
     final before = assetFingerprint(packages);
@@ -31,14 +31,94 @@ void main() {
     expect(assetFingerprint(packages), isNot(before));
     _write('../hosted/pub.dev/pub-1.0.0/a.txt');
     _write('../sdk/flutter/a.txt');
-    expect(packages.projectAsset('packages/pub/a.txt'), isNull);
-    expect(packages.projectAsset('packages/flutter/a.txt'), isNull);
+    expect(packages.projectAssets('packages/pub/a.txt'), isEmpty);
+    expect(packages.projectAssets('packages/flutter/a.txt'), isEmpty);
     expect(packages.pubspecs, [Directory.current.uri.resolve('../kit/pubspec.yaml').toFilePath()]);
     expect(assetSources(packages), isNot(contains(packages.pubspecs.single)));
   });
 
-  test('counts pubspecs and the lockfile by content', () {
-    final packages = _project();
+  _assetTest('a Dart save next to an asset leaves the bundle current, a new asset does not', (packages) {
+    _write('$testAssetsDirectory/packages/kit/data.txt');
+    _write('../kit/lib/data.txt');
+    final source = _write('../kit/lib/kit.dart');
+    final before = assetFingerprint(packages);
+    final temporary = _write('../kit/lib/kit.dart___jb_tmp___');
+    _write('../kit/lib/.kit.dart.swp');
+    expect(assetFingerprint(packages), before);
+    File(temporary).renameSync(source);
+    expect(assetFingerprint(packages), before);
+
+    final added = _write('../kit/lib/new.txt');
+    final after = assetFingerprint(packages);
+    expect(after, isNot(before));
+    final renamed = File(added).renameSync('$added.renamed');
+    expect(assetFingerprint(packages), isNot(after));
+    renamed.deleteSync();
+    expect(assetFingerprint(packages), before);
+  });
+
+  _assetTest('tracks both files when a package has the same asset path under its root and lib', (packages) {
+    _write('$testAssetsDirectory/packages/kit/data.txt');
+    final root = _write('../kit/data.txt');
+    final lib = _write('../kit/lib/data.txt');
+    for (final path in [lib, root]) {
+      final before = assetFingerprint(packages);
+      File(path).writeAsStringSync('changed');
+      expect(assetFingerprint(packages), isNot(before));
+    }
+  });
+
+  _assetTest('only reachable workspace packages affect the bundle with a complete graph', (_) {
+    final sibling = _write('../sibling/pubspec.yaml');
+    final graph = File(_write('.dart_tool/package_graph.json'));
+    const complete = '''
+{"packages": [
+  {"name":"app","dependencies":[],"devDependencies":["pub"]},
+  {"name":"pub","dependencies":["kit"]},
+  {"name":"kit","dependencies":[],"devDependencies":["sibling"]},
+  {"name":"sibling","dependencies":[]},
+  {"name":"flutter","dependencies":[]}
+]}
+''';
+    graph.writeAsStringSync(complete);
+    final packages = _packages(workspace: true);
+    expect(packages.pubspecs, [Directory.current.uri.resolve('../kit/pubspec.yaml').toFilePath()]);
+    final before = assetFingerprint(packages);
+    File(sibling).writeAsStringSync('changed');
+    expect(assetFingerprint(packages), before);
+
+    for (final partial in [
+      '{',
+      complete.replaceFirst('"app"', '"other"'),
+      complete.replaceFirst('"pub","dependencies"', '"other","dependencies"'),
+    ]) {
+      graph.writeAsStringSync(partial);
+      expect(_packages(workspace: true).pubspecs, contains(sibling));
+    }
+    graph.deleteSync();
+    expect(_packages(workspace: true).pubspecs, contains(sibling));
+  });
+
+  test('recognizes a package pubspec through another watch of the same directory', () {
+    expect(changesPubspec(FileSystemCreateEvent('link/pubspec.yaml', false)), isTrue);
+    expect(changesPubspec(FileSystemMoveEvent('link/tmp', false, 'link/pubspec.yaml')), isTrue);
+    expect(changesPubspec(FileSystemMoveEvent('link/tmp', false, 'link/other.yaml')), isFalse);
+  });
+
+  _assetTest('detects an addition or a pubspec edit between bundling and watching', (packages) {
+    _write('$testAssetsDirectory/packages/kit/data.txt');
+    _write('../kit/lib/data.txt');
+    File(_write('$outDir/assets.fingerprint')).writeAsStringSync(assetFingerprint(packages));
+    expect(assetsUpToDate(packages), isTrue);
+    final added = _write('../kit/lib/new.txt');
+    expect(assetsUpToDate(packages), isFalse);
+    File(added).deleteSync();
+    expect(assetsUpToDate(packages), isTrue);
+    File('pubspec.yaml').writeAsStringSync('changed');
+    expect(assetsUpToDate(packages), isFalse);
+  });
+
+  _assetTest('counts pubspecs and the lockfile by content', (packages) {
     for (final path in ['pubspec.yaml', 'pubspec.lock', '../kit/pubspec.yaml']) {
       final file = File(path);
       final before = assetFingerprint(packages);
@@ -61,17 +141,37 @@ String _write(String path) {
   return file.path;
 }
 
-AssetPackages _project() {
-  final previous = Directory.current;
-  final temp = Directory.systemTemp.createTempSync('hottest_assets_');
-  addTearDown(() {
-    Directory.current = previous;
-    temp.deleteSync(recursive: true);
+void _assetTest(String description, void Function(AssetPackages) body) {
+  test(description, () {
+    final temp = Directory.systemTemp.createTempSync('hottest_assets_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final app = Directory('${temp.path}/app')..createSync();
+    IOOverrides.runWithIOOverrides(() {
+      for (final path in ['pubspec.yaml', 'pubspec.lock', '../kit/pubspec.yaml', 'packages/local/a.txt']) {
+        _write(path);
+      }
+      body(_packages());
+    }, _Project(app));
   });
-  Directory.current = Directory('${temp.path}/app')..createSync();
-  for (final path in ['pubspec.yaml', 'pubspec.lock', '../kit/pubspec.yaml', 'packages/local/a.txt']) {
-    _write(path);
-  }
+}
+
+// Setting Directory.current would also move tests running in other isolates.
+final class _Project extends IOOverrides {
+  _Project(this.app);
+
+  final Directory app;
+
+  @override
+  Directory getCurrentDirectory() => app;
+
+  @override
+  File createFile(String path) => super.createFile(app.uri.resolveUri(Uri.file(path)).toFilePath());
+
+  @override
+  Directory createDirectory(String path) => super.createDirectory(app.uri.resolveUri(Uri.file(path)).toFilePath());
+}
+
+AssetPackages _packages({bool workspace = false}) {
   String pathOf(String path) => Directory.current.uri.resolve(path).toFilePath();
   return AssetPackages(
     Sdk.flutter(pathOf('../sdk')),
@@ -79,6 +179,7 @@ AssetPackages _project() {
       for (final (name, dir) in [
         ('app', '.'),
         ('kit', '../kit'),
+        if (workspace) ('sibling', '../sibling'),
         ('pub', '../hosted/pub.dev/pub-1.0.0'),
         ('flutter', '../sdk/flutter'),
       ])

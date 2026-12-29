@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'package:hottest/src/compile/fingerprint.dart';
+import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -17,15 +19,34 @@ class AssetPackages {
     }
     final isPinned = pinnedPaths(sdk, pubCache: config.pubCache);
     final project = realPath(Directory.current.path);
-    for (final package in config.packages) {
-      if (!isPinned(package.lib)) {
-        _byName[package.name] = (root: package.root, lib: package.lib);
-        if (realPath(package.root) != project) {
-          pubspecs.add('${withSeparator(package.root)}pubspec.yaml');
-        }
+    final local = config.packages.where((it) => !isPinned(it.lib)).toList();
+    final root = local.where((it) => realPath(it.root) == project).firstOrNull;
+    final reachable = root == null ? null : _reachable(config, root.name);
+    for (final package in local) {
+      if (package != root && reachable != null && !reachable.contains(package.name)) {
+        continue;
+      }
+      _byName[package.name] = (root: package.root, lib: package.lib);
+      if (package != root) {
+        pubspecs.add('${withSeparator(package.root)}pubspec.yaml');
       }
     }
     pubspecs.sort();
+  }
+
+  // The config also lists unrelated workspace members. Trust the graph only
+  // when it accounts for every package, including pinned intermediaries.
+  static Set<String>? _reachable(PackageConfig config, String root) {
+    final file = File('${File(packageConfigPath).parent.path}/package_graph.json');
+    try {
+      final graph = packagesByName(jsonDecode(file.readAsStringSync()) as Map);
+      if (config.packages.every((it) => graph.containsKey(it.name))) {
+        return dependenciesOf(graph, root).toSet();
+      }
+    } on Object {
+      // Older pub versions write no graph, and pub may be writing it now.
+    }
+    return null;
   }
 
   final _byName = <String, ({String root, String lib})>{};
@@ -34,25 +55,24 @@ class AssetPackages {
 
   static final _packageAsset = RegExp('^packages/([^/]+)/');
 
-  /// Flutter looks in the project first, even under packages/.
-  String? projectAsset(String bundled) {
+  /// The bundle does not say which of several matching files Flutter used.
+  Iterable<String> projectAssets(String bundled) sync* {
     final path = bundled.replaceAll(r'\', '/');
     final match = _packageAsset.firstMatch(path);
     if ((match == null || _hasLocalPackages) && File(path).existsSync()) {
-      return path.replaceAll('/', Platform.pathSeparator);
+      yield path.replaceAll('/', Platform.pathSeparator);
     }
     final package = _byName[match?[1]];
     if (match == null || package == null) {
-      return null;
+      return;
     }
     // Declared by the package itself, or by another package under packages/.
     final relative = path.substring(match.end).replaceAll('/', Platform.pathSeparator);
     for (final base in [withSeparator(package.root), package.lib]) {
       if (File('$base$relative').existsSync()) {
-        return '$base$relative';
+        yield '$base$relative';
       }
     }
-    return null;
   }
 }
 
@@ -65,10 +85,23 @@ List<String> assetSources(AssetPackages packages) {
   return bundle
       .listSync(recursive: true)
       .whereType<File>()
-      .map((file) => packages.projectAsset(file.path.substring(bundle.path.length + 1)))
-      .nonNulls
+      .expand((file) => packages.projectAssets(file.path.substring(bundle.path.length + 1)))
       .toList()
     ..sort();
+}
+
+// Editors save Dart sources through temporary files in the same directory.
+final _dartSave = RegExp(r'\.dart(?:___jb_(?:tmp|old)___|\.sw[a-z]|\.tmp|~)?$');
+
+bool canBeNewAsset(String path) => !_dartSave.hasMatch(path);
+
+Iterable<String> assetNeighbors(String directory) {
+  try {
+    return Directory(directory).listSync(followLinks: false).map((it) => it.path).where(canBeNewAsset);
+  } on FileSystemException {
+    // The directory may have gone away after finding its assets.
+    return const [];
+  }
 }
 
 /// The directories of the assets cover files added next to them.
@@ -79,7 +112,7 @@ String assetFingerprint(AssetPackages packages) {
       '$path:${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
     for (final path in assets) '$path:${fileStamp(File(path))}',
     for (final directory in assets.map((it) => File(it).parent.path).toSet())
-      '$directory/:${Directory(directory).statSync().modified.microsecondsSinceEpoch}',
+      ...(assetNeighbors(directory).toList()..sort()),
   ].join('\n');
 }
 
@@ -88,6 +121,8 @@ String bundledFingerprint() {
   final file = File(_bundledFingerprintPath);
   return file.existsSync() ? file.readAsStringSync() : '';
 }
+
+bool assetsUpToDate(AssetPackages packages) => bundledFingerprint() == assetFingerprint(packages);
 
 const _bundledFingerprintPath = '$outDir/assets.fingerprint';
 
@@ -101,8 +136,7 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
     return false;
   }
   final fingerprintFile = File(_bundledFingerprintPath);
-  final isUpToDate = bundledFingerprint() == assetFingerprint(packages);
-  if (isUpToDate) {
+  if (assetsUpToDate(packages)) {
     return false;
   }
   // flutter test builds the bundle and the native assets before it loads the

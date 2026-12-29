@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
-import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:hottest/src/processors.dart';
@@ -332,9 +331,9 @@ Future<({String? filter, bool restart})> _watchSession(
   if (bundled) {
     stdout.writeln('bundled assets');
   }
-  final assetStamps = {for (final path in assetSources(assets)) File(path).absolute.path: fileStamp(File(path))};
-  final assetFiles = assetStamps.keys.toSet();
+  final assetFiles = {for (final path in assetSources(assets)) File(path).absolute.path};
   final assetDirectories = assetFiles.map((it) => File(it).parent.path).toSet();
+  final neighbors = assetDirectories.expand(assetNeighbors).toSet();
 
   var phase = Stopwatch()..start();
   final testFiles = selectTestFiles(options);
@@ -1115,10 +1114,12 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     // Workers and the asset bundle cache assets, a restart rebundles them.
-    // A new file in an asset directory may be a new asset.
-    final isDart = path.endsWith('.dart');
-    final isAsset = assetFiles.contains(path) || (!isDart && assetDirectories.contains(File(path).parent.path));
-    if (isAsset) {
+    // Ignore temporary files already gone, but keep deletions of known files.
+    if (assetFiles.contains(path) ||
+        neighbors.contains(path) ||
+        canBeNewAsset(path) &&
+            assetDirectories.contains(File(path).parent.path) &&
+            FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) {
       onAssetChange(path);
       return;
     }
@@ -1135,6 +1136,7 @@ Future<({String? filter, bool restart})> _watchSession(
     final directory = withSeparator(File(path).absolute.path);
     final isTestDirectory = knownTests.any((it) => it.startsWith(directory));
     final canBeRead = readReruns.add(path, isStructural: isStructural, isDirectory: isDirectory, eventAt: eventAt);
+    final isDart = path.endsWith('.dart');
     if (isDart || isTestDirectory) {
       final file = File(path).absolute.path;
       if (readReruns.isOfRun(path) && !(changed.contains(file) && !changedInRun.contains(file))) {
@@ -1412,8 +1414,16 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   };
 
-  /// Watches what the tests read, where no watch above does.
   bool isWatchErrorReported = false;
+  void reportWatchError(String directory, Object error) {
+    // Linux limits how many directories a user can watch.
+    if (!isWatchErrorReported) {
+      isWatchErrorReported = true;
+      prompt.log('Can not watch ${_relative(directory)} and maybe more: $error');
+    }
+  }
+
+  /// Watches what the tests read, where no watch above does.
   watchReads = () {
     final directories = <String>{};
     final trees = [
@@ -1439,13 +1449,7 @@ Future<({String? filter, bool restart})> _watchSession(
             .watch(recursive: !Platform.isLinux)
             .listen(
               onChange,
-              // Linux limits how many directories a user can watch.
-              onError: (Object error) {
-                if (!isWatchErrorReported) {
-                  isWatchErrorReported = true;
-                  prompt.log('Can not watch ${_relative(directory)} and maybe more: $error');
-                }
-              },
+              onError: (Object error) => reportWatchError(directory, error),
               // Deleted, it can come back.
               onDone: () => watchedDirectories.remove(directory),
             ),
@@ -1539,11 +1543,10 @@ Future<({String? filter, bool restart})> _watchSession(
       continue;
     }
     subscriptions.add(
-      directory.watch().listen((event) {
-        if (event.path == path || event is FileSystemMoveEvent && event.destination == path) {
-          checkDependenciesSoon();
-        }
-      }),
+      directory
+          .watch()
+          .where(changesPubspec)
+          .listen((_) => checkDependenciesSoon(), onError: (Object error) => reportWatchError(directory.path, error)),
     );
   }
   // In a pub workspace the package's own pubspec sits apart from the lockfile.
@@ -1563,7 +1566,7 @@ Future<({String? filter, bool restart})> _watchSession(
       isEntryIntact &&
       saved.sources.isSettled &&
       changedDependencies().isEmpty &&
-      assetStamps.entries.every((it) => fileStamp(File(it.key)) == it.value);
+      (!sdk.isFlutter || assetsUpToDate(assets));
   final UnchangedFiles unchanged;
   if (options.skipUnchanged && canSave) {
     // A program that a test starts has the other sources as they are now.
@@ -1674,6 +1677,11 @@ String formatWatchOverallState({
     hasFilter: names.isNotEmpty,
   );
 }
+
+/// Linux reports the directory by the path of its first watch, possibly a link.
+bool changesPubspec(FileSystemEvent event) =>
+    baseName(event.path) == 'pubspec.yaml' ||
+    event is FileSystemMoveEvent && baseName(event.destination ?? '') == 'pubspec.yaml';
 
 /// Like `12:16:42`.
 String _timeOfDay() {

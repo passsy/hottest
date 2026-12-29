@@ -99,8 +99,15 @@ Map<String, PackageNode> packageGraph(Map json) {
 ///
 /// In a pub workspace the package config lists the packages of every member,
 /// the graph tells which of them this one reaches.
-bool reaches(Map graphJson, String root, String package) {
-  final packages = {for (final it in (graphJson['packages'] as List).cast<Map>()) it['name'] as String: it};
+bool reaches(Map graphJson, String root, String package) =>
+    dependenciesOf(packagesByName(graphJson), root).contains(package);
+
+Map<String, Map> packagesByName(Map graphJson) => {
+  for (final it in (graphJson['packages'] as List).cast<Map>()) it['name'] as String: it,
+};
+
+/// Only [root] needs its dev dependencies, even in a workspace.
+Iterable<String> dependenciesOf(Map<String, Map> packages, String root) sync* {
   final seen = <String>{};
   final pending = [
     ...(packages[root]?['dependencies'] as List? ?? const []).cast<String>(),
@@ -108,14 +115,11 @@ bool reaches(Map graphJson, String root, String package) {
   ];
   while (pending.isNotEmpty) {
     final name = pending.removeLast();
-    if (name == package) {
-      return true;
-    }
     if (seen.add(name)) {
+      yield name;
       pending.addAll((packages[name]?['dependencies'] as List? ?? const []).cast<String>());
     }
   }
-  return false;
 }
 
 /// FNV-1a, the same in every run, unlike [String.hashCode].
