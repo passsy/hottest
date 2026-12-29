@@ -467,6 +467,8 @@ flutter:
     final same = await _run(fixture, ['--skip-unchanged']);
     expect(same.stdout, contains('nothing to run'), reason: same.combined);
     fixture.write('../kit/images/data.txt', 'edited');
+    // Flutter alone would reuse the bundle for a replacement with an older timestamp.
+    File('${fixture.root}/../kit/images/data.txt').setLastModifiedSync(DateTime(2010));
     final changed = await _run(fixture, ['--skip-unchanged']);
     expect(changed.tests, {'asset': failed}, reason: changed.combined);
     expect(changed.stdout, contains('edited'), reason: changed.combined);

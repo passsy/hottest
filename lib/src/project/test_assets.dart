@@ -144,9 +144,19 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   if (!sdk.isFlutter) {
     return false;
   }
-  final fingerprintFile = File(_bundledFingerprintPath);
   if (assetsUpToDate(packages)) {
     return false;
+  }
+  // Flutter can miss deleted or backdated assets while the manifest exists.
+  // Invalidate the fingerprint first in case the rebuild fails.
+  final fingerprintFile = File(_bundledFingerprintPath);
+  final manifest = File('$testAssetsDirectory/AssetManifest.bin');
+  for (final file in [fingerprintFile, manifest]) {
+    try {
+      file.deleteSync();
+    } on PathNotFoundException {
+      // No previous bundle.
+    }
   }
   // flutter test builds the bundle and the native assets before it loads the
   // test files, so a missing one skips the compile and the tester, and fails
@@ -163,10 +173,8 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
       analysisOptions.writeAsBytesSync(options);
     }
   }
-  // flutter leaves a bundle that is up to date untouched.
-  final bundled = File('$testAssetsDirectory/AssetManifest.bin').existsSync();
   final output = '${result.stdout}\n${result.stderr}';
-  if (!bundled || !output.contains('Does not exist')) {
+  if (!manifest.existsSync() || !output.contains('Does not exist')) {
     throw ProcessException(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode);
   }
   fingerprintFile.parent.createSync(recursive: true);

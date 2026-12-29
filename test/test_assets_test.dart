@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:hottest/src/cli/watch.dart';
@@ -146,6 +147,17 @@ void main() {
     expect(assetsUpToDate(packages), isFalse);
   });
 
+  _assetTest('a failed rebuild invalidates the bundle even after undoing the edit', (packages) async {
+    final manifest = File(_write('$testAssetsDirectory/AssetManifest.bin'));
+    File(_write('$outDir/assets.fingerprint')).writeAsStringSync(assetFingerprint(packages));
+    final pubspec = File('pubspec.yaml')..writeAsStringSync('changed');
+    final missingSdk = Sdk.flutter(Directory.current.uri.resolve('../sdk').toFilePath());
+    await expectLater(ensureTestAssets(missingSdk, packages), throwsA(isA<ProcessException>()));
+    pubspec.writeAsStringSync('a');
+    expect(assetsUpToDate(packages), isFalse);
+    expect(manifest.existsSync(), isFalse);
+  });
+
   _assetTest('counts pubspecs and the lockfile by content', (packages) {
     for (final path in ['pubspec.yaml', 'pubspec.lock', '../kit/pubspec.yaml']) {
       final file = File(path);
@@ -169,16 +181,16 @@ String _write(String path) {
   return file.path;
 }
 
-void _assetTest(String description, void Function(AssetPackages) body) {
+void _assetTest(String description, FutureOr<void> Function(AssetPackages) body) {
   test(description, () {
     final temp = Directory.systemTemp.createTempSync('hottest_assets_');
     addTearDown(() => temp.deleteSync(recursive: true));
     final app = Directory('${temp.path}/app')..createSync();
-    IOOverrides.runWithIOOverrides(() {
+    return IOOverrides.runWithIOOverrides(() {
       for (final path in ['pubspec.yaml', 'pubspec.lock', '../kit/pubspec.yaml', 'packages/local/a.txt']) {
         _write(path);
       }
-      body(_packages());
+      return body(_packages());
     }, _Project(app));
   });
 }
