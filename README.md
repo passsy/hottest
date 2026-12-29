@@ -452,7 +452,7 @@ If a worker crashes, hits since its last successful snapshot can be lost.
 
 ### Skipping what already passed
 
-With `--skip-unchanged`, hottest leaves out a test file when all its selected tests passed or were skipped and nothing they use has changed since.
+With `--skip-unchanged`, hottest leaves out a test file when exactly its selected tests ran together, all passed or were skipped, and nothing they use has changed since.
 
 ```
 running 4 test files: 3 changed, 1 failed before
@@ -463,8 +463,8 @@ running 4 test files: 3 changed, 1 failed before
 - If a test starts another Dart program, hottest checks every Dart source in the project and follows its imports into path dependencies. It follows symlinks to other places in there and ignores those to pub packages and Flutter SDKs. It includes a `*_test.dart` file only if another source names it. If hottest can't read a project directory or a symlink leads elsewhere, the test runs again.
 - Failed and flaky tests run again. A flaky test passed on retry and counts as flaky in the summary. Tests marked `skip` stay skipped. If nothing needs to run, hottest says so and returns 0.
 - A file always runs if two tests have the same name or if hottest finds a call to `Isolate.run` or `compute` in the file or its imports. A new isolate doesn't report the files it reads.
-- Paths and `--name` still select tests. With `--watch`, hottest uses saved results at startup and after each restart. Enter and hot reload rerun tests without consulting saved results. Ctrl+C keeps the results of files that finished.
-- Hottest remembers up to five states of a test file, so taking a change back can save a run. Bundled assets count by their time, so the tests run again when git writes them anew.
+- Paths and `--name` still select tests. Tests of a file can depend on each other, so a pass with `--name` doesn't count for the whole file, nor the other way round. With `--watch`, hottest uses saved results at startup and after each restart. Enter and hot reload rerun tests without consulting saved results. Ctrl+C keeps the results of files that finished.
+- Hottest remembers up to five results of a test file, each for one state of its files and one selection of its tests, so taking a change back can save a run. Bundled assets count by their time, so the tests run again when git writes them anew.
 - When a source changes during a run, the last line says so. If a test file that ran before no longer compiles, hottest stops before running tests. With `--watch`, it reports the error and runs the files that compile.
 - `--file-reporter` reports only the current run. It leaves out reused results, so the report contains no tests when nothing runs.
 
