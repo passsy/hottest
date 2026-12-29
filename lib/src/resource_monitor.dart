@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
@@ -583,9 +584,9 @@ double? macCpuCoresFromTickDelta({
   return (dActive / dTotal).clamp(0.0, 1.0) * processors;
 }
 
-String? _readFileOrNull(String path) {
+String? _readFileOrNull(String path, {Encoding encoding = utf8}) {
   try {
-    return File(path).readAsStringSync();
+    return File(path).readAsStringSync(encoding: encoding);
   } on FileSystemException {
     return null;
   }
@@ -641,13 +642,15 @@ final _macSysctlByName = DynamicLibrary.process()
 final double _macTicksToMs = _readMacTicksToMs();
 
 double _readMacTicksToMs() {
+  // Apple Silicon uses a 24 MHz counter, Intel Macs count nanoseconds.
+  final fallback = Abi.current() == Abi.macosArm64 ? 1 / 24000 : 1e-6;
   final buf = _macMalloc(8).cast<Uint32>();
   if (buf == nullptr) {
-    return 1e-6;
+    return fallback;
   }
   try {
     if (_machTimebaseInfo(buf) != 0 || buf[1] == 0) {
-      return 1e-6;
+      return fallback;
     }
     return buf[0] / (buf[1] * 1e6);
   } finally {
@@ -1143,7 +1146,7 @@ int? processMemoryBytes(int processId) {
 
 int? _linuxClockTicks;
 int? _linuxPageSize;
-bool? _linuxHasTaskChildren;
+final _linuxHasTaskChildren = File('/proc/$pid/task/$pid/children').existsSync();
 
 void _initLinuxSysconf() {
   if (_linuxClockTicks != null && _linuxPageSize != null) {
@@ -1166,48 +1169,41 @@ void _initLinuxSysconf() {
 
   _linuxClockTicks ??= query('CLK_TCK', 100);
   _linuxPageSize ??= query('PAGESIZE', 4096);
-  _linuxHasTaskChildren ??= File('/proc/$pid/task/$pid/children').existsSync();
 }
 
-ProcessTreeEntry? _readLinuxTreeStat(int processId) {
-  final raw = _readFileOrNull('/proc/$processId/stat');
-  return raw == null
-      ? null
-      : parseProcPidTreeStat(raw, clockTicksPerSecond: _linuxClockTicks!, pageSizeBytes: _linuxPageSize!);
+ProcessTreeEntry? _readLinuxTreeStat(int processId, {String procRoot = '/proc'}) {
+  // Process names can contain arbitrary bytes.
+  final raw = _readFileOrNull('$procRoot/$processId/stat', encoding: latin1);
+  if (raw == null) {
+    return null;
+  }
+  return parseProcPidTreeStat(raw, clockTicksPerSecond: _linuxClockTicks!, pageSizeBytes: _linuxPageSize!);
 }
 
-List<int> _linuxTaskChildren(int processId) {
-  final result = <int>[];
+List<int> _linuxTaskChildren(int processId, String procRoot) {
   try {
-    for (final entry in Directory('/proc/$processId/task').listSync(followLinks: false)) {
-      final raw = _readFileOrNull('${entry.path}/children');
-      if (raw == null) {
-        continue;
-      }
-      final trimmed = raw.trim();
-      if (trimmed.isEmpty) {
-        continue;
-      }
-      for (final token in trimmed.split(RegExp(r'\s+'))) {
-        final child = int.tryParse(token);
-        if (child != null && child > 0) {
-          result.add(child);
-        }
-      }
-    }
+    return Directory('$procRoot/$processId/task')
+        .listSync(followLinks: false)
+        .map((entry) => _readFileOrNull('${entry.path}/children'))
+        .nonNulls
+        .expand((raw) => raw.split(RegExp(r'\s+')))
+        .map(int.tryParse)
+        .nonNulls
+        .where((child) => child > 0)
+        .toList();
   } on FileSystemException {
     // Process exited mid-walk.
+    return const [];
   }
-  return result;
 }
 
 /// Parent PID of every process, for kernels without CONFIG_PROC_CHILDREN.
-Map<int, int> _scanLinuxParents() {
+Map<int, int> _scanLinuxParents(String procRoot) {
   final parentByPid = <int, int>{};
   try {
-    for (final entry in Directory('/proc').listSync(followLinks: false)) {
-      final processId = int.tryParse(entry.path.substring('/proc/'.length));
-      final parentPid = processId == null ? null : _readLinuxTreeStat(processId)?.ppid;
+    for (final entry in Directory(procRoot).listSync(followLinks: false)) {
+      final processId = int.tryParse(entry.path.substring(procRoot.length + 1));
+      final parentPid = processId == null ? null : _readLinuxTreeStat(processId, procRoot: procRoot)?.ppid;
       if (processId != null && parentPid != null) {
         parentByPid[processId] = parentPid;
       }
@@ -1216,6 +1212,27 @@ Map<int, int> _scanLinuxParents() {
     // Without the list only the workers themselves are counted.
   }
   return parentByPid;
+}
+
+/// Samples Linux workers using the task children files or a full procfs scan.
+List<ProcessStat> sampleLinuxProcessTrees(
+  List<int> pids, {
+  required Set<int> includeDescendantsOf,
+  required bool hasTaskChildren,
+  String procRoot = '/proc',
+}) {
+  _initLinuxSysconf();
+  Iterable<int> Function(int pid) childrenOf = (pid) => _linuxTaskChildren(pid, procRoot);
+  if (includeDescendantsOf.isNotEmpty && !hasTaskChildren) {
+    final scanned = _childrenByParent(_scanLinuxParents(procRoot));
+    childrenOf = (pid) => scanned[pid] ?? const [];
+  }
+  return sampleProcessTrees(
+    pids,
+    includeDescendantsOf: includeDescendantsOf,
+    read: (pid) => _readLinuxTreeStat(pid, procRoot: procRoot),
+    childrenOf: childrenOf,
+  );
 }
 
 Future<List<ProcessStat>> _readProcessStats(
@@ -1245,17 +1262,10 @@ Future<List<ProcessStat>> _readProcessStats(
     );
   }
   if (Platform.isLinux) {
-    _initLinuxSysconf();
-    Iterable<int> Function(int pid) childrenOf = _linuxTaskChildren;
-    if (includeDescendantsOf.isNotEmpty && !_linuxHasTaskChildren!) {
-      final scanned = _childrenByParent(_scanLinuxParents());
-      childrenOf = (pid) => scanned[pid] ?? const [];
-    }
-    final stats = sampleProcessTrees(
+    final stats = sampleLinuxProcessTrees(
       pids,
       includeDescendantsOf: includeDescendantsOf,
-      read: _readLinuxTreeStat,
-      childrenOf: childrenOf,
+      hasTaskChildren: _linuxHasTaskChildren,
     );
     if (stats.isNotEmpty) {
       return stats;
