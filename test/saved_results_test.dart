@@ -79,6 +79,18 @@ class TestProcess {
     expect(project.check().files, isEmpty);
   });
 
+  for (final (source, isReusable) in [(_startsProgram, false), ('void main() {}', true)]) {
+    test('a new source during the run counts for ${isReusable ? 'no ordinary test' : 'a started program'}', () {
+      final project = _project(source);
+      project.write('bin/tool.dart', 'void main() {}');
+      final run = project.load();
+      project.write('tool/new.dart', 'const it = 1;');
+      project.record(run, {0: _pass});
+      project.file('tool/new.dart').deleteSync();
+      expect(project.check().files, isReusable ? [_file] : isEmpty);
+    });
+  }
+
   for (final call in ["Isolate.run(() => read('data.txt'))", "compute<String, String>(read, 'data.txt')"]) {
     test('a read inside $call cannot be reused', () {
       final project = _project("import 'helper.dart';");

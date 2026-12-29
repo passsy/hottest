@@ -248,7 +248,8 @@ class SavedResults {
     required _ReadHashes nowDeclared,
   }) {
     final before = _ReadHashes(roots, known: now);
-    final hasChanged = sources.changed().isNotEmpty;
+    // Only looked at when a test starts a program.
+    late final haveProgramsChanged = sources.haveProgramsChanged();
     // Another hottest can have saved other files meanwhile.
     _load();
     // Whatever was known of the files as they are now no longer holds.
@@ -263,7 +264,7 @@ class SavedResults {
       }
       final ran = tests.where(results.containsKey).toSet();
       final fingerprint = fingerprintOf(file);
-      if (fingerprint == null || (hasChanged && this.sources.startsProgram(_rootsOf(file)))) {
+      if (fingerprint == null || (this.sources.startsProgram(_rootsOf(file)) && haveProgramsChanged)) {
         // The program compiled its sources later than the tests.
         forget(file);
         continue;
@@ -757,6 +758,9 @@ class SourceHashes {
   /// when some can't be found.
   int? _programs = 0;
 
+  /// The files that [_programs] is of.
+  Set<String> _programFiles = const {};
+
   /// Those that the program can have in another state than the hashes tell.
   final _outdated = <String>{};
 
@@ -818,6 +822,7 @@ class SourceHashes {
     _readAll(paths);
     if (_sources.values.any((it) => it.startsProgram)) {
       final all = _dartFiles(_project);
+      _programFiles = {...?all};
       _readAll(all ?? const []);
       _namedBy.clear();
       for (final MapEntry(key: path, value: source) in _sources.entries) {
@@ -859,6 +864,13 @@ class SourceHashes {
     for (final MapEntry(key: path, value: it) in _sources.entries)
       if (fileStamp(File(path)) != it.stamp) path,
   };
+
+  /// Whether a program that starts now can have other sources than the hashes
+  /// tell. A new file has no stamp yet, and nobody may watch its directory.
+  bool haveProgramsChanged() {
+    final all = _dartFiles(_project);
+    return all == null || all.length != _programFiles.length || !_programFiles.containsAll(all) || changed().isNotEmpty;
+  }
 
   _Source _read(String path) {
     final stamp = fileStamp(File(path));
