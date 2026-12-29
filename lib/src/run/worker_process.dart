@@ -228,9 +228,6 @@ class Worker {
   /// `TEARING_DOWN` until `TORN_DOWN`.
   String? _tearingDown;
 
-  /// The files whose tests or tearDownAll still run in it, or did when it ended.
-  Set<String> get openFiles => {?_tearingDown, ?previousFile, ?lastFile};
-
   /// The file whose tearDownAll runs, null when none does.
   String? get tearingDown => _tearingDown;
 
@@ -267,7 +264,7 @@ class Worker {
         await kill();
       },
     );
-    lastFile = previousFile = null;
+    lastFile = null;
     return !timedOut;
   }
 
@@ -341,10 +338,6 @@ class Worker {
   /// The file of the last test sent to this worker.
   String? lastFile;
 
-  /// The file before [lastFile], until its tearDownAll ran or
-  /// that has a result.
-  String? previousFile;
-
   /// Where to note when a tearDownAll runs, which can be while the next file
   /// waits for this worker.
   FileRunWindows? windows;
@@ -397,6 +390,7 @@ class Worker {
         final declarations = [
           for (final test in (map['tests'] as List).cast<Map>())
             (
+              file: test['file'] as String,
               name: test['name'] as String,
               url: test['url'] as String?,
               line: test['line'] as int?,
@@ -421,9 +415,6 @@ class Worker {
         }
       case 'RESULT':
         final map = payload as Map;
-        if (map['notRun'] != true) {
-          previousFile = null;
-        }
         if (profileDirectory != null && map['startUs'] is int && map['endUs'] is int) {
           final startNs = (map['startUs']! as int) * 1000;
           final endNs = (map['endUs']! as int) * 1000;
@@ -509,9 +500,6 @@ class Worker {
       case 'TORN_DOWN':
         if (_tearingDown case final file?) {
           windows?.endFile(file);
-        }
-        if (_tearingDown == previousFile) {
-          previousFile = null;
         }
         _tearingDown = null;
       case 'DRAIN_ISOLATE':

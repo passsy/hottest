@@ -42,6 +42,14 @@ void main() {
     final second = await _package('${temp.path}/second');
 
     await _hottest(first, cache);
+    for (final name in ['entry', 'worker', 'hybrid', 'reads']) {
+      final source = File('${first.path}/build/hottest/$name.dart').readAsLinesSync();
+      expect(source.take(3), contains('// ignore_for_file: type=lint, unused_import'), reason: name);
+    }
+    expect(
+      File('${first.path}/build/hottest/entry.dart').readAsStringSync(),
+      contains('(Future<void> Function() main) async => main()'),
+    );
 
     expect(await _hottest(second, cache), contains('compile (from ~/.cache)'));
   }, timeout: const Timeout(Duration(minutes: 3)));

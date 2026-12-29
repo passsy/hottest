@@ -215,11 +215,15 @@ void _noteReads(Iterable<String> sources, {required bool declaring}) {
     return;
   }
   final (:reads, :isComplete) = recorder.take();
-  if (reads.isEmpty && isComplete) {
+  final reusable = recorder.canReuse && IOOverrides.current == recorder;
+  if (reads.isEmpty && isComplete && reusable) {
     return;
   }
   for (final source in sources) {
-    _addReads(source, reads, isComplete: isComplete, declaring: declaring);
+    _reads.add({
+      ..._readsMessage(source, reads, isComplete: isComplete, declaring: declaring),
+      if (!reusable) 'unsupported': true,
+    });
   }
 }
 
@@ -877,6 +881,7 @@ Future<void> declareFile(
   );
   _declaringFile = path;
   // What the worker itself read before.
+  _recorder?.canReuse = true;
   _recorder?.take();
   try {
     // Not the binding's mock, which may only print in a test: a
@@ -1383,7 +1388,12 @@ Future<void> _runWorker(
       'pid': pid,
       'tests': [
         for (final t in tests)
-          if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},
+          {
+            'file': _fileOf(t.groups),
+            'name': t.name,
+            'timeoutMs': _timeoutMs(t.test),
+            if (_locate) ..._location(t.test, _fileOf(t.groups)!),
+          },
         for (final tests in _engineTests.values) ...tests,
       ],
       'undeclarable': _undeclarable,
@@ -1763,17 +1773,11 @@ Future<void> _runWorker(
   exit(0);
 }
 
-/// The [name] of [test] and where its file declares it.
-///
-/// The file is the first word of the name. The declaration is the first
-/// frame of the declaring stack trace in that file.
-Map<String, Object?> _describe(Test test, String name) {
-  final file = name.split(' ').first;
+/// The first frame in the file that declares the test.
+Map<String, Object?> _location(Test test, String file) {
   final frames = test.trace?.frames ?? const [];
   final declaration = frames.where((it) => it.uri.path.endsWith('/$file')).firstOrNull;
   return {
-    'name': name,
-    'timeoutMs': _timeoutMs(test),
     if (declaration != null) ...{
       'url': declaration.uri.toString(),
       'line': declaration.line,

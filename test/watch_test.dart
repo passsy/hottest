@@ -2,11 +2,13 @@
 @Timeout.factor(4)
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
+import 'src/hottest_binary.dart';
 
 /// End-to-end tests of `hottest --watch` under file isolation: a saved
 /// change hot reloads into the workers, the tests run again on the new code,
@@ -38,6 +40,19 @@ void main() {
     }
     await watch.next('Watching ');
 
+    // A one-shot run prints its own errors and leaves the watch's logs alone.
+    final result = await Process.run(
+      Platform.resolvedExecutable,
+      [...await HottestBinary.command, '--name=b'],
+      workingDirectory: fixture.root,
+      environment: fixture.localEnvironment,
+      includeParentEnvironment: false,
+      stdoutEncoding: utf8,
+    );
+    expect(result.exitCode, 1, reason: '${result.stderr}');
+    expect(result.stdout, allOf(contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))));
+    expect(File('${fixture.root}/$path').readAsStringSync(), contains('Expected: <2>'));
+
     fixture.write('lib/a.dart', 'int a() => 3;\nint b() => 2;\n');
     await watch.next('fixed: 1 in test/a_test.dart');
     await watch.next('still failing: 1 in test/a_test.dart');
@@ -48,6 +63,21 @@ void main() {
     await watch.next('done: compile failed');
     expect(await watch.quit(), 0, reason: watch.log);
     await watch.next('  stopped');
+  });
+
+  test('--live=log prints the errors of a failure too', () async {
+    final fixture = await Fixture.dart('hottest_watch_log_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/a_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('a', () => expect(1, 2));
+''');
+    final watch = await fixture.watch(['--workers=1', '--live=log']);
+    await watch.next('✗ test/a_test.dart:2 "a"');
+    await watch.next('  Expected: <2>');
+    await watch.next('  build/hottest/failures/');
+    await watch.next('  done: ');
+    expect(await watch.quit(), 0, reason: watch.log);
   });
 
   test('in a pipe, tests with the same name count each', () async {

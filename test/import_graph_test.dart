@@ -97,6 +97,7 @@ void main() {
     for (final source in [
       "import 'dart:io';\nProcess.run('git', ['status']);",
       'Isolate.spawn(work, 1);',
+      'await compute(twice, 2);',
       'Process.runSync(\n  "git", []);',
     ]) {
       expect(startsDartProgram(source), isFalse, reason: source);

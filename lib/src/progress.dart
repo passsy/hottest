@@ -7,9 +7,9 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:hottest/src/live_timeline.dart';
-import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -20,7 +20,7 @@ abstract interface class Progress {
   void queued(PoolId pool, int count, Duration expected, int workers);
 
   /// [worker] started the test [name] of [file].
-  void started(WorkerId worker, String file, String name, {Duration expected = Duration.zero});
+  void started(WorkerId worker, String file, String name, {required Duration expected});
 
   /// [worker] does [what] with [file], which is no test.
   void busy(WorkerId worker, String file, String what);
@@ -78,7 +78,7 @@ abstract interface class Progress {
 Progress createProgress({required int workers, bool timeline = false, bool watch = false}) {
   if (!isInteractiveTerminal()) {
     if (watch || printsShortLog) {
-      return ShortLogProgress(stdout, known: watch ? knownFailures : null);
+      return ShortLogProgress(stdout, known: watch ? knownFailures : null, printsErrors: !printsShortLog);
     }
     return LogProgress(stdout);
   }
@@ -90,14 +90,23 @@ Progress createProgress({required int workers, bool timeline = false, bool watch
 /// `--live=log`: print the log of CI also elsewhere.
 bool printsLog = false;
 
-/// Whether a script or coding agent reads the output, as it is no terminal and
-/// no CI runs.
-bool get printsShortLog => !printsLog && !isInteractiveTerminal() && !Platform.environment.containsKey('CI');
+// Some CI systems set only their own marker. Their logs must include the
+// errors, as the machine with the failure files can be gone after the job.
+final _onCI = const [
+  'CI',
+  'TF_BUILD',
+  'TEAMCITY_VERSION',
+  'JENKINS_URL',
+  'CODEBUILD_BUILD_ID',
+].any(Platform.environment.containsKey);
+
+/// A local script or coding agent reads the redirected output.
+bool get printsShortLog => !printsLog && !stdout.hasTerminal && !_onCI;
 
 /// A human watches: stdout is a terminal that understands ANSI escapes,
 /// no CI runs, and `--live=log` didn't ask for the log.
 bool isInteractiveTerminal() {
-  return !printsLog && stdout.hasTerminal && stdout.supportsAnsiEscapes && !Platform.environment.containsKey('CI');
+  return !printsLog && stdout.hasTerminal && stdout.supportsAnsiEscapes && !_onCI;
 }
 
 /// The result of a run in one line, colored for a terminal.
@@ -137,6 +146,9 @@ String resultBeforeReruns({
 
 /// A test name in quotes, to tell it from the text around it.
 String quoteTestName(String name) => '"$name"';
+
+String _indentError(String error) =>
+    error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n');
 
 /// The log of CI, where nothing redraws in place.
 ///
@@ -287,7 +299,7 @@ class LogProgress implements Progress {
 
   void printErrors(List<String> errors) {
     for (final error in errors) {
-      message(error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n'));
+      message(_indentError(error));
     }
   }
 
@@ -334,17 +346,22 @@ class LogProgress implements Progress {
 
 /// The log in a pipe or file, which scripts and coding agents read.
 ///
-/// A failure is its name and its log file, which has the errors and output, or
-/// its errors when it has no log file. Counts come only every thirty seconds.
-/// The end of a run is up to the caller, `--watch` says `done:`.
+/// A failure is its name and its log file, which has the errors and output,
+/// and also its errors when it has no log file or [printsErrors] is true.
+/// Counts come only every thirty seconds. The end of a run is up to the
+/// caller, `--watch` says `done:`.
 class ShortLogProgress extends LogProgress {
-  ShortLogProgress(super._out, {super.now, KnownFailures? known})
+  ShortLogProgress(super._out, {super.now, KnownFailures? known, this.printsErrors = false})
     : _known = known ?? KnownFailures(),
       super(
         interval: const Duration(seconds: 30),
         slowAfter: const Duration(seconds: 30),
         slowEvery: const Duration(seconds: 30),
       );
+
+  /// Print the errors also when a log file has them, as the reader may be on
+  /// another machine.
+  final bool printsErrors;
 
   /// A test that always takes long is no news.
   @override
@@ -439,10 +456,11 @@ class ShortLogProgress extends LogProgress {
   void reportFailure(String file, String name, Duration took, List<String> errors, String? failureLog) {
     final line = lineInFile(file, errors);
     message('✗ $file${line == null ? '' : ':$line'} ${quoteTestName(name)} (${formatDuration(took)})');
+    if (printsErrors || failureLog == null) {
+      printErrors(errors);
+    }
     if (failureLog != null) {
       message('  $failureLog');
-    } else {
-      printErrors(errors);
     }
   }
 
@@ -501,11 +519,11 @@ class KnownFailures {
 
   /// Drops failures for tests that are no longer declared, but for those of
   /// [unloaded] files, which can load again.
-  void retainTests(List<String> names, {Set<String> unloaded = const {}}) {
+  void retainTests(List<Declaration> tests, {Set<String> unloaded = const {}}) {
     final declared = <String, Set<String>>{};
-    for (final fullName in testKeys(names)) {
-      final (file, name) = splitTestName(fullName);
-      (declared[file] ??= {}).add(name);
+    final occurrences = nameOccurrences([for (final test in tests) test.name]);
+    for (final (index, test) in tests.indexed) {
+      (declared[test.file] ??= {}).add(testKey(test.testName, occurrences[index]));
     }
     byFile.removeWhere((file, failed) {
       if (unloaded.contains(file)) {
@@ -790,7 +808,9 @@ class LiveProgress implements Progress {
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
       final header = '$_red✗$_reset $_dim$file$_reset ${quoteTestName(name)} $_dim(${formatDuration(took)})$_reset';
-      message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
+      message(
+        [header, if (failureLog != null) '  $_dim$failureLog$_reset' else ...errors.map(_indentError)].join('\n'),
+      );
     }
   }
 

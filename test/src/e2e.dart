@@ -368,16 +368,21 @@ void main() => test('none', () {
     return ['-c', _terminal, Platform.resolvedExecutable, ..._command(args)];
   }
 
-  /// Without CI, which makes hottest print as if there was no terminal.
-  Map<String, String> get _terminalEnvironment => {...environment, 'TERM': 'xterm-256color'}..remove('CI');
+  /// A local run even when the tests run on CI.
+  Map<String, String> get localEnvironment => environment
+    ..removeWhere(
+      (key, _) => const {'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL', 'CODEBUILD_BUILD_ID'}.contains(key),
+    );
+
+  Map<String, String> get _terminalEnvironment => {...localEnvironment, 'TERM': 'xterm-256color'};
 
   /// Runs hottest once in a terminal, which Windows can't.
-  Future<({int exitCode, String output})> runInTerminal(List<String> args) async {
+  Future<({int exitCode, String output})> runInTerminal(List<String> args, {String term = 'xterm-256color'}) async {
     final result = await Process.run(
       'python3',
       _terminalCommand(args),
       workingDirectory: root,
-      environment: _terminalEnvironment,
+      environment: {...localEnvironment, 'TERM': term},
       includeParentEnvironment: false,
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
@@ -388,20 +393,13 @@ void main() => test('none', () {
   /// Starts `hottest --watch` with [args], killed at the end of the test.
   ///
   /// Windows can't run it [inTerminal].
-  Future<WatchSession> watch(List<String> args, {bool inTerminal = false}) {
-    return start(['--watch', ...args], inTerminal: inTerminal);
-  }
-
-  /// Starts hottest with [args], killed at the end of the test.
-  ///
-  /// Windows can't run it [inTerminal].
-  Future<WatchSession> start(List<String> args, {bool inTerminal = false}) async {
+  Future<WatchSession> watch(List<String> args, {bool inTerminal = false}) async {
     final process = await Process.start(
       inTerminal ? 'python3' : Platform.resolvedExecutable,
-      inTerminal ? _terminalCommand(args) : _command(args),
+      inTerminal ? _terminalCommand(['--watch', ...args]) : _command(['--watch', ...args]),
       workingDirectory: root,
-      environment: inTerminal ? _terminalEnvironment : environment,
-      includeParentEnvironment: !inTerminal,
+      environment: inTerminal ? _terminalEnvironment : localEnvironment,
+      includeParentEnvironment: false,
     );
     final session = WatchSession._(process, this);
     addTearDown(session._kill);

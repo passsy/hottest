@@ -68,6 +68,18 @@ void main() {
     expect(reads, [(ReadKind.path, '$root/.tool/config')]);
   });
 
+  test('only operations clearly outside the roots allow reuse', () {
+    final recorder = ReadRecorder(['/work/app']);
+    recorder.note(ReadKind.list, '/work/app-temp');
+    expect(recorder.canReuse, isTrue);
+    recorder.note(ReadKind.list, '/work/app-temp/../app');
+    expect(recorder.canReuse, isFalse);
+    for (final path in ['', 'relative', '/work/app', '/work/app/data']) {
+      final inside = ReadRecorder(['/work/app'])..note(ReadKind.list, path);
+      expect(inside.canReuse, isFalse, reason: path);
+    }
+  });
+
   test('ignores outside absolute paths on Windows too', () {
     final recorder = ReadRecorder([r'C:\work\app'], isWindows: true);
     for (int i = 0; i < 25000; i++) {

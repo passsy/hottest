@@ -5,7 +5,6 @@ import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/run_once.dart';
 import 'package:hottest/src/cli/update.dart';
 import 'package:hottest/src/cli/watch.dart';
-import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
 import 'package:hottest/src/embedded_sources.dart';
 import 'package:hottest/src/progress.dart';
@@ -46,9 +45,9 @@ Select tests
   --shard-index=<i>             and run shard i, from 0.
   --test-randomize-ordering-seed=<n|random>
                                 Shuffle the tests with this seed.
-  --skip-unchanged              Leave out test files whose tests all passed in an
-                                earlier run and that use no file that changed
-                                since. Failed tests always run again.
+  --skip-unchanged              Reuse passed and skipped tests in unchanged files.
+                                Failed and flaky tests always run again.
+                                Not with --coverage, --total-shards or a seed.
 
 Run
   --watch                       Keep running: hot reload saved files and rerun.
@@ -157,10 +156,6 @@ Future<void> runHottest(List<String> args) async {
   } on UsageException catch (error) {
     stderr.writeln(error.message);
     exit(64);
-  } on CompileError catch (error) {
-    // The stack trace of hottest would only hide it.
-    stderr.writeln('$error\ncompile failed, no test ran');
-    exit(1);
   }
 }
 

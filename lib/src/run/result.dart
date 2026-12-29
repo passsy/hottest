@@ -4,7 +4,21 @@ import 'package:hottest/src/test_report.dart';
 /// A test and where its file declares it, when known.
 ///
 /// [timeoutMs] is when the test's own timeout fails it, null without one.
-typedef Declaration = ({String name, String? url, int? line, int? column, int? timeoutMs});
+typedef Declaration = ({String file, String name, String? url, int? line, int? column, int? timeoutMs});
+
+extension TestIdentity on Declaration {
+  String get testName => name.substring(file.length + 1);
+}
+
+/// The same address workers use to run a test.
+typedef TestId = ({String file, int position});
+
+List<TestId> testIds(List<Declaration> tests) {
+  final counts = <String, int>{};
+  return [
+    for (final test in tests) (file: test.file, position: counts.update(test.file, (i) => i + 1, ifAbsent: () => 0)),
+  ];
+}
 
 /// The tests a worker declared.
 ///
