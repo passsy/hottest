@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
@@ -10,12 +11,14 @@ import 'package:hottest/src/windows_resources.dart';
 enum MemoryPressure { normal, warn, critical }
 
 /// One point-in-time CPU and RAM sample across the coordinator, all live
-/// worker processes, and (when available) total system CPU.
+/// worker processes, and (when available) total system CPU. Worker figures
+/// include subprocesses. Coordinator figures cover only the coordinator.
 class ResourceSample {
   const ResourceSample({
     required this.tMs,
     required this.cpuCores,
     required this.rssBytes,
+    required this.workerOwnRssBytes,
     required this.coordinatorCpuCores,
     required this.coordinatorRssBytes,
     required this.workers,
@@ -29,12 +32,17 @@ class ResourceSample {
   /// Milliseconds since the test run started.
   final int tMs;
 
-  /// Sum of active CPU cores across all live workers during this interval.
+  /// Sum of active CPU cores across all live workers and their subprocesses
+  /// during this interval.
   final double cpuCores;
 
-  /// Sum of worker memory in bytes. Use footprint on macOS, the larger
-  /// of private commit and working set on Windows, and RSS elsewhere.
+  /// Sum of worker memory in bytes, including their subprocesses. Use
+  /// footprint on macOS, the larger of private commit and working set on
+  /// Windows, and RSS elsewhere. See [workerOwnRssBytes] for recycling.
   final int rssBytes;
+
+  /// Combined memory of the workers alone, for recycling.
+  final int workerOwnRssBytes;
 
   /// Active CPU cores used by the hottest coordinator process.
   final double coordinatorCpuCores;
@@ -42,7 +50,8 @@ class ResourceSample {
   /// Coordinator memory measured like [rssBytes].
   final int coordinatorRssBytes;
 
-  /// Per-worker CPU cores and memory bytes, keyed by worker id.
+  /// Per-worker CPU cores and memory bytes, including each worker's
+  /// subprocesses, keyed by worker id.
   final Map<int, ({double cpuCores, int rssBytes})> workers;
 
   /// Total active CPU cores across the entire machine (or container cgroup)
@@ -116,8 +125,13 @@ class TestTimelineEntry {
   };
 }
 
-/// Raw OS sample of one process.
-typedef ProcessStat = ({int pid, int rssBytes, double pcpu, int cpuTimeMs});
+/// Raw OS sample of one process (or a worker and all of its descendant processes).
+typedef ProcessStat = ({int pid, int rssBytes, int ownRssBytes, double pcpu, int cpuTimeMs});
+
+/// Raw OS sample of one process within a process tree, separating its own CPU
+/// time from the CPU time rolled up from reaped children. [ppid] is null where
+/// the OS call does not report it (macOS).
+typedef ProcessTreeEntry = ({int? ppid, int ownCpuMs, int childCpuMs, int rssBytes});
 
 /// Abstracts OS CPU, process, and memory reads so [ResourceMonitor] can be
 /// driven deterministically in unit tests and full scaling simulations.
@@ -126,14 +140,18 @@ abstract interface class ResourceSampler {
   int? systemMemoryBytes();
   int? memoryHeadroomBytes({MemoryPressure? pressure});
   MemoryPressure? memoryPressure();
-  Future<List<ProcessStat>> processStats(List<int> pids);
-  int processMemoryBytes(ProcessStat stat);
+
+  /// Samples each PID in [pids]. For PIDs in [includeDescendantsOf], aggregates
+  /// CPU time and memory across the process and all of its descendants (e.g.
+  /// subprocesses spawned by tests).
+  Future<List<ProcessStat>> processStats(List<int> pids, {Set<int> includeDescendantsOf = const {}});
 }
 
 class _OsResourceSampler implements ResourceSampler {
   _OsResourceSampler({required int processors}) : _systemCpu = _SystemCpuSampler(processors: processors);
 
   final _SystemCpuSampler _systemCpu;
+  final WindowsProcessTrees _windowsTrees = WindowsProcessTrees();
 
   @override
   double? systemCpuCores(int tMs) => _systemCpu.sample(tMs);
@@ -148,11 +166,8 @@ class _OsResourceSampler implements ResourceSampler {
   MemoryPressure? memoryPressure() => currentMemoryPressure();
 
   @override
-  Future<List<ProcessStat>> processStats(List<int> pids) => _readProcessStats(pids);
-
-  @override
-  int processMemoryBytes(ProcessStat stat) =>
-      Platform.isMacOS ? macFootprintBytes(stat.pid) ?? stat.rssBytes : stat.rssBytes;
+  Future<List<ProcessStat>> processStats(List<int> pids, {Set<int> includeDescendantsOf = const {}}) =>
+      _readProcessStats(pids, includeDescendantsOf, _windowsTrees);
 }
 
 /// Periodically samples CPU core usage and memory of the coordinator,
@@ -190,7 +205,7 @@ class ResourceMonitor {
   /// Display-only monitoring needs just the latest sample.
   final bool keepHistory;
   final List<ResourceSample> samples = [];
-  final Map<int, ({int tMs, int cpuTimeMs})> _prev = {};
+  final Map<int, ({int? workerId, int tMs, int cpuTimeMs, bool dropped})> _prev = {};
   final List<({int tMs, double cores})> _recentSystemCpu = [];
 
   Timer? _timer;
@@ -234,37 +249,55 @@ class ResourceMonitor {
     final tMs = _nowMs();
     final systemMemory = sampleMemory ? _sampler.systemMemoryBytes() : null;
     final rawSystemCpu = _sampler.systemCpuCores(tMs);
-    final stats = await _sampler.processStats(pids);
+    final workerPids = workersByPid.keys.toSet();
+    final stats = await _sampler.processStats(pids, includeDescendantsOf: workerPids);
     if (stats.isEmpty) {
       return;
     }
     var totalCpu = 0.0;
     var totalRss = 0;
+    var workerOwnRss = 0;
     var coordinatorCpu = 0.0;
     var coordinatorRss = 0;
     final perWorker = <int, ({double cpuCores, int rssBytes})>{};
     for (final stat in stats) {
-      final bytes = _sampler.processMemoryBytes(stat);
-      final previous = _prev[stat.pid];
+      final bytes = stat.rssBytes;
+      final workerId = workersByPid[stat.pid];
+      var previous = _prev[stat.pid];
+      if (previous?.workerId != workerId) {
+        // The OS gave the PID of an exited worker to a new one.
+        previous = null;
+      }
+      final dropped = previous != null && stat.cpuTimeMs < previous.cpuTimeMs;
       final double cpuCores;
-      if (previous != null && tMs > previous.tMs && stat.cpuTimeMs >= previous.cpuTimeMs) {
+      if (previous != null && tMs > previous.tMs && !dropped) {
         cpuCores = (stat.cpuTimeMs - previous.cpuTimeMs) / (tMs - previous.tMs);
       } else {
         cpuCores = max(0.0, stat.pcpu / 100.0);
       }
-      _prev[stat.pid] = (tMs: tMs, cpuTimeMs: stat.cpuTimeMs);
+      // A child reaped while its tree is read is missing from that one sample.
+      // Keep the old baseline once, or its whole CPU time would count as used
+      // in the next interval. A second drop in a row counts as permanent (an
+      // orphan left the tree), so two missed samples still spike. A child
+      // smaller than the tree's growth hides the drop, so the next sample can
+      // still read up to twice the real load.
+      if (dropped && !previous.dropped) {
+        _prev[stat.pid] = (workerId: workerId, tMs: previous.tMs, cpuTimeMs: previous.cpuTimeMs, dropped: true);
+      } else {
+        _prev[stat.pid] = (workerId: workerId, tMs: tMs, cpuTimeMs: stat.cpuTimeMs, dropped: false);
+      }
 
       if (stat.pid == _coordinatorPid) {
         coordinatorCpu = cpuCores;
         coordinatorRss = bytes;
         continue;
       }
-      final workerId = workersByPid[stat.pid];
       if (workerId == null) {
         continue;
       }
       totalCpu += cpuCores;
       totalRss += bytes;
+      workerOwnRss += stat.ownRssBytes;
       perWorker[workerId] = (cpuCores: cpuCores, rssBytes: bytes);
     }
     // Preserve raw system CPU without per-sample max against worker ps deltas
@@ -282,6 +315,7 @@ class ResourceMonitor {
         tMs: tMs,
         cpuCores: totalCpu,
         rssBytes: totalRss,
+        workerOwnRssBytes: workerOwnRss,
         coordinatorCpuCores: coordinatorCpu,
         coordinatorRssBytes: coordinatorRss,
         workers: perWorker,
@@ -553,9 +587,9 @@ double? macCpuCoresFromTickDelta({
   return (dActive / dTotal).clamp(0.0, 1.0) * processors;
 }
 
-String? _readFileOrNull(String path) {
+String? _readFileOrNull(String path, {Encoding encoding = utf8}) {
   try {
-    return File(path).readAsStringSync();
+    return File(path).readAsStringSync(encoding: encoding);
   } on FileSystemException {
     return null;
   }
@@ -594,11 +628,38 @@ final _procPidRusage = DynamicLibrary.process()
     .lookupFunction<Int32 Function(Int32, Int32, Pointer<Void>), int Function(int, int, Pointer<Void>)>(
       'proc_pid_rusage',
     );
+final _procListChildPids = DynamicLibrary.process()
+    .lookupFunction<Int32 Function(Int32, Pointer<Int32>, Int32), int Function(int, Pointer<Int32>, int)>(
+      'proc_listchildpids',
+    );
+final _machTimebaseInfo = DynamicLibrary.process()
+    .lookupFunction<Int32 Function(Pointer<Uint32>), int Function(Pointer<Uint32>)>('mach_timebase_info');
 final _macSysctlByName = DynamicLibrary.process()
     .lookupFunction<
       Int32 Function(Pointer<Uint8>, Pointer<Void>, Pointer<IntPtr>, Pointer<Void>, IntPtr),
       int Function(Pointer<Uint8>, Pointer<Void>, Pointer<IntPtr>, Pointer<Void>, int)
     >('sysctlbyname');
+
+/// Multiplier converting Mach absolute time ticks (used by `proc_pid_rusage`)
+/// into milliseconds (`numer / (denom * 1e6)`).
+final double _macTicksToMs = _readMacTicksToMs();
+
+double _readMacTicksToMs() {
+  // Apple Silicon uses a 24 MHz counter, Intel Macs count nanoseconds.
+  final fallback = Abi.current() == Abi.macosArm64 ? 1 / 24000 : 1e-6;
+  final buf = _macMalloc(8).cast<Uint32>();
+  if (buf == nullptr) {
+    return fallback;
+  }
+  try {
+    if (_machTimebaseInfo(buf) != 0 || buf[1] == 0) {
+      return fallback;
+    }
+    return buf[0] / (buf[1] * 1e6);
+  } finally {
+    _macFree(buf.cast());
+  }
+}
 
 /// Maps macOS `kern.memorystatus_vm_pressure_level` (1=normal, 2=warn, 4=critical)
 /// to [MemoryPressure].
@@ -649,19 +710,61 @@ int? _macSysctlInt32(String name) {
 MemoryPressure? currentMemoryPressure() =>
     Platform.isMacOS ? macMemoryPressureFromLevel(_macSysctlInt32('kern.memorystatus_vm_pressure_level')) : null;
 
-/// `ri_phys_footprint` of [processId], the memory Activity Monitor shows. RSS
-/// leaves out compressed pages, so under pressure it shrinks while the process
-/// grows.
-int? macFootprintBytes(int processId) {
-  // struct rusage_info_v0: a 16 byte uuid, then 10 uint64_t.
-  final info = _macMalloc(96);
+/// Reads own CPU time, reaped-children CPU time, and physical footprint of
+/// [processId] via macOS `proc_pid_rusage(..., RUSAGE_INFO_V1)`.
+///
+/// The footprint is the memory Activity Monitor shows. RSS leaves out
+/// compressed pages, so under pressure it shrinks while the process grows.
+ProcessTreeEntry? _readMacTreeStat(int processId) {
+  // struct rusage_info_v1: 16 byte uuid + 16 uint64_t = 144 bytes.
+  const rusageInfoV1 = 1;
+  const rusageInfoV1Bytes = 144;
+  final info = _macMalloc(rusageInfoV1Bytes);
   if (info == nullptr) {
     return null;
   }
   try {
-    return _procPidRusage(processId, 0, info) == 0 ? info.cast<Uint64>()[9] : null;
+    if (_procPidRusage(processId, rusageInfoV1, info) != 0) {
+      return null;
+    }
+    final words = info.cast<Uint64>();
+    final ownTicks = max(0, words[2]) + max(0, words[3]);
+    final childTicks = max(0, words[12]) + max(0, words[13]);
+    return (
+      ppid: null,
+      ownCpuMs: (ownTicks * _macTicksToMs).round(),
+      childCpuMs: (childTicks * _macTicksToMs).round(),
+      rssBytes: max(0, words[9]),
+    );
   } finally {
     _macFree(info);
+  }
+}
+
+/// Direct child PIDs of [parentPid] on macOS via `proc_listchildpids`.
+List<int> _macChildPids(int parentPid) {
+  var capacity = 64;
+  while (true) {
+    final buf = _macMalloc(capacity * 4).cast<Int32>();
+    if (buf == nullptr) {
+      return const [];
+    }
+    try {
+      final count = _procListChildPids(parentPid, buf, capacity * 4);
+      if (count <= 0) {
+        return const [];
+      }
+      if (count >= capacity && capacity < 4096) {
+        capacity *= 2;
+        continue;
+      }
+      return [
+        for (var i = 0; i < min(count, capacity); i++)
+          if (buf[i] > 0) buf[i],
+      ];
+    } finally {
+      _macFree(buf.cast());
+    }
   }
 }
 
@@ -858,36 +961,195 @@ T? _macStatistics<T>(
   }
 }
 
-/// Parses Linux `/proc/<pid>/stat` into a [ProcessStat] with 10ms tick
-/// precision (`utime + stime`), avoiding `ps time`'s 1-second truncation.
-ProcessStat? parseProcPidStat(
-  String content, {
-  required int pid,
-  int clockTicksPerSecond = 100,
-  int pageSizeBytes = 4096,
-}) {
+/// Parses Linux `/proc/<pid>/stat` into a [ProcessTreeEntry] with 10ms tick
+/// precision (`utime + stime`, `cutime + cstime`, `ppid`, and `rss`).
+ProcessTreeEntry? parseProcPidTreeStat(String content, {int clockTicksPerSecond = 100, int pageSizeBytes = 4096}) {
   final closeParen = content.lastIndexOf(')');
   if (closeParen < 0 || closeParen + 2 >= content.length) {
     return null;
   }
   // Fields after ') ' start at field 3 (state = index 0):
-  // field 14 = utime (index 11), field 15 = stime (index 12), field 24 = rss pages (index 21).
+  // field 4 = ppid (index 1),
+  // field 14 = utime (index 11), field 15 = stime (index 12),
+  // field 16 = cutime (index 13), field 17 = cstime (index 14),
+  // field 24 = rss pages (index 21).
   final fields = content.substring(closeParen + 2).trim().split(RegExp(r'\s+'));
   if (fields.length <= 21) {
     return null;
   }
+  final ppid = int.tryParse(fields[1]);
   final utime = int.tryParse(fields[11]);
   final stime = int.tryParse(fields[12]);
+  final cutime = int.tryParse(fields[13]);
+  final cstime = int.tryParse(fields[14]);
   final rssPages = int.tryParse(fields[21]);
-  if (utime == null || stime == null || rssPages == null || clockTicksPerSecond <= 0) {
+  if (ppid == null ||
+      utime == null ||
+      stime == null ||
+      cutime == null ||
+      cstime == null ||
+      rssPages == null ||
+      clockTicksPerSecond <= 0) {
     return null;
   }
-  final cpuTimeMs = ((utime + stime) * 1000) ~/ clockTicksPerSecond;
-  return (pid: pid, rssBytes: max(0, rssPages) * pageSizeBytes, pcpu: 0.0, cpuTimeMs: cpuTimeMs);
+  return (
+    ppid: ppid,
+    ownCpuMs: ((utime + stime) * 1000) ~/ clockTicksPerSecond,
+    childCpuMs: ((cutime + cstime) * 1000) ~/ clockTicksPerSecond,
+    rssBytes: max(0, rssPages) * pageSizeBytes,
+  );
+}
+
+/// Samples each of [pids] with [read].
+///
+/// For PIDs in [includeDescendantsOf], sums CPU time and memory across the
+/// process and its live descendants, stopping at any other requested PID.
+/// Reads parents before their children: a child reaped in between is missing
+/// from this sample, but never counted twice.
+List<ProcessStat> sampleProcessTrees(
+  List<int> pids, {
+  required Set<int> includeDescendantsOf,
+  required ProcessTreeEntry? Function(int pid) read,
+  required Iterable<int> Function(int pid) childrenOf,
+}) {
+  final roots = pids.toSet();
+  final stats = <ProcessStat>[];
+  for (final rootPid in pids) {
+    final root = read(rootPid);
+    if (root == null) {
+      continue;
+    }
+    if (!includeDescendantsOf.contains(rootPid)) {
+      stats.add((
+        pid: rootPid,
+        ownRssBytes: root.rssBytes,
+        rssBytes: root.rssBytes,
+        pcpu: 0.0,
+        cpuTimeMs: root.ownCpuMs,
+      ));
+      continue;
+    }
+    var cpuTimeMs = root.ownCpuMs + root.childCpuMs;
+    var rssBytes = root.rssBytes;
+    final visited = <int>{rootPid};
+    final queue = <int>[rootPid];
+    for (var i = 0; i < queue.length; i++) {
+      for (final childPid in childrenOf(queue[i])) {
+        if (roots.contains(childPid) || !visited.add(childPid)) {
+          continue;
+        }
+        final child = read(childPid);
+        // Another parent means the PID was reused since the children were listed.
+        if (child == null || (child.ppid ?? queue[i]) != queue[i]) {
+          continue;
+        }
+        cpuTimeMs += child.ownCpuMs + child.childCpuMs;
+        rssBytes += child.rssBytes;
+        queue.add(childPid);
+      }
+    }
+    stats.add((pid: rootPid, ownRssBytes: root.rssBytes, rssBytes: rssBytes, pcpu: 0.0, cpuTimeMs: cpuTimeMs));
+  }
+  return stats;
+}
+
+Map<int, List<int>> _childrenByParent(Map<int, int> parentByPid) {
+  final children = <int, List<int>>{};
+  for (final MapEntry(key: pid, value: parentPid) in parentByPid.entries) {
+    (children[parentPid] ??= []).add(pid);
+  }
+  return children;
+}
+
+/// Samples process trees on Windows, which does not add the CPU time of exited
+/// children to their parent. Keeps a running total per root instead.
+class WindowsProcessTrees {
+  final Map<int, int> _descendantCpuMs = {};
+  final Map<int, Map<int, ({int createdTicks, int cpuTimeMs})>> _counted = {};
+
+  /// Like [sampleProcessTrees], with [parentByPid] listing every live process.
+  List<ProcessStat> sample(
+    List<int> pids, {
+    required Set<int> includeDescendantsOf,
+    required Map<int, int> parentByPid,
+    required WindowsProcessStat? Function(int pid) read,
+  }) {
+    _descendantCpuMs.removeWhere((rootPid, _) => !includeDescendantsOf.contains(rootPid));
+    _counted.removeWhere((rootPid, _) => !includeDescendantsOf.contains(rootPid));
+    final childrenByParent = _childrenByParent(parentByPid);
+    final roots = pids.toSet();
+    final stats = <ProcessStat>[];
+    for (final rootPid in pids) {
+      final root = read(rootPid);
+      if (root == null) {
+        continue;
+      }
+      if (!includeDescendantsOf.contains(rootPid)) {
+        stats.add((
+          pid: rootPid,
+          ownRssBytes: root.rssBytes,
+          rssBytes: root.rssBytes,
+          pcpu: 0.0,
+          cpuTimeMs: root.cpuTimeMs,
+        ));
+        continue;
+      }
+      var descendantCpuMs = _descendantCpuMs[rootPid] ?? 0;
+      var rssBytes = root.rssBytes;
+      // Forget only processes that are gone. One that can't be read right now
+      // must not count from zero again once it can.
+      final counted = (_counted[rootPid] ??= {})..removeWhere((pid, _) => !parentByPid.containsKey(pid));
+      final visited = <int>{rootPid};
+      final queue = <({int pid, int createdTicks})>[(pid: rootPid, createdTicks: root.createdTicks)];
+      for (var i = 0; i < queue.length; i++) {
+        final parent = queue[i];
+        for (final childPid in childrenByParent[parent.pid] ?? const <int>[]) {
+          if (roots.contains(childPid) || !visited.add(childPid)) {
+            continue;
+          }
+          final child = read(childPid);
+          // Windows keeps the parent PID after the parent exits. A child older
+          // than its parent belonged to an earlier process with that PID.
+          if (child == null || child.createdTicks < parent.createdTicks) {
+            continue;
+          }
+          final last = counted[childPid];
+          final lastCpuMs = last != null && last.createdTicks == child.createdTicks ? last.cpuTimeMs : 0;
+          descendantCpuMs += max(0, child.cpuTimeMs - lastCpuMs);
+          counted[childPid] = (createdTicks: child.createdTicks, cpuTimeMs: child.cpuTimeMs);
+          rssBytes += child.rssBytes;
+          queue.add((pid: childPid, createdTicks: child.createdTicks));
+        }
+      }
+      _descendantCpuMs[rootPid] = descendantCpuMs;
+      stats.add((
+        pid: rootPid,
+        ownRssBytes: root.rssBytes,
+        rssBytes: rssBytes,
+        pcpu: 0.0,
+        cpuTimeMs: root.cpuTimeMs + descendantCpuMs,
+      ));
+    }
+    return stats;
+  }
+}
+
+/// Memory of [processId] alone, without its subprocesses, or null when it
+/// can't be read.
+int? processMemoryBytes(int processId) {
+  if (Platform.isMacOS) {
+    return _readMacTreeStat(processId)?.rssBytes;
+  }
+  if (Platform.isWindows) {
+    return windowsProcessStat(processId)?.rssBytes;
+  }
+  _initLinuxSysconf();
+  return _readLinuxTreeStat(processId)?.rssBytes;
 }
 
 int? _linuxClockTicks;
 int? _linuxPageSize;
+final _linuxHasTaskChildren = File('/proc/$pid/task/$pid/children').existsSync();
 
 void _initLinuxSysconf() {
   if (_linuxClockTicks != null && _linuxPageSize != null) {
@@ -912,31 +1174,102 @@ void _initLinuxSysconf() {
   _linuxPageSize ??= query('PAGESIZE', 4096);
 }
 
-Future<List<ProcessStat>> _readProcessStats(List<int> pids) async {
-  if (Platform.isWindows) {
-    return [for (final processId in pids) ?windowsProcessStat(processId)];
+ProcessTreeEntry? _readLinuxTreeStat(int processId, {String procRoot = '/proc'}) {
+  // Process names can contain arbitrary bytes.
+  final raw = _readFileOrNull('$procRoot/$processId/stat', encoding: latin1);
+  if (raw == null) {
+    return null;
   }
-  if (pids.isEmpty) {
+  return parseProcPidTreeStat(raw, clockTicksPerSecond: _linuxClockTicks!, pageSizeBytes: _linuxPageSize!);
+}
+
+List<int> _linuxTaskChildren(int processId, String procRoot) {
+  try {
+    return Directory('$procRoot/$processId/task')
+        .listSync(followLinks: false)
+        .map((entry) => _readFileOrNull('${entry.path}/children'))
+        .nonNulls
+        .expand((raw) => raw.split(RegExp(r'\s+')))
+        .map(int.tryParse)
+        .nonNulls
+        .where((child) => child > 0)
+        .toList();
+  } on FileSystemException {
+    // Process exited mid-walk.
     return const [];
   }
-  if (Platform.isLinux) {
-    _initLinuxSysconf();
-    final stats = <ProcessStat>[];
-    for (final processId in pids) {
-      final raw = _readFileOrNull('/proc/$processId/stat');
-      if (raw == null) {
-        continue;
-      }
-      final parsed = parseProcPidStat(
-        raw,
-        pid: processId,
-        clockTicksPerSecond: _linuxClockTicks!,
-        pageSizeBytes: _linuxPageSize!,
-      );
-      if (parsed != null) {
-        stats.add(parsed);
+}
+
+/// Parent PID of every process, for kernels without CONFIG_PROC_CHILDREN.
+Map<int, int> _scanLinuxParents(String procRoot) {
+  final parentByPid = <int, int>{};
+  try {
+    for (final entry in Directory(procRoot).listSync(followLinks: false)) {
+      final processId = int.tryParse(entry.path.substring(procRoot.length + 1));
+      final parentPid = processId == null ? null : _readLinuxTreeStat(processId, procRoot: procRoot)?.ppid;
+      if (processId != null && parentPid != null) {
+        parentByPid[processId] = parentPid;
       }
     }
+  } on FileSystemException {
+    // Without the list only the workers themselves are counted.
+  }
+  return parentByPid;
+}
+
+/// Samples Linux workers using the task children files or a full procfs scan.
+List<ProcessStat> sampleLinuxProcessTrees(
+  List<int> pids, {
+  required Set<int> includeDescendantsOf,
+  required bool hasTaskChildren,
+  String procRoot = '/proc',
+}) {
+  _initLinuxSysconf();
+  Iterable<int> Function(int pid) childrenOf = (pid) => _linuxTaskChildren(pid, procRoot);
+  if (includeDescendantsOf.isNotEmpty && !hasTaskChildren) {
+    final scanned = _childrenByParent(_scanLinuxParents(procRoot));
+    childrenOf = (pid) => scanned[pid] ?? const [];
+  }
+  return sampleProcessTrees(
+    pids,
+    includeDescendantsOf: includeDescendantsOf,
+    read: (pid) => _readLinuxTreeStat(pid, procRoot: procRoot),
+    childrenOf: childrenOf,
+  );
+}
+
+Future<List<ProcessStat>> _readProcessStats(
+  List<int> pids,
+  Set<int> includeDescendantsOf,
+  WindowsProcessTrees windowsTrees,
+) async {
+  if (Platform.isWindows) {
+    final parentByPid = includeDescendantsOf.isEmpty ? const <int, int>{} : windowsProcessParents();
+    if (parentByPid == null) {
+      // Skip this sample: one without subprocesses would look like they exited.
+      return const [];
+    }
+    return windowsTrees.sample(
+      pids,
+      includeDescendantsOf: includeDescendantsOf,
+      parentByPid: parentByPid,
+      read: windowsProcessStat,
+    );
+  }
+  if (Platform.isMacOS) {
+    return sampleProcessTrees(
+      pids,
+      includeDescendantsOf: includeDescendantsOf,
+      read: _readMacTreeStat,
+      childrenOf: _macChildPids,
+    );
+  }
+  if (Platform.isLinux) {
+    final stats = sampleLinuxProcessTrees(
+      pids,
+      includeDescendantsOf: includeDescendantsOf,
+      hasTaskChildren: _linuxHasTaskChildren,
+    );
     if (stats.isNotEmpty) {
       return stats;
     }
@@ -971,7 +1304,7 @@ List<ProcessStat> parsePsOutput(String output) {
     if (processId == null || rssKb == null || pcpu == null || cpuTimeMs == null) {
       continue;
     }
-    stats.add((pid: processId, rssBytes: rssKb * 1024, pcpu: pcpu, cpuTimeMs: cpuTimeMs));
+    stats.add((pid: processId, ownRssBytes: rssKb * 1024, rssBytes: rssKb * 1024, pcpu: pcpu, cpuTimeMs: cpuTimeMs));
   }
   return stats;
 }

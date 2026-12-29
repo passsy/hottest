@@ -3,6 +3,7 @@ import 'package:hottest/src/file_scheduler.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
+import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:test/test.dart';
 
@@ -22,6 +23,7 @@ ResourceSample _sample({
     tMs: tMs,
     cpuCores: cpuCores,
     rssBytes: rssBytes,
+    workerOwnRssBytes: rssBytes,
     coordinatorCpuCores: 0.05,
     coordinatorRssBytes: 30 * 1024 * 1024,
     workers: {
@@ -36,6 +38,72 @@ ResourceSample _sample({
 
 void main() {
   const gb = 1024 * 1024 * 1024;
+
+  test('a 6 GiB subprocess neither recycles its small worker nor raises another worker’s budget', () {
+    const large = 1536 << 20;
+    const small = 512 << 20;
+    const child = 6 * gb;
+    final scheduler = FileScheduler({}, expectedMs: (_) => 0, workers: 2);
+    final concurrency = WorkerConcurrency(scheduler, live: 2);
+    const sample = ResourceSample(
+      tMs: 0,
+      cpuCores: 0,
+      rssBytes: large + small + child,
+      workerOwnRssBytes: large + small,
+      coordinatorCpuCores: 0,
+      coordinatorRssBytes: 0,
+      workers: {0: (cpuCores: 0, rssBytes: large), 1: (cpuCores: 0, rssBytes: small + child)},
+      availableMemoryBytes: gb,
+      memoryPressure: MemoryPressure.normal,
+    );
+    bool recycle(int id, {bool readable = true}) {
+      return isWorkerOversized(
+        _MeasuredWorker(WorkerId(id)),
+        concurrency: concurrency,
+        isFlutter: true,
+        memoryGuard: true,
+        totalMemoryBytes: 16 * gb,
+        sample: sample,
+        readMemory: (pid) {
+          if (!readable) {
+            return null;
+          }
+          return pid == 100 ? large : small;
+        },
+      );
+    }
+
+    expect(recycle(1), isFalse);
+    expect(recycle(1, readable: false), isFalse);
+    expect(recycle(0), isTrue);
+  });
+
+  test('worker memory is read only where recycling depends on it', () {
+    final scheduler = FileScheduler({}, expectedMs: (_) => 0, workers: 2);
+    var reads = 0;
+    bool recycle({required bool isFlutter, required bool memoryGuard, required int enginesSpawned}) {
+      return isWorkerOversized(
+        _MeasuredWorker(const WorkerId(0))..enginesSpawned = enginesSpawned,
+        concurrency: WorkerConcurrency(scheduler, live: 2),
+        isFlutter: isFlutter,
+        memoryGuard: memoryGuard,
+        totalMemoryBytes: 16 << 30,
+        sample: null,
+        readMemory: (_) {
+          reads++;
+          return 512 << 20;
+        },
+      );
+    }
+
+    expect(recycle(isFlutter: false, memoryGuard: true, enginesSpawned: 3), isFalse);
+    expect(recycle(isFlutter: true, memoryGuard: true, enginesSpawned: 0), isFalse);
+    expect(recycle(isFlutter: true, memoryGuard: false, enginesSpawned: 3), isFalse);
+    expect(recycle(isFlutter: true, memoryGuard: false, enginesSpawned: maxEnginesBeforeRecycle), isTrue);
+    expect(reads, 0);
+    recycle(isFlutter: true, memoryGuard: true, enginesSpawned: 3);
+    expect(reads, 1);
+  });
 
   test('usableMemoryBytes parses /proc/meminfo and honors cgroup memory.max', () {
     const meminfo = '''
@@ -1482,4 +1550,20 @@ MemFree:        16000000 kB
     // Tight 4 GB container with 8 workers -> clamped at floor of 40 engines.
     expect(flutterEnginesBeforeRecycle(totalMemoryBytes: 4 * gb, workers: 8), 40);
   });
+}
+
+class _MeasuredWorker implements Worker {
+  _MeasuredWorker(this.id);
+
+  @override
+  final WorkerId id;
+  @override
+  int get samplingPid => 100 + id.value;
+  @override
+  int enginesSpawned = 3;
+  @override
+  int? baselineBytes = 512 << 20;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

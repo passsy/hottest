@@ -154,23 +154,32 @@ class _SimulatedHost implements ResourceSampler {
   }
 
   @override
-  Future<List<ProcessStat>> processStats(List<int> pids) async {
+  Future<List<ProcessStat>> processStats(List<int> pids, {Set<int> includeDescendantsOf = const {}}) async {
     final stats = <ProcessStat>[];
     for (final processId in pids) {
       if (processId == coordinatorPid) {
-        stats.add((pid: coordinatorPid, rssBytes: coordinatorRssBytes, pcpu: 5.0, cpuTimeMs: _coordinatorCpuMs));
+        stats.add((
+          pid: coordinatorPid,
+          ownRssBytes: coordinatorRssBytes,
+          rssBytes: coordinatorRssBytes,
+          pcpu: 5.0,
+          cpuTimeMs: _coordinatorCpuMs,
+        ));
         continue;
       }
       final worker = readyLiveWorkers.where((w) => w.pid == processId).firstOrNull;
       if (worker != null) {
-        stats.add((pid: worker.pid, rssBytes: worker.rssBytes, pcpu: 0.0, cpuTimeMs: worker.cpuTimeMs));
+        stats.add((
+          pid: worker.pid,
+          ownRssBytes: worker.rssBytes,
+          rssBytes: worker.rssBytes,
+          pcpu: 0.0,
+          cpuTimeMs: worker.cpuTimeMs,
+        ));
       }
     }
     return stats;
   }
-
-  @override
-  int processMemoryBytes(ProcessStat stat) => stat.rssBytes;
 }
 
 class _SimulationResult {

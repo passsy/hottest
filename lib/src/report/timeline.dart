@@ -410,7 +410,7 @@ function draw() {
   cursor.hidden = true;
   hint.hidden = true;
   byId('detail').textContent = workerOnly ? 'This run recorded workers only. Run again to capture system usage.' :
-    'Peaks cover the visible interval, sampled every 250 ms. Hottest includes workers and coordinator. Other ≈ total minus Hottest. Shared memory and sample timing can affect estimates. — means unavailable.';
+    'Peaks cover the visible interval, sampled every 250 ms. Hottest includes the coordinator, workers, and the programs your tests start. Other ≈ total minus Hottest. Shared memory and sample timing can affect estimates. — means unavailable.';
   updateRange();
   byId('out').disabled = byId('reset').disabled = start === first && end === last;
   byId('in').disabled = end-start <= 1;

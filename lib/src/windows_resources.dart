@@ -42,8 +42,40 @@ external int _getProcessTimes(
 )
 external int _getProcessMemoryInfo(Pointer<Void> handle, Pointer<_ProcessMemoryCounters> counters, int size);
 
+@Native<Pointer<Void> Function(Uint32, Uint32)>(symbol: 'CreateToolhelp32Snapshot', isLeaf: true)
+external Pointer<Void> _createToolhelp32Snapshot(int flags, int processId);
+
+@Native<Int32 Function(Pointer<Void>, Pointer<_ProcessEntry32W>)>(symbol: 'Process32FirstW', isLeaf: true)
+external int _process32FirstW(Pointer<Void> snapshot, Pointer<_ProcessEntry32W> entry);
+
+@Native<Int32 Function(Pointer<Void>, Pointer<_ProcessEntry32W>)>(symbol: 'Process32NextW', isLeaf: true)
+external int _process32NextW(Pointer<Void> snapshot, Pointer<_ProcessEntry32W> entry);
+
 @Native<Int32 Function(Pointer<_MemoryStatusEx>)>(symbol: 'GlobalMemoryStatusEx', isLeaf: true)
 external int _globalMemoryStatus(Pointer<_MemoryStatusEx> status);
+
+final class _ProcessEntry32W extends Struct {
+  @Uint32()
+  external int dwSize;
+  @Uint32()
+  external int cntUsage;
+  @Uint32()
+  external int th32ProcessID;
+  @UintPtr()
+  external int th32DefaultHeapID;
+  @Uint32()
+  external int th32ModuleID;
+  @Uint32()
+  external int cntThreads;
+  @Uint32()
+  external int th32ParentProcessID;
+  @Int32()
+  external int pcPriClassBase;
+  @Uint32()
+  external int dwFlags;
+  @Array(260)
+  external Array<Uint16> szExeFile;
+}
 
 final class _ProcessMemoryCounters extends Struct {
   @Uint32()
@@ -94,7 +126,36 @@ int? windowsPhysicalMemory({bool used = false}) {
   return (active: total - idle.first, total: total);
 }
 
-({int pid, int rssBytes, double pcpu, int cpuTimeMs})? windowsProcessStat(int pid) {
+/// Parent PID of every live process on Windows, or null when the list can't be
+/// read.
+Map<int, int>? windowsProcessParents() {
+  const snapProcess = 0x00000002;
+  final snapshot = _createToolhelp32Snapshot(snapProcess, 0);
+  if (snapshot == nullptr || snapshot.address == -1 || snapshot.address == 0xFFFFFFFF) {
+    return null;
+  }
+  try {
+    final entry = Struct.create<_ProcessEntry32W>()..dwSize = sizeOf<_ProcessEntry32W>();
+    if (_process32FirstW(snapshot, entry.address) == 0) {
+      return null;
+    }
+    final parentByPid = <int, int>{};
+    do {
+      parentByPid[entry.th32ProcessID] = entry.th32ParentProcessID;
+      // shortcut: an error looks like the end of the list and would count the
+      // missing processes twice, check GetLastError if that ever happens.
+    } while (_process32NextW(snapshot, entry.address) != 0);
+    return parentByPid;
+  } finally {
+    _closeHandle(snapshot);
+  }
+}
+
+/// CPU time and memory of one process. [createdTicks] tells processes with a
+/// reused PID apart.
+typedef WindowsProcessStat = ({int rssBytes, int cpuTimeMs, int createdTicks});
+
+WindowsProcessStat? windowsProcessStat(int pid) {
   const queryLimitedInformation = 0x1000;
   const synchronize = 0x100000;
   const waitTimeout = 258;
@@ -115,11 +176,10 @@ int? windowsPhysicalMemory({bool used = false}) {
     }
     const ticksPerMillisecond = 10000;
     return (
-      pid: pid,
       // Private commit includes pages trimmed from the working set.
       rssBytes: memory.workingSetSize > memory.pagefileUsage ? memory.workingSetSize : memory.pagefileUsage,
-      pcpu: 0.0,
       cpuTimeMs: (kernel.first + user.first) ~/ ticksPerMillisecond,
+      createdTicks: created.first,
     );
   } finally {
     _closeHandle(handle);

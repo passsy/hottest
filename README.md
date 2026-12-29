@@ -335,7 +335,7 @@ In an interactive terminal, exited workers disappear from the table and count to
 
 **LATEST** shows the latest tests of each worker beside its file bar, `--live=workers` hides it. `╴` is a test below 100 ms, `─╴` one below a second, and each further second adds a `─`. Green passed, yellow was skipped, red failed, and the running test has no color yet. A test that runs longer than 5 s turns yellow with the note `(slow)`. **T/s** counts the tests of the last second. The **DONE** bar still tracks the file. The view falls back to the worker view below 55 columns (and to a compact running list on very small terminals). Add `--timeline` separately to save the HTML report.
 
-**CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. It counts hottest and its workers. `machine 78%` next to it is the whole machine, with other apps and the processes your tests start, or the container when it has a CPU limit. Scaling goes by that number. When the worker count changes, the view shows the reason for 10 seconds. Memory is shown in GB—physical footprint on macOS (including compressed pages, like Activity Monitor), the larger of working set and private commit on Windows, and resident memory (RSS) on Linux. The total includes the coordinator and all sampled workers, so shared pages can count more than once. **AGE** is the time spent on the current test (shown on wider terminals).
+**CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. It counts hottest, its workers, and the programs your tests start. `machine 78%` next to it is the whole machine, including other apps, or the container when it has a CPU limit. Scaling goes by that number. When the worker count changes, the view shows the reason for 10 seconds. Memory is shown in GB—physical footprint on macOS (including compressed pages, like Activity Monitor), the larger of working set and private commit on Windows, and resident memory (RSS) on Linux. The total includes the coordinator, sampled workers, and their subprocesses, so shared pages can count more than once. **AGE** is the time spent on the current test (shown on wider terminals).
 
 Each failed test shows up above the live view with the path of its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. In `--isolation=file`, a failed test then runs again alone. That run gets its own `.recheck.log`. Failures of `tearDownAll` get a log too, listed after the run. Files that don't compile or load have no log, their errors are printed in full. A new run empties the folder, unless another one in the same project still runs. `--watch` always empties it when it starts, and removes the logs of a test once it passes.
 
@@ -551,7 +551,7 @@ Separate diagnostic reruns are omitted.
 Gaps mean no test was recorded, even if the worker was busy.
 Hover over either resource chart to see CPU and RAM at the nearest sample, taken every 250 ms.
 Zooming updates the peaks to cover the visible interval.
-Hottest includes the coordinator and workers.
+Hottest includes the coordinator, workers, and the programs your tests start.
 Other usage is the system total minus Hottest, an estimate because per-process memory can count shared pages more than once and samples can differ in timing.
 On macOS, physical RAM usage includes non-free cache pages.
 On Linux, CPU and RAM reflect applicable cgroup limits.

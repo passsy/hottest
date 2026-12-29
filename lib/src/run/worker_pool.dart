@@ -26,7 +26,6 @@ import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:hottest/src/test_scheduler.dart';
-import 'package:hottest/src/windows_resources.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 
@@ -632,32 +631,13 @@ class WorkerPool {
     // Whether [worker] has to make room before it runs more engines, see
     // flutterEnginesBeforeRecycle.
     bool isOversized(Worker worker) {
-      final sample = freshResourceSample(resourceMonitor);
-      // A fast batch can spawn many engines before the next periodic
-      // sample. On macOS and Windows we can read it without ps.
-      final pid = worker.samplingPid;
-      final bytes =
-          (Platform.isMacOS && pid != null ? macFootprintBytes(pid) : null) ??
-          (Platform.isWindows && pid != null ? windowsProcessStat(pid)?.rssBytes : null) ??
-          sample?.workers[worker.id.value]?.rssBytes;
-      if (_sdk.isFlutter && worker.enginesSpawned > 0 && _options.memoryGuard) {
-        worker.baselineBytes = recordWorkerBaseline(
-          currentBaselineBytes: worker.baselineBytes,
-          enginesSpawned: worker.enginesSpawned,
-          workerBytes: bytes,
-        );
-      }
-      return shouldRecycleWorker(
+      return isWorkerOversized(
+        worker,
         concurrency: concurrency,
         isFlutter: _sdk.isFlutter,
         memoryGuard: _options.memoryGuard,
-        enginesSpawned: worker.enginesSpawned,
         totalMemoryBytes: totalMemoryBytes,
-        workerBytes: bytes,
-        baselineBytes: worker.baselineBytes,
-        sample: sample,
-        fallbackAvailableBytes: unusedMemoryBytes,
-        fallbackPressure: currentMemoryPressure,
+        sample: freshResourceSample(resourceMonitor),
       );
     }
 
@@ -1850,6 +1830,42 @@ int? recordWorkerBaseline({
   return null;
 }
 
+/// Measures the worker before its next batch and records its initial footprint.
+bool isWorkerOversized(
+  Worker worker, {
+  required WorkerConcurrency concurrency,
+  required bool isFlutter,
+  required bool memoryGuard,
+  required int? totalMemoryBytes,
+  required ResourceSample? sample,
+  int? Function(int) readMemory = processMemoryBytes,
+}) {
+  int? bytes;
+  if (isFlutter && worker.enginesSpawned > 0 && memoryGuard) {
+    // A fast batch can spawn many engines before the next periodic sample,
+    // and the sample includes subprocesses, which a new worker won't free.
+    final pid = worker.samplingPid;
+    bytes = pid == null ? null : readMemory(pid);
+    worker.baselineBytes = recordWorkerBaseline(
+      currentBaselineBytes: worker.baselineBytes,
+      enginesSpawned: worker.enginesSpawned,
+      workerBytes: bytes,
+    );
+  }
+  return shouldRecycleWorker(
+    concurrency: concurrency,
+    isFlutter: isFlutter,
+    memoryGuard: memoryGuard,
+    enginesSpawned: worker.enginesSpawned,
+    totalMemoryBytes: totalMemoryBytes,
+    workerBytes: bytes,
+    baselineBytes: worker.baselineBytes,
+    sample: sample,
+    fallbackAvailableBytes: unusedMemoryBytes,
+    fallbackPressure: currentMemoryPressure,
+  );
+}
+
 /// Whether a worker should be recycled before starting its next isolated unit.
 bool shouldRecycleWorker({
   required WorkerConcurrency concurrency,
@@ -1878,7 +1894,7 @@ bool shouldRecycleWorker({
     baselineBytes: baselineBytes,
     budgetBytes: workerMemoryBudget(
       totalMemoryBytes: totalMemoryBytes,
-      workerBytes: sample?.rssBytes ?? workerBytes ?? 0,
+      workerBytes: sample?.workerOwnRssBytes ?? workerBytes ?? 0,
       availableBytes: available,
       pressure: pressure,
     ),
