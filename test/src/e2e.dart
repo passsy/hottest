@@ -182,7 +182,8 @@ dev_dependencies:
     final config = jsonDecode(sourceConfigFile.readAsStringSync()) as Map<String, dynamic>;
     final packages = [
       for (final raw in (config['packages'] as List).cast<Map<String, dynamic>>())
-        {...raw, 'rootUri': sourceConfigDir.resolve(raw['rootUri'] as String).toString()},
+        // Without a package graph, each package could depend on its sources.
+        if (raw['name'] != 'hottest') {...raw, 'rootUri': sourceConfigDir.resolve(raw['rootUri'] as String).toString()},
       {'name': 'fixture', 'rootUri': Directory(root).uri.toString(), 'packageUri': 'lib/', 'languageVersion': '3.5'},
     ];
     // Older than the package config, which hottest otherwise refuses.

@@ -11,6 +11,7 @@ import 'package:hottest/src/processors.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
+import 'src/hottest_binary.dart';
 
 void main() {
   final processors = availableProcessors();
@@ -27,7 +28,7 @@ void main() {
     test('samples only ready Windows VMs and counts peak workers across park, resume, retire and regrow', () async {
       final result = await Process.run(
         Platform.resolvedExecutable,
-        ['--packages=.dart_tool/package_config.json', File('test/src/worker_pool_probe.dart').absolute.path],
+        ['--packages=${HottestBinary.packages}', File('test/src/worker_pool_probe.dart').absolute.path],
         workingDirectory: fixture.root,
         environment: fixture.environment,
       );

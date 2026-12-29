@@ -53,6 +53,9 @@ class SavedResults {
     final root = sdk.flutterRoot;
     final configs = {for (final file in testFiles) file: sdk.isFlutter ? configOf(file) : null};
     final packageConfig = jsonDecode(File(packageConfigPath).readAsStringSync()) as Map<String, dynamic>;
+    bool isPinned(String path) => isPinnedPath(path, sdk);
+    final graph = File('${File(packageConfigPath).parent.path}/package_graph.json');
+    final below = unpinnedBelow(packages, graph, isPinned, project: Directory.current);
     // Without the time when pub wrote it.
     final packagesHash = stableHash([Directory.current.path, jsonEncode(packageConfig['packages'])]);
     return SavedResults(
@@ -77,8 +80,8 @@ class SavedResults {
           // A build hook writes a new library to the same path.
           for (final path in _nativeLibraries()) '${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
         ]),
-        packagesHash,
-        sources: SourceHashes(packages, (path) => isPinnedPath(path, sdk)),
+        stableHash([packagesHash, jsonEncode(below)]),
+        sources: SourceHashes(packages, isPinned, below: below),
         roots: _readRoots(sdk, packages),
         configs: configs,
       )
@@ -446,6 +449,61 @@ bool isPinnedPath(String path, Sdk sdk) {
       (path.contains(_hostedPackage) || (sdk.flutterRoot != null && path.startsWith(withSeparator(sdk.flutterRoot!))));
 }
 
+/// The `lib/` of the packages that can change, by the `lib/` of each pinned
+/// package that depends on them, as with a path in `dependency_overrides`.
+/// Empty in most projects.
+///
+/// A pinned package that is not in [graph], the `package_graph.json` of pub,
+/// can depend on all of them, but for the [project] itself, which would leave
+/// nothing to skip.
+Map<String, List<String>> unpinnedBelow(
+  PackageConfig packages,
+  File graph,
+  bool Function(String path) isPinned, {
+  required Directory project,
+}) {
+  final dependencies = <String, List<String>>{};
+  try {
+    final json = jsonDecode(graph.readAsStringSync()) as Map<String, dynamic>;
+    for (final package in (json['packages'] as List).cast<Map<String, dynamic>>()) {
+      // Not the dev dependencies, only the tests of the package need them.
+      dependencies[package['name'] as String] = List.from(package['dependencies'] as List);
+    }
+  } on Object {
+    // Without the graph, or with half of one, none is known.
+    dependencies.clear();
+  }
+  final dependents = <String, List<String>>{};
+  for (final MapEntry(key: name, value: some) in dependencies.entries) {
+    for (final dependency in some) {
+      (dependents[dependency] ??= []).add(name);
+    }
+  }
+  final pinned = {
+    for (final package in packages.packages)
+      if (isPinned(package.lib)) package.name: package.lib,
+  };
+  final unknown = pinned.keys.where((it) => !dependencies.containsKey(it)).toList();
+  final below = <String, List<String>>{};
+  for (final package in packages.packages) {
+    if (pinned.containsKey(package.name)) {
+      continue;
+    }
+    final above = {package.name, if (package.root != withoutSlash(project.path)) ...unknown};
+    final open = [...above];
+    while (open.isNotEmpty) {
+      open.addAll((dependents[open.removeLast()] ?? const []).where(above.add));
+    }
+    for (final name in above) {
+      final lib = pinned[name];
+      if (lib != null) {
+        (below[lib] ??= []).add(package.lib);
+      }
+    }
+  }
+  return below;
+}
+
 /// The project and its path dependencies, where the files that tests read
 /// count, also by their paths without symlinks.
 List<String> _readRoots(Sdk sdk, PackageConfig packages) => {
@@ -642,7 +700,8 @@ Map<String, Set<String>> _testsByFile(Iterable<String> names) {
 }
 
 /// A Dart file: when it was read, the hash of its path and content, what it
-/// imports, which test files it names, and whether it starts another program.
+/// imports, which test files it names, whether it starts another program, and
+/// whether what it needs can't be told, as when it starts an isolate.
 class _Source {
   _Source({
     required this.stamp,
@@ -650,7 +709,7 @@ class _Source {
     this.imports = const [],
     this.namedTests = const [],
     this.startsProgram = false,
-    this.startsIsolate = false,
+    this.isUnknown = false,
     this.isRecent = false,
   });
 
@@ -663,7 +722,7 @@ class _Source {
   final List<String> imports;
   final List<String> namedTests;
   final bool startsProgram;
-  final bool startsIsolate;
+  final bool isUnknown;
 }
 
 /// The sources of the project and its path dependencies, to tell for a test
@@ -672,12 +731,17 @@ class _Source {
 /// The imports come from a search in the text, which finds too much rather
 /// than too little. A conditional import counts with all its files.
 class SourceHashes {
-  SourceHashes(this._packages, this._isPinned, {Directory? project}) : _project = project ?? Directory.current;
+  SourceHashes(this._packages, this._isPinned, {Directory? project, this._below = const {}})
+    : _project = project ?? Directory.current;
 
   final Directory _project;
 
   final PackageConfig _packages;
   final bool Function(String path) _isPinned;
+
+  /// See [unpinnedBelow]. An import of such a package counts as one of its
+  /// `lib/`, which in turn imports all that is below it.
+  final Map<String, List<String>> _below;
   final _sources = <String, _Source>{};
 
   /// Those read before, right as long as the file has the same stamp.
@@ -706,12 +770,12 @@ class SourceHashes {
   void restore(Map<String, dynamic> json) {
     final restored = <String, _Source>{};
     for (final MapEntry(key: path, :value) in json.entries) {
-      final [stamp, hash, startsProgram, startsIsolate, namedTests, ...imports] = value as List<dynamic>;
+      final [stamp, hash, startsProgram, isUnknown, namedTests, ...imports] = value as List<dynamic>;
       restored[path] = _Source(
         stamp: stamp as String,
         hash: int.parse(hash as String),
         startsProgram: startsProgram as bool,
-        startsIsolate: startsIsolate as bool,
+        isUnknown: isUnknown as bool,
         imports: List.from(imports),
         namedTests: List.from(namedTests as List),
       );
@@ -721,8 +785,7 @@ class SourceHashes {
 
   Map<String, Object> toJson() => {
     for (final MapEntry(key: path, value: it) in {..._saved, ..._sources}.entries)
-      if (!it.isRecent)
-        path: [it.stamp, '${it.hash}', it.startsProgram, it.startsIsolate, it.namedTests, ...it.imports],
+      if (!it.isRecent) path: [it.stamp, '${it.hash}', it.startsProgram, it.isUnknown, it.namedTests, ...it.imports],
   };
 
   /// The hashes once a compile of the changed [paths] is accepted, where the
@@ -732,7 +795,7 @@ class SourceHashes {
   /// fails. What it does not have is read again too, it can have changed
   /// without an event, like a draft whose directory was renamed.
   SourceHashes next(Iterable<String> paths, {required Set<String> compiled}) {
-    final next = SourceHashes(_packages, _isPinned, project: _project);
+    final next = SourceHashes(_packages, _isPinned, project: _project, below: _below);
     next._sources.addAll(_sources);
     next._outdated.addAll(_outdated);
     next._saved.addAll(_saved);
@@ -793,6 +856,22 @@ class SourceHashes {
 
   _Source _read(String path) {
     final stamp = fileStamp(File(path));
+    final libs = _below[path];
+    if (libs != null) {
+      final files = [
+        for (final lib in libs)
+          if (Directory(lib).existsSync()) _dartFiles(Directory(lib)),
+      ];
+      return _Source(
+        stamp: stamp,
+        hash: 0,
+        imports: [for (final it in files) ...?it],
+        // Nobody can tell what changes in a directory that can't be read.
+        isUnknown: files.contains(null),
+        // Never saved, a new file does not change the stamp.
+        isRecent: true,
+      );
+    }
     final saved = _saved[path];
     if (saved != null && saved.stamp == stamp) {
       return saved;
@@ -811,7 +890,7 @@ class SourceHashes {
       imports: _importsOf(path, text),
       namedTests: {for (final it in _testName.allMatches(text)) it[0]!}.toList(),
       startsProgram: startsDartProgram(text),
-      startsIsolate: _startsIsolate.hasMatch(text),
+      isUnknown: _startsIsolate.hasMatch(text),
       isRecent: isRecent,
     );
     if (!isRecent) {
@@ -837,8 +916,8 @@ class SourceHashes {
       for (final string in _string.allMatches(directive[0]!)) {
         if (string[2]!.endsWith('.dart')) {
           final imported = _pathOf(base, string[2]!);
-          if (imported != null && !_isPinned(imported)) {
-            imports.add(imported);
+          if (imported != null) {
+            imports.addAll(_isPinned(imported) ? _below.keys.where(imported.startsWith) : [imported]);
           }
         }
       }
@@ -865,7 +944,7 @@ class SourceHashes {
   String? hashOf(List<String> roots) {
     final sources = _reachableFrom(roots);
     // A child isolate does not inherit the worker's IOOverrides.
-    if (sources.any((it) => it.startsIsolate)) {
+    if (sources.any((it) => it.isUnknown)) {
       return null;
     }
     final sum = sources.fold(0, (sum, it) => sum + it.hash);

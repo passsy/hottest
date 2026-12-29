@@ -245,6 +245,7 @@ void main() => test('it', () => Future<void>.delayed(const Duration(seconds: 1))
     test('for a dependency that moved', () async {
       final fixture = await _fixture();
       fixture
+        ..write('../hosted/pub.dev/mid-1.0.0/lib/mid.dart', "export 'package:dep/dep.dart';")
         ..write('a/lib/dep.dart', 'const it = 1;')
         ..write('b/lib/dep.dart', 'const it = 1;');
       final config = File('${fixture.root}/.dart_tool/package_config.json');
@@ -256,6 +257,12 @@ void main() => test('it', () => Future<void>.delayed(const Duration(seconds: 1))
             'packages': [
               ...before['packages'] as List,
               {'name': 'dep', 'rootUri': '../$directory', 'packageUri': 'lib/', 'languageVersion': '3.5'},
+              {
+                'name': 'mid',
+                'rootUri': '../../hosted/pub.dev/mid-1.0.0',
+                'packageUri': 'lib/',
+                'languageVersion': '3.5',
+              },
             ],
           }),
         );
@@ -265,19 +272,22 @@ void main() => test('it', () => Future<void>.delayed(const Duration(seconds: 1))
 import 'package:dep/dep.dart';
 import 'package:test/test.dart';
 
-void main() => test('it', () => expect(it, 1));
+void main() => test('direct', () => expect(it, 1));
 ''';
       // Not written again, its imports are only read again when it changes.
       use('a');
-      fixture.write('test/it_test.dart', test);
+      fixture
+        ..write('test/it_test.dart', test)
+        // Depends on it through a package that never changes.
+        ..write('test/mid_test.dart', test.replaceAll('direct', 'through mid').replaceAll('dep', 'mid'));
       await _pause();
-      await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      await _run(fixture, ['--skip-unchanged', 'test/it_test.dart', 'test/mid_test.dart']);
       use('b');
-      final moved = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+      final moved = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart', 'test/mid_test.dart']);
       expect(moved.exitCode, 0, reason: moved.combined);
       fixture.write('b/lib/dep.dart', 'const it = 2;');
-      final changed = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
-      expect(changed.exitCode, 1, reason: changed.combined);
+      final changed = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart', 'test/mid_test.dart']);
+      expect(changed.tests, {'direct': failed, 'through mid': failed}, reason: changed.combined);
     });
 
     test('for a library that a build hook built again', () async {

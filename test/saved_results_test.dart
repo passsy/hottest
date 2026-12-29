@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/project/package_config.dart';
+import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/report/console.dart';
@@ -389,6 +390,59 @@ Future<String> run() => $call;
         });
       }, throwsA(isA<TypeError>()));
       expect(jsonEncode(sources), '{}');
+    });
+
+    test('covers a package that can change below one that never does', () {
+      final project = _project("import 'package:pinned/it.dart';");
+      project
+        ..write('alone_test.dart', "import 'package:other/it.dart';")
+        ..write('../dep/lib/it.dart', '1')
+        ..write('graph.json', '''
+{"packages": [
+  {"name": "app", "dependencies": ["dep"], "devDependencies": ["pinned", "other"]},
+  {"name": "pinned", "dependencies": ["between"]},
+  {"name": "between", "dependencies": ["dep"]},
+  {"name": "other", "dependencies": []},
+  {"name": "dep", "dependencies": []}
+]}''');
+      final packages = PackageConfig([
+        for (final name in ['pinned', 'between', 'other', 'dep'])
+          (name: name, root: project.path('../$name'), lib: withSeparator(project.path('../$name/lib'))),
+        (name: 'app', root: project.root.path, lib: withSeparator(project.path('lib'))),
+      ]);
+      bool isPinned(String path) => ['pinned', 'between', 'other'].any((it) => path.startsWith(project.path('../$it')));
+      Map<String, List<String>> below(String graph) {
+        return unpinnedBelow(packages, project.file(graph), isPinned, project: project.root);
+      }
+
+      String libOf(String name) => withSeparator(project.path('../$name/lib'));
+      final known = below('graph.json');
+      expect(known, {
+        for (final name in ['pinned', 'between']) libOf(name): [libOf('dep')],
+      });
+      // Without the project, which nothing would be left of.
+      expect(below('missing.json'), {
+        for (final name in ['pinned', 'between', 'other']) libOf(name): [libOf('dep')],
+      });
+
+      final test = project.path(_file);
+      final alone = project.path('alone_test.dart');
+      final dep = project.path('../dep/lib/it.dart');
+      SourceHashes sources = SourceHashes(packages, isPinned, project: project.root, below: known)
+        ..refresh([test, alone]);
+      final aloneBefore = sources.hashOf([alone]);
+      final hashes = {
+        sources.hashOf([test]),
+      };
+      project.write('../dep/lib/it.dart', '2');
+      sources = sources.next([dep], compiled: {test, alone, dep});
+      expect(hashes.add(sources.hashOf([test])), isTrue);
+      project.write('../dep/lib/new.dart', '1');
+      sources = SourceHashes(packages, isPinned, project: project.root, below: known)
+        ..restore(jsonDecode(jsonEncode(sources)) as Map<String, dynamic>)
+        ..refresh([test, alone]);
+      expect(hashes.add(sources.hashOf([test])), isTrue);
+      expect(sources.hashOf([alone]), aloneBefore);
     });
 
     test('leaves out packages that never change', () {
