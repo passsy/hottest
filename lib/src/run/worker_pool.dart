@@ -470,14 +470,7 @@ class WorkerPool {
       if (!worker.isReady || !worker.isBusy) {
         continue;
       }
-      final tearingDown = worker.isRechecking
-          ? null
-          : worker.tearingDown ?? (worker.isClosingEngine ? worker.lastFile : null);
-      if (tearingDown != null) {
-        cancel.incompleteFiles.add(tearingDown);
-      }
-      cancel.killedFiles.addAll([?(tearingDown ?? worker.lastFile), ?worker.previousFile]);
-      unawaited(worker.kill(willRunAgain: true));
+      unawaited(worker.killForCancellation(cancel));
     }
   }
 

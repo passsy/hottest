@@ -341,8 +341,8 @@ class Worker {
   /// The file of the last test sent to this worker.
   String? lastFile;
 
-  /// The file before [lastFile], until its tearDownAll ran or
-  /// that has a result.
+  /// The file before [lastFile], until its tearDownAll ends or a test of
+  /// [lastFile] runs. A cancelled test can return a result before either.
   String? previousFile;
 
   /// Where to note when a tearDownAll runs, which can be while the next file
@@ -711,6 +711,16 @@ class Worker {
   static Future<void> killAll() {
     _quitting = true;
     return killTrees([for (final worker in _running) worker._process]);
+  }
+
+  /// Before a cancellation kills the worker, remember which results to discard.
+  Future<void> killForCancellation(RunCancellation cancel) {
+    final closing = isRechecking ? null : tearingDown ?? (isClosingEngine ? lastFile : null);
+    if (closing != null) {
+      cancel.incompleteFiles.add(closing);
+    }
+    cancel.killedFiles.addAll([?(closing ?? lastFile), ?previousFile]);
+    return kill(willRunAgain: true);
   }
 
   /// Kills the worker and what its tests started. Completes once it is gone.

@@ -1,12 +1,55 @@
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
+import 'package:hottest/src/run/worker_process.dart';
 import 'package:test/test.dart';
 
 void main() {
   group('RunCancellation', () {
+    test('a cancelled batch can report notRun while the previous file still has to tear down', () async {
+      final directory = Directory.systemTemp.createTempSync('hottest_cancel_');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      // Send the two results in order, without racing a real tearDownAll.
+      final script = File('${directory.path}/worker.dart')
+        ..writeAsStringSync('''
+import 'dart:io';
+
+void main() {
+  stdin.readLineSync();
+  print('${protocolPrefix}READY {"tests":[]}');
+  while (true) {
+    final line = stdin.readLineSync();
+    if (line == null || line == 'EXIT') return;
+    if (line == 'RUN pending') continue;
+    print('${protocolPrefix}RESULT {"ms":0,"errors":[],"notRun":\${line == 'RUN cancelled'}}');
+  }
+}
+''');
+      final worker = await Worker.start(const WorkerId(0), Sdk.dart(dartSdkOfHottest()), script, Options.parse([]), {});
+      addTearDown(worker.kill);
+      await worker.ready;
+      worker
+        ..previousFile = 'first'
+        ..lastFile = 'second';
+      final cancelled = await worker.runBatch(['cancelled']).single;
+      expect(cancelled.notRun, isTrue);
+      expect(worker.openFiles, {'first', 'second'});
+      await worker.runBatch(['started']).single;
+      expect(worker.openFiles, {'second'});
+
+      worker
+        ..previousFile = 'second'
+        ..lastFile = 'third';
+      final pending = worker.runBatch(['pending']).single;
+      final cancel = RunCancellation()..cancel();
+      await worker.killForCancellation(cancel);
+      await pending;
+      expect(cancel.killedFiles, {'second', 'third'});
+    });
+
     test('completes once and preserves the first reason', () async {
       final token = RunCancellation();
       expect(token.isCancelled, isFalse);
