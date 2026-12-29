@@ -253,6 +253,25 @@ void main() {
       ]);
     });
 
+    test('the live view prints the errors below a failure without a log file', () async {
+      LiveProgress(sink, workers: 1)
+        ..finished(
+          const WorkerId(0),
+          'a_test.dart',
+          'breaks',
+          TestOutcome.failed,
+          const Duration(seconds: 1),
+          pool: const PoolId(0),
+          expected: Duration.zero,
+          errors: ['Expected: 1\n  Actual: 2\n'],
+        )
+        ..done();
+      expect(
+        _plain((await output()).join('\n')),
+        contains('✗ a_test.dart "breaks" (1.0s)\n  Expected: 1\n    Actual: 2'),
+      );
+    });
+
     test('in a pipe, it prints the errors of a failure without a log file', () async {
       ShortLogProgress(sink, now: () => clock)
         ..reportFailure('a_test.dart', 'breaks', const Duration(seconds: 1), ['Expected: 1\n  Actual: 2\n'], null)

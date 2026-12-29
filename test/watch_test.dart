@@ -2,11 +2,13 @@
 @Timeout.factor(4)
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
+import 'src/hottest_binary.dart';
 
 /// End-to-end tests of `hottest --watch` under file isolation: a saved
 /// change hot reloads into the workers, the tests run again on the new code,
@@ -37,6 +39,19 @@ void main() {
       expect(watch.log.split('Watch started').last, isNot(contains(noise)));
     }
     await watch.next('Watching ');
+
+    // A one-shot run prints its own errors and leaves the watch's logs alone.
+    final result = await Process.run(
+      Platform.resolvedExecutable,
+      [...await HottestBinary.command, '--name=b'],
+      workingDirectory: fixture.root,
+      environment: fixture.localEnvironment,
+      includeParentEnvironment: false,
+      stdoutEncoding: utf8,
+    );
+    expect(result.exitCode, 1, reason: '${result.stderr}');
+    expect(result.stdout, allOf(contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))));
+    expect(File('${fixture.root}/$path').readAsStringSync(), contains('Expected: <2>'));
 
     fixture.write('lib/a.dart', 'int a() => 3;\nint b() => 2;\n');
     await watch.next('fixed: 1 in test/a_test.dart');

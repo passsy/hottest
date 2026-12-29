@@ -227,8 +227,8 @@ bool _isStdinOpen() {
   }
 }
 
-/// Files this process keeps open while it runs: its locks, see [watchDill] and
-/// [lockFailureLogs], and what [_keepStdinOpen] opens.
+/// Files this process keeps open while it runs: its locks, see [watchDill],
+/// and what [_keepStdinOpen] opens.
 final heldFiles = <RandomAccessFile>[];
 
 /// The kernel of this watch session: `watch.dill`, which a session in this
@@ -264,24 +264,6 @@ bool isWatchRunning() {
   } finally {
     file?.closeSync();
   }
-}
-
-/// Reserves the failure logs for this run until its process ends, unless
-/// another run has them. It would delete the logs that run already linked.
-///
-/// shortcut: a watch that starts during a run still clears them, give it a
-/// folder of its own when that happens.
-bool lockFailureLogs() {
-  RandomAccessFile? file;
-  try {
-    file = File('$outDir/failures.lock').openSync(mode: FileMode.append);
-    file.lockSync();
-  } on FileSystemException {
-    file?.closeSync();
-    return false;
-  }
-  heldFiles.add(file);
-  return true;
 }
 
 Future<({String? filter, bool restart})> watchSession(

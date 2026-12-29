@@ -282,11 +282,7 @@ void main() {
       Platform.resolvedExecutable,
       [...await HottestBinary.command, ...args],
       workingDirectory: fixture.root,
-      // The parent can have CI, which gets the long log.
-      environment: {
-        ...{...fixture.environment}..remove('CI'),
-        ...ci,
-      },
+      environment: {...fixture.localEnvironment, ...ci},
       includeParentEnvironment: false,
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
@@ -295,6 +291,7 @@ void main() {
     final result = await run([]);
     expect(result.exitCode, 1, reason: '${result.stderr}');
     final lines = '${result.stdout}'.trimRight().split('\n').map((it) => it.trimRight()).toList();
+    expect(lines, isNot(contains(matches(r'^finding the test files: (?:[0-9]+ms|1\.\ds)$'))));
     // Steps and counts only when they take long, as on a busy machine.
     final failure = lines.indexWhere((it) => it.startsWith('✗ test/'));
     expect(failure, isNot(-1), reason: '${result.stdout}');
@@ -307,7 +304,7 @@ void main() {
 
     for (final long in [
       await run(['--live=log']),
-      await run([], ci: {'CI': 'true'}),
+      for (final key in ['CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL']) await run([], ci: {key: 'true'}),
     ]) {
       expect(long.stdout, allOf(contains('sum of test time'), contains('Expected: <2>')));
     }
@@ -351,7 +348,7 @@ void main() {
       Platform.resolvedExecutable,
       [...await HottestBinary.command, '--workers=1', '--isolation=test', ...args],
       workingDirectory: fixture.root,
-      environment: {...fixture.environment}..remove('CI'),
+      environment: fixture.localEnvironment,
       includeParentEnvironment: false,
     );
 
@@ -370,7 +367,10 @@ void main() {
     addTearDown(second.kill);
     unawaited(second.stderr.drain<void>());
     final output = await second.stdout.transform(utf8.decoder).join();
-    expect(output, allOf(contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))));
+    expect(
+      output,
+      allOf(contains('finding the test files:'), contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))),
+    );
     expect(log.readAsStringSync(), contains('Expected: <2>'));
 
     fixture.write('go', '');
@@ -422,6 +422,8 @@ void main() {
 }
 ''');
     final run = await fixture.runInTerminal(['--workers=1']);
+    final plain = await fixture.runInTerminal(['--name=fails twice'], term: 'dumb');
+    expect(plain.output, allOf(contains('FIRST_ERROR'), contains('sum of test time')));
     final printed = _onScreen(run.output);
     expect(run.exitCode, 1, reason: printed);
 

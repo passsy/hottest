@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
+
 ## 0.4.0
 
 - Fixed hottest using only 1–2 workers on busy Macs with plenty of RAM ([#62](https://github.com/passsy/hottest/issues/62)).

@@ -20,7 +20,7 @@ abstract interface class Progress {
   void queued(PoolId pool, int count, Duration expected, int workers);
 
   /// [worker] started the test [name] of [file].
-  void started(WorkerId worker, String file, String name, {Duration expected = Duration.zero});
+  void started(WorkerId worker, String file, String name, {required Duration expected});
 
   /// [worker] does [what] with [file], which is no test.
   void busy(WorkerId worker, String file, String what);
@@ -89,14 +89,17 @@ Progress createProgress({required int workers, bool timeline = false, bool watch
 /// `--live=log`: print the log of CI also elsewhere.
 bool printsLog = false;
 
-/// Whether a script or coding agent reads the output, as it is no terminal and
-/// no CI runs.
-bool get printsShortLog => !printsLog && !isInteractiveTerminal() && !Platform.environment.containsKey('CI');
+// Some CI systems set only their own marker. Their logs must include the
+// errors, as the machine with the failure files can be gone after the job.
+final _onCI = const ['CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL'].any(Platform.environment.containsKey);
+
+/// A local script or coding agent reads the redirected output.
+bool get printsShortLog => !printsLog && !stdout.hasTerminal && !_onCI;
 
 /// A human watches: stdout is a terminal that understands ANSI escapes,
 /// no CI runs, and `--live=log` didn't ask for the log.
 bool isInteractiveTerminal() {
-  return !printsLog && stdout.hasTerminal && stdout.supportsAnsiEscapes && !Platform.environment.containsKey('CI');
+  return !printsLog && stdout.hasTerminal && stdout.supportsAnsiEscapes && !_onCI;
 }
 
 /// The result of a run in one line, colored for a terminal.
@@ -121,6 +124,9 @@ String summaryLine({
 
 /// A test name in quotes, to tell it from the text around it.
 String quoteTestName(String name) => '"$name"';
+
+String _indentError(String error) =>
+    error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n');
 
 /// The log of CI, where nothing redraws in place.
 ///
@@ -271,7 +277,7 @@ class LogProgress implements Progress {
 
   void printErrors(List<String> errors) {
     for (final error in errors) {
-      message(error.trimRight().split('\n').map((line) => line.isEmpty ? '' : '  $line').join('\n'));
+      message(_indentError(error));
     }
   }
 
@@ -769,7 +775,9 @@ class LiveProgress implements Progress {
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
       final header = '$_red✗$_reset $_dim$file$_reset ${quoteTestName(name)} $_dim(${formatDuration(took)})$_reset';
-      message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
+      message(
+        [header, if (failureLog != null) '  $_dim$failureLog$_reset' else ...errors.map(_indentError)].join('\n'),
+      );
     }
   }
 
