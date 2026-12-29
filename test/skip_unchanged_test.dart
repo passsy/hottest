@@ -619,7 +619,7 @@ void main() => test('slow', () async {
     expect(await after.quit(), 0, reason: after.log);
   });
 
-  test('--watch runs the tests of a source that changed before it watched', () async {
+  test('--watch skips and saves nothing after a change during its start', () async {
     final fixture = await _fixture();
     // The tests are declared after the compile and before the watches.
     fixture.write('test/saves_test.dart', '''
@@ -632,88 +632,38 @@ void main() {
   }
 }
 ''');
-    final first = await _run(fixture, ['--skip-unchanged']);
-    expect(first.exitCode, 0, reason: first.combined);
+    await _run(fixture, ['--skip-unchanged']);
+    final results = File('${fixture.root}/build/hottest/results.json');
+    final before = results.readAsStringSync();
     fixture
       ..runCounts()
-      ..write('build/edit', 'const number = 2;\n');
+      ..write('build/edit', 'const number = 1; // new\n');
     final watch = await fixture.watch(['--workers=1', '--skip-unchanged']);
+    await watch.next('Something changed during the start');
+    // macOS also reports the change, a moment later.
+    await watch.nextSummary(passed: 4, states: ['done', 'outdated']);
+    // Also not once the change is reloaded.
+    fixture.write('lib/number.dart', 'const number = 2;\n');
     await watch.nextSummary(passed: 0, failed: 1);
-    expect(fixture.runCounts().keys, ['imports 2'], reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
+    expect(results.readAsStringSync(), before);
   });
 
-  test('--watch recovers from a broken edit during the first compile with stdin closed', () async {
-    final Fixture fixture = await Fixture.dart('hottest_watch_mid_compile_');
-    addTearDown(fixture.dispose);
+  test('saves nothing when a test file changes during the compile', () async {
+    final fixture = await _fixture();
+    final sdk = _sdkThatEdits(fixture);
+    const skipped = "@Skip('later')\nlibrary;\n";
+    const test = "import 'package:test/test.dart';\nvoid main() => test('it', () => fail('it'));\n";
     fixture
-      ..write('lib/runs.dart', Fixture.runsLibrary)
-      ..write('lib/api.dart', 'int value() => 1;\n')
-      ..write('test/api_test.dart', '''
-import 'package:fixture/api.dart';
-import 'package:fixture/runs.dart';
-import 'package:test/test.dart';
-
-void main() => test('api', () {
-  recordRun('api \${value()}');
-  expect(value(), 1);
-});
-''');
-    // A wrapper Dart SDK whose dartaotruntime renames `value` in lib/api.dart
-    // right as the first compile finishes, before hottest settles its stamps.
-    final String realSdk = dartSdkOfHottest();
-    final Directory fakeSdk = Directory('${fixture.temp.path}/fake_sdk')..createSync();
-    Directory('${fakeSdk.path}/bin').createSync();
-    for (final String entry in ['version', 'lib']) {
-      Link('${fakeSdk.path}/$entry').createSync('$realSdk/$entry');
-    }
-    for (final String entry in ['dart', 'snapshots']) {
-      Link('${fakeSdk.path}/bin/$entry').createSync('$realSdk/bin/$entry');
-    }
-    final File trigger = File('${fixture.root}/build/rename_trigger')
-      ..createSync(recursive: true)
-      ..writeAsStringSync('int renamedValue() => 1;\n');
-    final File wrapper = File('${fakeSdk.path}/bin/dartaotruntime')
-      ..writeAsStringSync('''
-#!/usr/bin/env python3
-import os, subprocess, sys
-
-proc = subprocess.Popen(
-    [${jsonEncode('$realSdk/bin/dartaotruntime')}, *sys.argv[1:]],
-    stdout=subprocess.PIPE,
-)
-trigger = ${jsonEncode(trigger.path)}
-target = ${jsonEncode('${fixture.root}/lib/api.dart')}
-for raw in proc.stdout:
-    line = raw.decode('utf-8', errors='replace')
-    if os.path.exists(trigger) and '.dill 0' in line:
-        os.replace(trigger, target)
-    sys.stdout.buffer.write(raw)
-    sys.stdout.buffer.flush()
-sys.exit(proc.wait())
-''');
-    Process.runSync('chmod', ['+x', wrapper.path]);
-
-    final WatchSession watch = await fixture.watch(['--workers=1', '--dart-sdk=${fakeSdk.path}']);
+      ..write('test/it_test.dart', '$skipped$test')
+      ..write('build/edits/test/it_test.dart', test);
+    final watch = await fixture.watch(['--workers=1', '--skip-unchanged', '--dart-sdk=$sdk', 'test/it_test.dart']);
     await watch.closeInput();
-    await watch.next('done: compile failed, fix the error and save again');
-    // No stale tests ran while the compiled source was outdated.
-    expect(fixture.runCounts(), isEmpty, reason: watch.log);
-
-    fixture.write('test/api_test.dart', '''
-import 'package:fixture/api.dart';
-import 'package:fixture/runs.dart';
-import 'package:test/test.dart';
-
-void main() => test('api', () {
-  recordRun('api \${renamedValue()}');
-  expect(renamedValue(), 1);
-});
-''');
-    await watch.next('api.dart changed while the tests compiled, restarting.');
-    await watch.nextSummary(passed: 1);
-    expect(fixture.runCounts(), {'api 1': 1}, reason: watch.log);
+    await watch.next('Something changed during the start');
+    await watch.next('1 skipped');
     expect(await watch.signal(ProcessSignal.sigterm), 143, reason: watch.log);
+    final results = File('${fixture.root}/build/hottest/results.json');
+    expect(results.existsSync(), isFalse, reason: watch.log);
   }, testOn: '!windows');
 
   test('--watch runs a test without its @Skip once that is removed', () async {
@@ -793,6 +743,29 @@ void main() => test('it', () {
     source.deleteSync();
     expect(changedWhileCompiling(sources, written.add(const Duration(minutes: 1))), isTrue);
   });
+}
+
+/// A Dart SDK whose compiler moves the files in `build/edits` over those of the
+/// project before it says that it is done.
+String _sdkThatEdits(Fixture fixture) {
+  final real = dartSdkOfHottest();
+  final sdk = '${fixture.temp.path}/sdk';
+  Directory('$sdk/bin').createSync(recursive: true);
+  for (final entry in ['version', 'lib', 'bin/dart', 'bin/snapshots']) {
+    Link('$sdk/$entry').createSync('$real/$entry');
+  }
+  final compiler = File('$sdk/bin/dartaotruntime')
+    ..writeAsStringSync('''
+#!/bin/sh
+"$real/bin/dartaotruntime" "\$@" | while IFS= read -r line; do
+  case "\$line" in *".dill 0"*)
+    [ -d build/edits ] && cp -R build/edits/. . && rm -r build/edits ;;
+  esac
+  printf '%s\\n' "\$line"
+done
+''');
+  Process.runSync('chmod', ['+x', compiler.path]);
+  return sdk;
 }
 
 /// Windows tells whole seconds only, and a test that reads a file runs again
