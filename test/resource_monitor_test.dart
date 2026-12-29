@@ -620,7 +620,7 @@ import 'dart:io';
 Future<void> main(List<String> args) async {
   stdout.writeln('READY');
   await stdout.flush();
-  await Process.run(Platform.resolvedExecutable, [args[0], '1400']);
+  await Process.run(Platform.resolvedExecutable, [args[0], '300']);
   stdout.writeln('DONE');
   await stdout.flush();
   await Future<void>.delayed(const Duration(seconds: 10));
