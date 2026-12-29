@@ -350,7 +350,7 @@ Result: ✗ 1 failed  ✓ 95 passed  in 1.8s, now running the failed test alone 
 ✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
 ```
 
-The `Result:` line comes once every test ran, before the failed ones run again alone. It covers the tests, so you can start on their failures right away. The summary at the end has the complete result: a `tearDownAll` that fails is only reported at the end, and test files that do not load are reported before the tests run, but `Result:` does not count them.
+Before failed tests run again alone, `Result:` counts only tests. A `tearDownAll` timeout counts against the last test. If `tearDownAll` throws, hottest reports it at the end. `Result:` excludes files that fail to compile or declare their tests. Hottest reports those files at the end, or before the tests in `--watch`.
 
 Coding agents should use `hottest --skip-unchanged --isolation=test` while they work on the code or run only some tests. It runs the tests of a file in parallel and does not run failed tests a second time. At the end, one `hottest --skip-unchanged` runs the tests of a file in order, like `flutter test`. It runs all selected files again then, as a result only counts for the mode it ran with and replaces the one of the other mode.
 

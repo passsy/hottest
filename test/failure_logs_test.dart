@@ -314,6 +314,8 @@ void main() {
         await run([], ci: {key: 'true'}),
     ]) {
       expect(long.stdout, allOf(contains('sum of test time'), contains('Expected: <2>')));
+      expect(long.stdout, contains('Result: ✗ 1 failed'));
+      expect(long.stdout, isNot(contains('failed again')));
     }
 
     // Each has a log file of its own.
@@ -360,7 +362,7 @@ void main() {
     expect(output, contains(RegExp('^✗ 2 failed  ✓ 0 passed  in .+ workers', multiLine: true)));
     for (final name in ['first', 'second']) {
       final recheck = RegExp(
-        '⚠ test/fail_test\\.dart "$name" skipped on recheck .+\\s+(.+\\.recheck\\.log)',
+        '✗ test/fail_test\\.dart "$name" skipped on recheck .+\\s+(.+\\.recheck\\.log)',
       ).firstMatch(output);
       expect(recheck, isNotNull, reason: output);
       expect(File('${fixture.root}/${recheck!.group(1)}').readAsStringSync(), contains('SKIPPED ON RECHECK'));
@@ -503,6 +505,7 @@ void main() {
     final unwritable = await fixture.runInTerminal(['--workers=1', 'test/same_test.dart']);
     final onScreen = _onScreen(unwritable.output);
     expect(unwritable.exitCode, 1, reason: onScreen);
+    expect('failed again'.allMatches(onScreen), hasLength(2), reason: onScreen);
     expect(
       onScreen,
       allOf(contains('FIRST_ERROR'), contains('FIRST_OUTPUT'), contains('SECOND_ERROR'), contains('2 failed')),

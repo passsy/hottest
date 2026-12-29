@@ -267,18 +267,49 @@ void main() {
       ]);
     });
 
-    test('in a pipe, it prints how each rerun ended', () async {
-      final log = ShortLogProgress(sink, now: () => clock);
+    void reportRechecks(Progress view) {
       for (final status in ['failed again', 'flaky', 'passed alone', 'skipped on recheck']) {
-        log.rechecked('a_test.dart', 'one', status: status, took: Duration.zero, flaky: status == 'flaky');
+        view.rechecked('a_test.dart', 'one', status: status, took: Duration.zero, flaky: status == 'flaky');
       }
-      log.done();
+      view
+        ..rechecked('a_test.dart', 'one', status: 'tearDownAll timed out', flaky: false)
+        ..done();
+    }
+
+    test('the short log marks only flaky tests with a warning', () async {
+      reportRechecks(ShortLogProgress(sink, now: () => clock));
       expect(await output(), [
         '✗ a_test.dart "one" failed again (0ms)',
         '⚠ a_test.dart "one" flaky (0ms)',
-        '⚠ a_test.dart "one" passed alone (0ms)',
-        '⚠ a_test.dart "one" skipped on recheck (0ms)',
+        '✗ a_test.dart "one" passed alone (0ms)',
+        '✗ a_test.dart "one" skipped on recheck (0ms)',
+        '✗ a_test.dart "one" tearDownAll timed out',
       ]);
+    });
+
+    test('the live view marks only flaky tests with a warning', () async {
+      reportRechecks(LiveProgress(sink, workers: 1));
+      final text = _plain((await output()).join('\n'));
+      expect(text, contains('✗ a_test.dart "one" (failed again, 0ms)'));
+      expect(text, contains('⚠ flaky a_test.dart "one" (0ms)'));
+      expect(text, contains('✗ a_test.dart "one" (passed alone, 0ms)'));
+      expect(text, contains('✗ a_test.dart "one" (skipped on recheck, 0ms)'));
+      expect(text, contains('✗ a_test.dart "one" (tearDownAll timed out)'));
+    });
+
+    test('--watch with the long log prints rerun errors even with a log file', () async {
+      ShortLogProgress(sink, printsErrors: true)
+        ..rechecked(
+          'a_test.dart',
+          'one',
+          status: 'failed again',
+          took: Duration.zero,
+          flaky: false,
+          errors: ['second error'],
+          failureLog: 'build/a.recheck.log',
+        )
+        ..done();
+      expect(await output(), ['✗ a_test.dart "one" failed again (0ms)', '  second error', '  build/a.recheck.log']);
     });
 
     test('the live view prints the errors below a failure without a log file', () async {

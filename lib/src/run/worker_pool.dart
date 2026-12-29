@@ -708,7 +708,6 @@ class WorkerPool {
                 file,
                 testName,
                 status: 'tearDownAll timed out',
-                took: Duration(milliseconds: timedOut.ms),
                 flaky: false,
                 failureLog: logPath,
                 occurrence: occurrences[lastIdx],
@@ -1286,9 +1285,6 @@ class WorkerPool {
             diagnosis: diagnosis,
             differingSettings: differingSettings,
           );
-          if (failureLog == null) {
-            return;
-          }
           final (file, name) = (declarations[index].file, declarations[index].testName);
           progress.rechecked(
             file,

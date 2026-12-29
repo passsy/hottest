@@ -49,7 +49,7 @@ abstract interface class Progress {
     String file,
     String name, {
     required String status,
-    required Duration took,
+    Duration? took,
     required bool flaky,
     List<String> errors = const [],
     String? failureLog,
@@ -308,7 +308,7 @@ class LogProgress implements Progress {
     String file,
     String name, {
     required String status,
-    required Duration took,
+    Duration? took,
     required bool flaky,
     List<String> errors = const [],
     String? failureLog,
@@ -469,7 +469,7 @@ class ShortLogProgress extends LogProgress {
     String file,
     String name, {
     required String status,
-    required Duration took,
+    Duration? took,
     required bool flaky,
     List<String> errors = const [],
     String? failureLog,
@@ -483,7 +483,11 @@ class ShortLogProgress extends LogProgress {
     }
     final line = lineInFile(file, errors);
     final test = '$file${line == null ? '' : ':$line'} ${quoteTestName(name)}';
-    message('${status == 'failed again' ? '✗' : '⚠'} $test $status (${formatDuration(took)})');
+    final duration = took == null ? '' : ' (${formatDuration(took)})';
+    message('${flaky ? '⚠' : '✗'} $test $status$duration');
+    if (printsErrors) {
+      printErrors(errors);
+    }
     if (failureLog != null) {
       message('  $failureLog');
     }
@@ -819,15 +823,16 @@ class LiveProgress implements Progress {
     String file,
     String name, {
     required String status,
-    required Duration took,
+    Duration? took,
     required bool flaky,
     List<String> errors = const [],
     String? failureLog,
     int occurrence = 0,
   }) {
     final badge = flaky ? '$_yellow⚠ $status$_reset' : '$_red✗$_reset';
-    final detail = flaky ? formatDuration(took) : '$status, ${formatDuration(took)}';
-    final header = '$badge $_dim$file$_reset ${quoteTestName(name)} $_dim($detail)$_reset';
+    final details = [if (!flaky) status, if (took != null) formatDuration(took)];
+    final detail = details.isEmpty ? '' : ' $_dim(${details.join(', ')})$_reset';
+    final header = '$badge $_dim$file$_reset ${quoteTestName(name)}$detail';
     message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
   }
 
