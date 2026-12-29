@@ -82,15 +82,15 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final assetsPhase = Stopwatch()..start();
   final packages = PackageConfig.load();
   final assetsRebuilt = ensureTestAssets(sdk, AssetPackages(sdk, packages)).whenComplete(assetsPhase.stop);
-  // Not awaited before the tests compile.
-  unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
+  // Also join Flutter when another error takes precedence.
+  final assetsDone = assetsRebuilt.then((_) {}, onError: (_) {});
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
   List<String> testFiles = selectTestFiles(options);
   if (testFiles.isEmpty) {
     status.clear();
-    await assetsRebuilt.then((_) {}, onError: (_) {});
+    await assetsDone;
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
@@ -154,7 +154,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   var broken = const <String, String>{};
   final kernelCache = KernelCache(sdk, options)..restoreTimings();
   var compileLabel = 'compile (cached)';
-  Future<void>? cachingPackages;
+  final onCI = Platform.environment.containsKey('CI');
+  Future<void> Function()? cachePackages;
   bool isEntryIntact = true;
   if (!upToDate) {
     compileLabel = 'compile';
@@ -176,7 +177,13 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
     final compileStart = DateTime.now();
-    final compiled = await compileTestFiles(sdk, dill, options, testFiles);
+    final compiled = await compileTestFiles(sdk, dill, options, testFiles).onError<CompileError>((
+      error,
+      stackTrace,
+    ) async {
+      await assetsDone;
+      Error.throwWithStackTrace(error, stackTrace);
+    });
     final compiler = compiled.compiler;
     broken = compiled.broken;
     isEntryIntact = compiled.isEntryIntact;
@@ -191,15 +198,15 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     fingerprintFile.writeAsStringSync(isOutdated ? flags : compiledFingerprint);
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
-      if (Platform.environment.containsKey('CI')) {
+      if (onCI) {
         // CI saves its cache right after the tests, a detached process might
         // not be done by then. A job that keeps no cache would compile for
         // nothing, the first one that does has a cache from this run.
         if (isCachePersisted) {
-          cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
+          cachePackages = () => packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
         }
       } else {
-        await fillPackageKernelsInBackground();
+        cachePackages = fillPackageKernelsInBackground;
       }
     }
   } else {
@@ -213,7 +220,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     if (options.skipUnchanged && broken.keys.any(saved!.hasLoaded)) {
       // The change is not finished. The others run with the next call. Not for
       // a file that never compiled, it would keep them from running at all.
-      await cachingPackages;
+      await cachePackages?.call();
       writeFileReports(options, const [], const {}, broken, flutter: sdk.isFlutter);
       stdout.writeln(
         '✗ ${broken.length} ${broken.length == 1 ? 'test file does' : 'test files do'} not compile, no test ran',
@@ -232,6 +239,11 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phase = Stopwatch()..start();
   status.show('bundling assets');
   final bundled = await assetsRebuilt;
+  // Only after a successful bundle, so a failure leaves no compiler behind.
+  final cachingPackages = cachePackages?.call();
+  if (!onCI && cachingPackages != null) {
+    await cachingPackages;
+  }
   saved?.refreshAssets(sdk);
   phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
   phases['wait for assets'] = phase.elapsedMilliseconds;
@@ -392,7 +404,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         ]),
       );
   }
-  if (cachingPackages != null) {
+  if (onCI && cachingPackages != null) {
     phase = Stopwatch()..start();
     status.show('caching the package kernels for the next checkout');
     await cachingPackages;

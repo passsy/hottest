@@ -4,18 +4,14 @@ import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/virtual_packages.dart';
+import 'package:hottest/src/project/build_error.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/run/process_tree.dart';
 
-class CompileError implements Exception {
-  CompileError(this.output);
-
-  final String output;
-
-  @override
-  String toString() => output;
+class CompileError extends BuildError {
+  CompileError(String output) : super(output, 'compile failed');
 }
 
 /// A compiler that compiled [testFiles] without [broken], the test files

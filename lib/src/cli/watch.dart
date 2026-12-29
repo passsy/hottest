@@ -8,6 +8,7 @@ import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/project/build_error.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
@@ -109,13 +110,13 @@ Future<void> runWatch(Options options) async {
       ({String? filter, bool restart}) session;
       try {
         session = await _runWatchSession(options, input, filter, dill, (stop) => stopRun = stop);
-      } on CompileError catch (error) {
+      } on BuildError catch (error) {
         // Without an input nobody can press Enter.
         if (!isRestart || isQuitting || inputClosed.isCompleted) {
           rethrow;
         }
         stdout.writeln(error);
-        const message = 'compile failed, fix the error and press Enter.';
+        final message = '${error.summary}, fix the error and press Enter.';
         stdout.writeln(isInteractiveTerminal() ? '$message q or Ctrl+C quits.' : '${_timeOfDay()}  done: $message');
         final line = await Future.any([_nextLine(input), inputClosed.future.then((_) => null)]);
         if (line == null) {
@@ -137,7 +138,7 @@ Future<void> runWatch(Options options) async {
     // Before the log says that it stopped, both can go to one file.
     warn(switch (error) {
       UsageException() => error.message,
-      CompileError() => '$error',
+      BuildError() => '$error',
       _ => 'Unhandled exception:\n$error\n$stackTrace',
     });
     await quitNow(error is UsageException ? 64 : 255);

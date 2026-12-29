@@ -506,6 +506,42 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test(
+    'waits for a fix when a path package breaks asset bundling on restart',
+    () async {
+      final fixture = await Fixture.flutter('hottest_watch_assets_');
+      addTearDown(fixture.dispose);
+      const pubspec = 'name: kit\nenvironment:\n  sdk: ^3.5.0\n';
+      fixture
+        ..write('../kit/pubspec.yaml', pubspec)
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('test/a_test.dart', Fixture.quietTest(package: 'flutter_test/flutter_test.dart'));
+      File('${fixture.root}/pubspec.yaml').writeAsStringSync('  kit:\n    path: ../kit\n', mode: FileMode.append);
+      final get = await Process.run(
+        flutterExecutable!,
+        ['pub', 'get', '--offline'],
+        workingDirectory: fixture.root,
+        runInShell: Platform.isWindows,
+      );
+      expect(get.exitCode, 0, reason: '${get.stdout}\n${get.stderr}');
+      final watch = await fixture.watch(['--workers=1']);
+      await watch.nextSummary(passed: 1);
+      await watch.next('Watching ');
+
+      fixture.write('../kit/pubspec.yaml', '${pubspec}flutter:\n  assets:\n    - missing.txt\n');
+      await watch.next('missing.txt');
+      expect(await watch.next('  done: bundling assets failed'), endsWith('fix the error and press Enter.'));
+      fixture.write('../kit/pubspec.yaml', pubspec);
+      watch.send('');
+      await watch.next('bundled assets');
+      await watch.nextSummary(passed: 1);
+      expect(fixture.runCounts(), {'none': 2});
+      expect(await watch.quit(), 0, reason: watch.log);
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
+
   test('ends when it restarts with a compile error and nobody can press Enter', () async {
     final fixture = await _fixture();
     fixture

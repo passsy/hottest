@@ -211,6 +211,21 @@ void main() {
     }
   });
 
+  _assetTest('distinguishes a missing Flutter executable from a failed bundle', (packages) async {
+    await expectLater(ensureTestAssets(_Flutter(), packages), throwsA(isA<ProcessException>()));
+    for (final output in ['missing asset', '']) {
+      final sdk = _flutterScript([
+        if (output.isNotEmpty) 'echo $output',
+        if (Platform.isWindows) 'exit /b 2' else 'exit 2',
+      ]);
+      final expected = output.isEmpty ? 'flutter test failed (exit 2)' : output;
+      await expectLater(
+        ensureTestAssets(sdk, packages),
+        throwsA(isA<AssetBundleError>().having((it) => it.output, 'output', expected)),
+      );
+    }
+  });
+
   _assetTest('a failed rebuild invalidates the bundle even after undoing the edit', (packages) async {
     final manifest = File(_write('$testAssetsDirectory/AssetManifest.bin'));
     File(_write('$outDir/assets.fingerprint')).writeAsStringSync(assetFingerprint(packages));
@@ -246,14 +261,17 @@ class _Flutter extends Sdk {
 }
 
 Sdk _flutter(List<String> writes) {
-  final sdk = _Flutter();
-  final script = File(sdk.flutter)..createSync(recursive: true);
-  final lines = [
-    if (Platform.isWindows) '@echo off' else '#!/bin/sh',
+  return _flutterScript([
     for (final path in ['$testAssetsDirectory/AssetManifest.bin', ...writes])
       'echo changed > "${(File(path)..parent.createSync(recursive: true)).path}"',
     'echo Does not exist',
-  ];
+  ]);
+}
+
+Sdk _flutterScript(List<String> commands) {
+  final sdk = _Flutter();
+  final script = File(sdk.flutter)..createSync(recursive: true);
+  final lines = [if (Platform.isWindows) '@echo off' else '#!/bin/sh', ...commands];
   script.writeAsStringSync(lines.join(Platform.lineTerminator));
   if (!Platform.isWindows) {
     Process.runSync('chmod', ['+x', script.path]);

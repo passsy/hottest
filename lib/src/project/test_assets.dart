@@ -4,12 +4,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/package_kernels.dart';
+import 'package:hottest/src/project/build_error.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 
 const testAssetsDirectory = 'build/unit_test_assets';
+
+class AssetBundleError extends BuildError {
+  AssetBundleError(String output) : super(output, 'bundling assets failed');
+}
 
 /// Only packages whose assets can change without a new lockfile or SDK.
 class AssetPackages {
@@ -257,9 +262,9 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
       analysisOptions.writeAsBytesSync(options);
     }
   }
-  final output = '${result.stdout}\n${result.stderr}';
+  final output = '${result.stdout}\n${result.stderr}'.trim();
   if (!manifest.existsSync() || !output.contains('Does not exist')) {
-    throw ProcessException(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode);
+    throw AssetBundleError(output.isEmpty ? 'flutter test failed (exit ${result.exitCode})' : output);
   }
   final fingerprint = before.fingerprint();
   if (fingerprint != null) {
