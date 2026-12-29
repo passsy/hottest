@@ -109,7 +109,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final unchanged = options.skipUnchanged ? saved!.check(testFiles, options.name) : const UnchangedFiles();
   if (unchanged.files.length == testFiles.length) {
     status.clear();
-    await assetsRebuilt;
     writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
     final state = overallStateText(
       passed: unchanged.passed,
@@ -207,7 +206,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     if (options.skipUnchanged && broken.keys.any(saved!.hasLoaded)) {
       // The change is not finished. The others run with the next call. Not for
       // a file that never compiled, it would keep them from running at all.
-      await assetsRebuilt;
       await cachingPackages;
       writeFileReports(options, const [], const {}, broken, flutter: sdk.isFlutter);
       stdout.writeln(
