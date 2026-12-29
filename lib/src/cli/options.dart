@@ -152,6 +152,9 @@ class Options {
       'random' => Random().nextInt(1 << 32),
       final number => int.parse(number),
     };
+    if (skipUnchanged && seed != null) {
+      throw UsageException('--test-randomize-ordering-seed shuffles all tests, leave out --skip-unchanged');
+    }
     final fileReporters = [
       for (final reporter in args.all('file-reporter'))
         switch (reporter.split(':')) {

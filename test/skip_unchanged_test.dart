@@ -173,17 +173,12 @@ void main() => test('starts', () {
 
   group('runs a test file again', () {
     /// Runs [test], which passes, then changes something and expects it to fail.
-    Future<void> expectNoticed(
-      Fixture fixture,
-      String test,
-      void Function() change, {
-      List<String> firstArgs = const [],
-    }) async {
+    Future<void> expectNoticed(Fixture fixture, String test, void Function() change) async {
       fixture.write('test/it_test.dart', test);
       await _pause();
-      final first = await _run(fixture, ['--skip-unchanged', ...firstArgs, 'test/it_test.dart']);
+      final first = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
       expect(first.exitCode, 0, reason: first.combined);
-      final same = await _run(fixture, ['--skip-unchanged', ...firstArgs, 'test/it_test.dart']);
+      final same = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
       expect(same.stdout, contains('nothing to run'), reason: same.combined);
       change();
       await _pause();
@@ -231,27 +226,14 @@ void main() => test('it', () {
       expect(next.exitCode, 1, reason: next.combined);
     });
 
-    test('for another order of the tests', () async {
-      await expectNoticed(
-        await _fixture(),
-        '''
-import 'package:test/test.dart';
-
-bool isFirst = true;
-void main() {
-  for (int i = 0; i < 6; i++) {
-    test('\$i', () {
-      if (isFirst) {
-        expect(i, isNot(0));
-      }
-      isFirst = false;
-    });
-  }
-}
-''',
-        () {},
-        firstArgs: ['--test-randomize-ordering-seed=1'],
-      );
+    test('that passed in a shuffled order', () async {
+      final fixture = await _fixture();
+      const seed = '--test-randomize-ordering-seed=1';
+      await _run(fixture, [seed]);
+      final watch = await fixture.watch(['--workers=1', seed]);
+      await watch.nextSummary(passed: 4);
+      expect(await watch.quit(), 0, reason: watch.log);
+      expect(File('${fixture.root}/build/hottest/results.json').existsSync(), isFalse);
     });
 
     test('for a file that another one read first for both', () async {

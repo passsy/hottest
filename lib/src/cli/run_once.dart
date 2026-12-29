@@ -99,9 +99,10 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     await assetsRebuilt;
   }
   final testConfig = testConfigEnvironment();
-  // CI starts from a fresh checkout, where nothing would read them.
+  // CI starts from a fresh checkout, where nothing would read them. A pass in a
+  // shuffled order says nothing about the usual one.
   final SavedResults? saved;
-  if (options.skipUnchanged || !Platform.environment.containsKey('CI')) {
+  if (options.skipUnchanged || (options.seed == null && !Platform.environment.containsKey('CI'))) {
     saved = SavedResults.load(sdk, options, PackageConfig.load(), testFiles, testConfig);
   } else {
     saved = null;

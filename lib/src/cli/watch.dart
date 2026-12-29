@@ -1535,9 +1535,11 @@ Future<({String? filter, bool restart})> _watchSession(
   subscriptions
     ..add(File(lockfilePath).absolute.parent.watch().listen(onDependencies))
     ..add(File(packageConfigPath).absolute.parent.watch().listen(onDependencies));
-  // Nobody knows what the program has of a change from before the watches.
+  // Nobody knows what the program has of a change from before the watches. A
+  // pass in a shuffled order says nothing about the usual one.
   saved.sources.settle();
   canSave =
+      options.seed == null &&
       isEntryIntact &&
       saved.sources.isSettled &&
       changedDependencies().isEmpty &&

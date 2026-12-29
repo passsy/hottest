@@ -3,10 +3,16 @@ import 'package:hottest/src/cli/watch.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('--skip-unchanged needs all tests for coverage and shards', () {
+  test('--skip-unchanged needs all tests for coverage, shards and a shuffled order', () {
     expect(() => Options.parse(['--skip-unchanged', '--coverage']), throwsA(isA<UsageException>()));
     expect(() => Options.parse(['--skip-unchanged', '--total-shards=2']), throwsA(isA<UsageException>()));
-    expect(Options.parse(['--skip-unchanged']).skipUnchanged, isTrue);
+    for (final seed in ['1', 'random']) {
+      expect(
+        () => Options.parse(['--skip-unchanged', '--test-randomize-ordering-seed=$seed']),
+        throwsA(isA<UsageException>()),
+      );
+    }
+    expect(Options.parse(['--skip-unchanged', '--test-randomize-ordering-seed=0']).skipUnchanged, isTrue);
   });
 
   test('two CPUs start two workers in auto mode', () {
