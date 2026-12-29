@@ -92,11 +92,9 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
       // runs before the setUp above restores it.
       buffer.writeln('      setUpAll(() => comparator = goldenFileComparator);');
     }
-    final testOn = testOnOf(file);
-    final annotations = fileAnnotationArguments(File(file).readAsStringSync());
     buffer
       ..writeln('    });')
-      ..writeln('  }${testOn == null ? '' : ', testOn: ${jsonEncode(testOn)}'}$annotations);');
+      ..writeln('  }${declareArguments(File(file).readAsStringSync())});');
   }
   buffer
     ..writeln('}')
@@ -138,10 +136,12 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   return entry;
 }
 
-/// The platform selector of the `@TestOn` annotation of [testFile].
-String? testOnOf(String testFile) {
+/// The arguments of `declareFile` that the entry has from the annotations in the
+/// [source] of a test file: `@TestOn`, `@Timeout`, `@Skip` and `@Tags`.
+String declareArguments(String source) {
   final annotation = RegExp(r'''^@TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
-  return annotation.firstMatch(File(testFile).readAsStringSync())?.group(2);
+  final testOn = annotation.firstMatch(source)?.group(2);
+  return '${testOn == null ? '' : ', testOn: ${jsonEncode(testOn)}'}${fileAnnotationArguments(source)}';
 }
 
 /// The closest `flutter_test_config.dart` to [testFile], in its directory

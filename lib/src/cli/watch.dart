@@ -1206,6 +1206,8 @@ Future<({String? filter, bool restart})> _watchSession(
         final retained = <String>[];
         // Files the analyzer can't read, which may hide a changed initializer.
         final unread = <String>[];
+        // Test files whose annotations the entry has as they were.
+        final annotated = <String>[];
         for (final MapEntry(key: path, value: content) in contents.entries) {
           if (!isSource(path)) {
             // New, no worker has a value of its variables.
@@ -1215,6 +1217,9 @@ Future<({String? filter, bool restart})> _watchSession(
           retained.addAll([for (final name in changed) '${baseName(path)} $name']);
           if (parses != true) {
             unread.add(baseName(path));
+          }
+          if (knownTests.contains(path) && declareArguments(content) != declareArguments(compiled[path] ?? '')) {
+            annotated.add(baseName(path));
           }
         }
         final stopwatch = Stopwatch()..start();
@@ -1248,6 +1253,12 @@ Future<({String? filter, bool restart})> _watchSession(
         if (unread.isNotEmpty) {
           final by = analysis.analyzer ?? 'No analyzer';
           prompt.log("$by can't read ${unread.join(', ')}, restarting workers in case an initializer changed.");
+          compiler.reject();
+          restartWorkers();
+          return;
+        }
+        if (annotated.isNotEmpty) {
+          prompt.log('${annotated.join(', ')} changed its annotations, restarting.');
           compiler.reject();
           restartWorkers();
           return;

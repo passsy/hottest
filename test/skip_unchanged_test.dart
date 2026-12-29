@@ -589,6 +589,34 @@ void main() => test('slow', () async {
     expect(await after.quit(), 0, reason: after.log);
   });
 
+  test('--watch runs a test without its @Skip once that is removed', () async {
+    final fixture = await _fixture();
+    String source(String annotation) {
+      return '''
+$annotation
+library;
+
+import 'package:test/test.dart';
+
+void main() => test('it', () => expect(1, 2));
+''';
+    }
+
+    fixture.write('test/it_test.dart', source("@Skip('later')"));
+    final watch = await fixture.watch(['--workers=1', 'test/it_test.dart']);
+    await watch.next('done: ');
+    await watch.next('Watching ');
+    fixture.write('test/it_test.dart', source('missing'));
+    await watch.next('compile failed');
+    fixture.write('test/it_test.dart', source(''));
+    await watch.next('it_test.dart changed its annotations, restarting.');
+    await watch.nextSummary(passed: 0, failed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+    final next = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+    expect(next.exitCode, 1, reason: next.combined);
+    expect(next.stdout, contains('running 1 test file: 1 failed before\n'));
+  });
+
   test('--watch saves no result for a test file that it never compiled', () async {
     final fixture = await Fixture.dart('hottest_skip_unchanged_');
     addTearDown(fixture.dispose);
