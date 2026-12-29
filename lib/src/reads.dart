@@ -12,20 +12,24 @@ final _failedGolden = RegExp(r'(^|/)failures/[^/]*_(masterImage|testImage|isolat
 
 /// Whether a change of [path] can matter to a test that read it: a file below
 /// one of [roots], and no output of a build or of a golden that failed.
-bool isReadInScope(String path, Iterable<String> roots) {
-  final separator = Platform.pathSeparator;
+bool isReadInScope(String path, Iterable<String> roots, {bool? isWindows}) {
+  final ignoresCase = isWindows ?? Platform.isWindows;
+  final separator = ignoresCase ? r'\' : '/';
+  // A test can write the drive or the project in another case.
+  String fold(String it) => ignoresCase ? it.toLowerCase() : it;
   bool isInRoot = false;
   // A package can be in another one, each has its own outputs.
   for (final root in roots) {
-    if (path.startsWith('$root$separator')) {
-      final segments = path.substring(root.length + 1).split(separator);
+    final prefix = '$root$separator';
+    if (path.length >= prefix.length && fold(path.substring(0, prefix.length)) == fold(prefix)) {
+      final segments = path.substring(prefix.length).split(separator);
       const outputs = {'build', '.dart_tool', '.git'};
-      if (outputs.contains(segments.first) || _failedGolden.hasMatch(segments.join('/'))) {
+      if (outputs.contains(fold(segments.first)) || _failedGolden.hasMatch(segments.join('/'))) {
         return false;
       }
       isInRoot = true;
     }
-    isInRoot |= path == root;
+    isInRoot |= fold(path) == fold(root);
   }
   return isInRoot;
 }
@@ -53,9 +57,12 @@ final class ReadRecorder extends IOOverrides {
       _windowsRoots = (isWindows ?? Platform.isWindows)
           ? [for (final root in _roots) root.replaceAll('/', r'\').toLowerCase()]
           : const [] {
+    _ofIsolate = this;
     resetDirectory();
   }
 
+  // Sending a Directory to another isolate must leave the recorder here.
+  static ReadRecorder? _ofIsolate;
   final List<String> _roots;
   final bool _isWindows;
   final List<String> _windowsRoots;
@@ -88,10 +95,26 @@ final class ReadRecorder extends IOOverrides {
   static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
   static final _unnormalized = RegExp(r'(^|[/\\])\.{1,2}($|[/\\])|[/\\]{2}');
 
-  void note(ReadKind kind, String path) {
+  // Watch can still use a partial observation. A saved pass cannot.
+  bool canReuse = true;
+  static final _parent = RegExp(r'(^|[/\\])\.\.($|[/\\])');
+
+  void note(ReadKind kind, String path, {bool regularFile = false}) {
+    if (_isOutside(path)) {
+      return;
+    }
+    if (!regularFile || _parent.hasMatch(path) || path.isEmpty) {
+      canReuse = false;
+    }
     // Tests that work in a temp directory can make thousands of those.
-    if (!_isOutside(path) && _reads.length <= _rawLimit) {
+    if (_reads.length <= _rawLimit) {
       _reads.add((kind, path));
+    }
+  }
+
+  void _unsupported(String path) {
+    if (!_isOutside(path)) {
+      canReuse = false;
     }
   }
 
@@ -121,15 +144,20 @@ final class ReadRecorder extends IOOverrides {
         return false;
       }
       final normalized = path.replaceAll('/', r'\').toLowerCase();
-      return !_windowsRoots.any(normalized.startsWith);
+      return !_windowsRoots.any((root) => normalized == root || normalized.startsWith('$root\\'));
     }
-    return path.startsWith('/') && !_roots.any(path.startsWith);
+    return path.startsWith('/') && !_roots.any((root) => path == root || path.startsWith('$root/'));
   }
 
   /// The next file starts in the working directory of now.
   void resetDirectory() {
     _looked.clear();
-    _workingDirectory = super.getCurrentDirectory().path;
+    try {
+      _workingDirectory = super.getCurrentDirectory().path;
+    } on FileSystemException {
+      canReuse = false;
+      _workingDirectory = _roots.first;
+    }
     _workingDirectories
       ..clear()
       ..add(_workingDirectory);
@@ -155,16 +183,18 @@ final class ReadRecorder extends IOOverrides {
   }
 
   /// Null for a path that no file can have, like `package:a/b.dart` on Windows.
-  static String? _normalized(String directory, String path) {
+  String? _normalized(String directory, String path) {
     final String normalized;
     try {
       normalized = Uri.directory(directory).resolveUri(Uri.file(path)).toFilePath();
       // Uri throws errors for input that it does not take.
       // ignore: avoid_catching_errors
     } on ArgumentError {
+      canReuse = false;
       return null;
       // ignore: avoid_catching_errors
     } on UnsupportedError {
+      canReuse = false;
       return null;
     }
     final hasSlash = normalized.length > 1 && normalized.endsWith(Platform.pathSeparator);
@@ -188,7 +218,7 @@ final class ReadRecorder extends IOOverrides {
 
   static final _upToLastParent = RegExp(r'^(.*/)?\.\.(?=/|$)');
 
-  Directory _recording(Directory directory) => _RecordedDirectory(directory, this);
+  Directory _recording(Directory directory) => _RecordedDirectory(directory);
 
   @override
   Directory createDirectory(String path) => _recording(super.createDirectory(path));
@@ -200,12 +230,13 @@ final class ReadRecorder extends IOOverrides {
   void setCurrentDirectory(String path) {
     super.setCurrentDirectory(path);
     _looked.clear();
+    canReuse = false;
     _workingDirectories.add(_workingDirectory = super.getCurrentDirectory().path);
   }
 
   @override
   File createFile(String path) {
-    note(ReadKind.path, path);
+    note(ReadKind.path, path, regularFile: true);
     _announce(path);
     return super.createFile(path);
   }
@@ -214,6 +245,20 @@ final class ReadRecorder extends IOOverrides {
   Link createLink(String path) {
     note(ReadKind.path, path);
     return super.createLink(path);
+  }
+
+  @override
+  Future<bool> fseIdentical(String path1, String path2) {
+    _unsupported(path1);
+    _unsupported(path2);
+    return super.fseIdentical(path1, path2);
+  }
+
+  @override
+  bool fseIdenticalSync(String path1, String path2) {
+    _unsupported(path1);
+    _unsupported(path2);
+    return super.fseIdenticalSync(path1, path2);
   }
 
   @override
@@ -242,14 +287,21 @@ final class ReadRecorder extends IOOverrides {
 }
 
 class _RecordedDirectory implements Directory {
-  _RecordedDirectory(this._directory, this._recorder);
+  _RecordedDirectory(this._directory);
 
   final Directory _directory;
-  final ReadRecorder _recorder;
+  ReadRecorder? get _recorder => ReadRecorder._ofIsolate;
 
-  void _noteList(bool recursive) => _recorder.note(recursive ? ReadKind.tree : ReadKind.list, path);
+  // Access to a path (for example File.parent.path) is harmless. Directory
+  // operations can depend on more than the bytes of a known file.
+  Directory get _io {
+    _recorder?._unsupported(path);
+    return _directory;
+  }
 
-  FileSystemEntity _recording(FileSystemEntity entity) => entity is Directory ? _recorder._recording(entity) : entity;
+  void _noteList(bool recursive) => _recorder?.note(recursive ? ReadKind.tree : ReadKind.list, path);
+
+  FileSystemEntity _recording(FileSystemEntity entity) => entity is Directory ? _RecordedDirectory(entity) : entity;
 
   @override
   Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) {
@@ -267,13 +319,13 @@ class _RecordedDirectory implements Directory {
 
   @override
   Future<bool> exists() {
-    _recorder.note(ReadKind.path, path);
+    _recorder?.note(ReadKind.path, path);
     return _directory.exists();
   }
 
   @override
   bool existsSync() {
-    _recorder.note(ReadKind.path, path);
+    _recorder?.note(ReadKind.path, path);
     return _directory.existsSync();
   }
 
@@ -300,49 +352,55 @@ class _RecordedDirectory implements Directory {
 
   @override
   Future<Directory> create({bool recursive = false}) async {
-    await _directory.create(recursive: recursive);
+    await _io.create(recursive: recursive);
     return this;
   }
 
   @override
-  void createSync({bool recursive = false}) => _directory.createSync(recursive: recursive);
+  void createSync({bool recursive = false}) => _io.createSync(recursive: recursive);
 
   @override
-  Future<Directory> createTemp([String? prefix]) async => Directory((await _directory.createTemp(prefix)).path);
+  Future<Directory> createTemp([String? prefix]) async => Directory((await _io.createTemp(prefix)).path);
 
   @override
-  Directory createTempSync([String? prefix]) => Directory(_directory.createTempSync(prefix).path);
+  Directory createTempSync([String? prefix]) => Directory(_io.createTempSync(prefix).path);
 
   @override
   Future<FileSystemEntity> delete({bool recursive = false}) async {
-    await _directory.delete(recursive: recursive);
+    await _io.delete(recursive: recursive);
     return this;
   }
 
   @override
-  void deleteSync({bool recursive = false}) => _directory.deleteSync(recursive: recursive);
+  void deleteSync({bool recursive = false}) => _io.deleteSync(recursive: recursive);
 
   @override
-  Future<Directory> rename(String newPath) async => Directory((await _directory.rename(newPath)).path);
+  Future<Directory> rename(String newPath) async {
+    _recorder?._unsupported(newPath);
+    return Directory((await _io.rename(newPath)).path);
+  }
 
   @override
-  Directory renameSync(String newPath) => Directory(_directory.renameSync(newPath).path);
+  Directory renameSync(String newPath) {
+    _recorder?._unsupported(newPath);
+    return Directory(_io.renameSync(newPath).path);
+  }
 
   @override
   Future<String> resolveSymbolicLinks() {
-    _recorder.note(ReadKind.path, path);
+    _recorder?.note(ReadKind.path, path);
     return _directory.resolveSymbolicLinks();
   }
 
   @override
   String resolveSymbolicLinksSync() {
-    _recorder.note(ReadKind.path, path);
+    _recorder?.note(ReadKind.path, path);
     return _directory.resolveSymbolicLinksSync();
   }
 
   @override
   Stream<FileSystemEvent> watch({int events = FileSystemEvent.all, bool recursive = false}) =>
-      _directory.watch(events: events, recursive: recursive);
+      _io.watch(events: events, recursive: recursive);
 
   @override
   String toString() => _directory.toString();

@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/reads.dart';
 
-/// What the tests of this watch session read by path, null without one.
+/// What the tests read by path, null when nobody needs it.
 FileReads? fileReads;
 
 /// The files and directories that tests read by their path, as the workers
@@ -31,12 +31,17 @@ class FileReads {
   /// Those that did so while they declared their tests.
   final Set<String> _unknownDeclaring = {};
 
+  final Set<String> _unsupported = {};
+
   /// Adds one entry of the `reads` of a worker.
   void add(Map<Object?, Object?> message) {
     final source = message['source']! as String;
     final isDeclaring = message['declaring']! as bool;
     void addTo(Map<String, bool> readers) =>
         readers.update(source, (before) => before || isDeclaring, ifAbsent: () => isDeclaring);
+    if (message['unsupported'] == true) {
+      _unsupported.add(source);
+    }
     if (message['isComplete'] == false) {
       (isDeclaring ? _unknownDeclaring : _unknown).add(source);
     }
@@ -54,6 +59,25 @@ class FileReads {
       }
     }
   }
+
+  /// Adds a read that an earlier hottest noted.
+  void restore(ReadKind kind, String path, {required String source, required bool isDeclaring}) =>
+      (_readers[(kind, path)] ??= {}).update(source, (it) => it || isDeclaring, ifAbsent: () => isDeclaring);
+
+  /// What [sources] read.
+  Iterable<({ReadKind kind, String path, String source, bool isDeclaring})> readsOf(Set<String> sources) sync* {
+    for (final MapEntry(key: (kind, path), value: readers) in _readers.entries) {
+      for (final source in sources) {
+        final isDeclaring = readers[source];
+        if (isDeclaring != null) {
+          yield (kind: kind, path: path, source: source, isDeclaring: isDeclaring);
+        }
+      }
+    }
+  }
+
+  bool canReuse(Set<String> sources) =>
+      !sources.any((it) => _unsupported.contains(it) || _unknown.contains(it) || _unknownDeclaring.contains(it));
 
   /// Any change can matter to [source] until it runs again.
   void addUnknown(String source) => _unknown.add(source);

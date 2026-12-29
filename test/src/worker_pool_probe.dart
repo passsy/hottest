@@ -364,7 +364,10 @@ void main() {
       sdk: null,
     );
     final dill = File('build/hottest/watch_pool.dill');
-    final (:compiler, :entry, broken: _) = await compileTestFiles(sdk, dill, options, [...files, ...empty]);
+    final (:compiler, :entry, broken: _, isEntryIntact: _) = await compileTestFiles(sdk, dill, options, [
+      ...files,
+      ...empty,
+    ]);
     final decisions = StreamController<ScaleDecision>.broadcast(sync: true);
     final pool = WorkerPool(sdk, dill, options, [...files, ...empty], scaleDecisions: decisions.stream);
     addTearDown(() async {
@@ -434,7 +437,7 @@ void main() {
     names = [for (final declaration in pool.declarations) declaration.name];
     // A test that passes loses the log of its failure, the others keep theirs.
     final failureLogs = FailureLogs();
-    final logs = {for (final name in names) name: _logFailure(failureLogs, name)};
+    final logs = {for (final test in pool.declarations) test.name: _logFailure(failureLogs, test)};
     expect(await pool.runAll(names, null, files: {files.first}, failureLogs: failureLogs), hasLength(1));
     expect(names.where((name) => !logs[name]!.existsSync()), [startsWith(files.first)]);
     expect(pool.slots, 2);
@@ -443,7 +446,7 @@ void main() {
   });
 }
 
-File _logFailure(FailureLogs logs, String name) {
+File _logFailure(FailureLogs logs, Declaration test) {
   final result = TestResult(1, ['failed before'], '');
-  return File(logs.writeFailure(fullName: name, result: result, isolation: Isolation.file, flutter: false)!);
+  return File(logs.writeFailure(test: test, result: result, isolation: Isolation.file, flutter: false)!);
 }

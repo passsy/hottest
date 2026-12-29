@@ -12,6 +12,9 @@ import 'package:test/test.dart';
 
 import 'src/e2e.dart';
 
+Declaration _declaration(String file, String name) =>
+    (file: file, name: '$file $name', url: null, line: null, column: null, timeoutMs: null);
+
 void main() {
   group('FailureLogs', () {
     late Directory temp;
@@ -34,8 +37,9 @@ void main() {
       expect(dir.existsSync(), isTrue);
       expect(dir.listSync(), isEmpty);
 
+      final declaration = _declaration('test/foo_test.dart', "group doesn't crash");
       final failPath = logs.writeFailure(
-        fullName: "test/foo_test.dart group doesn't crash",
+        test: declaration,
         result: TestResult(
           42,
           ['Bad state: boom\n#0 main (test/foo_test.dart:10)'],
@@ -58,7 +62,7 @@ void main() {
       expect(failContent, contains('printed line 1\nprinted line 2'));
 
       final recheckPath = logs.writeRecheck(
-        fullName: "test/foo_test.dart group doesn't crash",
+        test: declaration,
         retry: TestResult(15, const [], 'recheck stdout'),
         flutter: false,
         becameFlaky: true,
@@ -77,7 +81,7 @@ void main() {
 
       // Writing a fresh failure removes any stale recheck file from earlier runs.
       logs.writeFailure(
-        fullName: "test/foo_test.dart group doesn't crash",
+        test: declaration,
         result: TestResult(10, ['second error'], null),
         isolation: Isolation.file,
         flutter: false,
@@ -86,19 +90,20 @@ void main() {
       expect(dir.listSync(), hasLength(1));
 
       // Clearing the test leaves the folder empty.
-      logs.clearTest("test/foo_test.dart group doesn't crash");
+      logs.clearTest(declaration);
       expect(dir.listSync(), isEmpty);
     });
 
     test('gives distinct files to tests with similar punctuation and prunes removed tests', () {
+      final declaration = _declaration('test/a_test.dart', 'foo (1)');
       final first = logs.writeFailure(
-        fullName: 'test/a_test.dart foo (1)',
+        test: declaration,
         result: TestResult(1, ['err 1'], null),
         isolation: Isolation.test,
         flutter: false,
       )!;
       final second = logs.writeFailure(
-        fullName: 'test/a_test.dart foo [1]',
+        test: _declaration('test/a_test.dart', 'foo [1]'),
         result: TestResult(1, ['err 2'], null),
         isolation: Isolation.test,
         flutter: false,
@@ -108,7 +113,7 @@ void main() {
       expect(File(second).existsSync(), isTrue);
 
       // Keeping only the first test deletes the second's failure log.
-      logs.retainTests(['test/a_test.dart foo (1)']);
+      logs.retainTests([declaration]);
       expect(File(first).existsSync(), isTrue);
       expect(File(second).existsSync(), isFalse);
 
@@ -118,31 +123,32 @@ void main() {
     });
 
     test('keeps the tearDownAll failure and crash of one file apart', () {
-      final failPath = logs.writeTearDownFailure(testFile: 'test/a_test.dart', errors: ['tearDown boom'])!;
+      const file = 'test/my dir/a_test.dart';
+      final failPath = logs.writeTearDownFailure(testFile: file, errors: ['tearDown boom'])!;
       expect(File(failPath).readAsStringSync(), contains('tearDown boom'));
 
       final crashPath = logs.writeTearDownCrash(
-        testFile: 'test/a_test.dart',
-        crashes: [(file: 'test/a_test.dart', exitCode: 139, log: 'segfault log')],
+        testFile: file,
+        crashes: [(file: file, exitCode: 139, log: 'segfault log')],
       )!;
       expect(File(failPath).readAsStringSync(), contains('tearDown boom'));
       expect(File(crashPath).readAsStringSync(), contains('WORKER CRASHED (exit code 139)'));
       expect(File(crashPath).readAsStringSync(), contains('segfault log'));
 
-      logs.retainTests(['test/a_test.dart passes']);
+      logs.retainTests([_declaration(file, 'passes')]);
       expect(Directory('${temp.path}/failures').listSync(), hasLength(2));
 
-      logs.clearTearDownFailure('test/a_test.dart');
+      logs.clearTearDownFailure(file);
       expect(File(failPath).existsSync(), isFalse);
       expect(File(crashPath).existsSync(), isTrue);
-      logs.clearTearDownCrash('test/a_test.dart');
+      logs.clearTearDownCrash(file);
       expect(Directory('${temp.path}/failures').listSync(), isEmpty);
     });
 
     test('gives tests with the same name their own logs', () {
-      const name = 'test/a_test.dart same';
+      final declaration = _declaration('test/a_test.dart', 'same');
       String write(int occurrence) => logs.writeFailure(
-        fullName: name,
+        test: declaration,
         occurrence: occurrence,
         result: TestResult(1, ['err $occurrence'], null),
         isolation: Isolation.file,
@@ -153,18 +159,18 @@ void main() {
       expect(File(first).readAsStringSync(), contains('err 0'));
       expect(File(second).readAsStringSync(), contains('err 1'));
 
-      logs.retainTests([name, 'test/a_test.dart other', name]);
+      logs.retainTests([declaration, _declaration('test/a_test.dart', 'other'), declaration]);
       expect(File(first).existsSync(), isTrue);
       expect(File(second).existsSync(), isTrue);
 
-      logs.clearTest(name, occurrence: 1);
+      logs.clearTest(declaration, occurrence: 1);
       expect(File(first).existsSync(), isTrue);
       expect(File(second).existsSync(), isFalse);
     });
 
     test('says how a test that passed alone differs, and reruns its whole file', () {
       final path = logs.writeRecheck(
-        fullName: 'test/a_test.dart leaks',
+        test: _declaration('test/a_test.dart', 'leaks'),
         retry: TestResult(1, const [], null),
         flutter: true,
         becameFlaky: false,
@@ -196,9 +202,9 @@ void main() {
         logs
           ..clearAll()
           ..retainTests(const [])
-          ..clearTest('test/a_test.dart fails');
+          ..clearTest(_declaration('test/a_test.dart', 'fails'));
         return logs.writeFailure(
-          fullName: 'test/a_test.dart fails',
+          test: _declaration('test/a_test.dart', 'fails'),
           result: TestResult(1, ['the error'], 'the output'),
           isolation: Isolation.file,
           flutter: false,

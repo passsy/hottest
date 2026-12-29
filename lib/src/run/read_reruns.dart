@@ -110,6 +110,12 @@ class ReadReruns {
     required Set<String> Function() watchReads,
     required void Function(String path, {required bool isStructural, DateTime? eventAt}) onChange,
   }) {
+    if (_runEnd == null && !_isRunning) {
+      // With nothing to run at startup, still check what changed during
+      // declaration and count later saves as outside the run.
+      _runStart = now();
+      _runEnd = _runStart;
+    }
     for (final (:path, :isStructural, :eventAt) in _unwatchedChanges(watchReads())) {
       onChange(path, isStructural: isStructural, eventAt: eventAt);
     }

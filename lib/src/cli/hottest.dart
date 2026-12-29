@@ -34,6 +34,9 @@ Select tests
   --shard-index=<i>             and run shard i, from 0.
   --test-randomize-ordering-seed=<n|random>
                                 Shuffle the tests with this seed.
+  --skip-unchanged              Reuse passed and skipped tests in unchanged files.
+                                Failed and flaky tests always run again.
+                                Not with --coverage, --total-shards or a seed.
 
 Run
   --watch                       Keep running: hot reload saved files and rerun.

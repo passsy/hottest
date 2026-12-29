@@ -390,6 +390,7 @@ class Worker {
         final declarations = [
           for (final test in (map['tests'] as List).cast<Map>())
             (
+              file: test['file'] as String,
               name: test['name'] as String,
               url: test['url'] as String?,
               line: test['line'] as int?,

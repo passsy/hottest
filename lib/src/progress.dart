@@ -8,9 +8,9 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:hottest/src/live_timeline.dart';
-import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -454,11 +454,11 @@ class KnownFailures {
 
   /// Drops failures for tests that are no longer declared, but for those of
   /// [unloaded] files, which can load again.
-  void retainTests(List<String> names, {Set<String> unloaded = const {}}) {
+  void retainTests(List<Declaration> tests, {Set<String> unloaded = const {}}) {
     final declared = <String, Set<String>>{};
-    for (final fullName in testKeys(names)) {
-      final (file, name) = splitTestName(fullName);
-      (declared[file] ??= {}).add(name);
+    final occurrences = nameOccurrences([for (final test in tests) test.name]);
+    for (final (index, test) in tests.indexed) {
+      (declared[test.file] ??= {}).add(testKey(test.testName, occurrences[index]));
     }
     byFile.removeWhere((file, failed) {
       if (unloaded.contains(file)) {

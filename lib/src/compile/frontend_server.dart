@@ -23,7 +23,10 @@ class CompileError implements Exception {
 /// file fails on its own and the others run.
 ///
 /// An error outside the test files, like in `lib/`, fails the compile.
-Future<({FrontendServer compiler, File entry, Map<String, String> broken})> compileTestFiles(
+///
+/// Without `isEntryIntact`, another hottest in this project wrote its entry
+/// meanwhile, and nobody knows which one compiled.
+Future<({FrontendServer compiler, File entry, Map<String, String> broken, bool isEntryIntact})> compileTestFiles(
   Sdk sdk,
   File dill,
   Options options,
@@ -32,11 +35,11 @@ Future<({FrontendServer compiler, File entry, Map<String, String> broken})> comp
   final broken = <String, String>{};
   while (true) {
     final files = testFiles.where((it) => !broken.containsKey(it)).toList();
-    final entry = await writeEntry(files, sdk: sdk);
+    final (file: entry, :content) = await writeEntry(files, sdk: sdk);
     final compiler = await FrontendServer.start(sdk, dill, options);
     try {
       await compiler.compile(entry);
-      return (compiler: compiler, entry: entry, broken: broken);
+      return (compiler: compiler, entry: entry, broken: broken, isEntryIntact: hasContent(entry, content));
     } on CompileError catch (error, stackTrace) {
       await compiler.quit();
       final lines = const LineSplitter().convert(error.output);
