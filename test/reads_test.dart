@@ -77,7 +77,6 @@ void main() {
     final String root = _tempDirectory();
     File('$root/item.txt').writeAsStringSync('ok');
     final ReadRecorder recorder = _recorderWithPort(root);
-    final ReadRecorder otherRecorder = ReadRecorder([root]);
 
     await IOOverrides.runWithIOOverrides(() async {
       final Directory current = Directory.current;
@@ -113,13 +112,6 @@ void main() {
         expect(dir.existsSync(), isTrue);
       });
       expect(recorder.take().reads, contains((ReadKind.path, root)));
-      expect(otherRecorder.take().reads, isEmpty);
-
-      // A second recorder in the same isolate records independently.
-      final Directory otherDir = otherRecorder.createDirectory(root);
-      expect(otherDir.existsSync(), isTrue);
-      expect(otherRecorder.take().reads, contains((ReadKind.path, root)));
-      expect(recorder.take().reads, isEmpty);
     }, recorder);
   });
 

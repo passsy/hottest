@@ -916,44 +916,21 @@ class SourceHashes {
   /// The Dart files a started program can begin at: everything in the project,
   /// and `bin/` of every unpinned package (which `dart run pkg:exe` can start).
   Set<String>? _programSources() {
-    final Set<String>? all = _dartFiles(_project);
-    if (all == null) {
+    final files = _dartFiles(_project);
+    if (files == null) {
       return null;
     }
-    final String projectRoot = realPath(_project.path);
     for (final package in _packages.packages) {
-      if (isPinned(package.lib) || realPath(package.root) == projectRoot) {
-        continue;
-      }
-      final String binPath = '${package.root}${Platform.pathSeparator}bin';
-      final FileSystemEntityType type = FileSystemEntity.typeSync(binPath, followLinks: false);
-      if (type == FileSystemEntityType.notFound) {
-        continue;
-      }
-      String scanPath = binPath;
-      if (type == FileSystemEntityType.link) {
-        if (!FileSystemEntity.isDirectorySync(binPath)) {
-          continue;
-        }
-        final String real = realPath(binPath);
-        if (_isSkipped(real, isDirectory: true)) {
-          continue;
-        }
-        if (!_isIn(_roots, real)) {
+      final bin = Directory('${withSeparator(package.root)}bin');
+      if (!isPinned(package.lib) && bin.existsSync()) {
+        final executables = _dartFiles(bin);
+        if (executables == null) {
           return null;
         }
-        all.add('$binPath -> $real');
-        scanPath = real;
-      } else if (type != FileSystemEntityType.directory) {
-        continue;
+        files.addAll(executables);
       }
-      final Set<String>? binFiles = _dartFiles(Directory(scanPath));
-      if (binFiles == null) {
-        return null;
-      }
-      all.addAll(binFiles);
     }
-    return all;
+    return files;
   }
 
   /// The Dart files below [root], another program can need each. Null when a
