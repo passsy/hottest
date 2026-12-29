@@ -216,6 +216,22 @@ Future<String> run() => $call;
     expect(project.check().files, isEmpty);
   });
 
+  for (final path in ['data', 'data/it.sh']) {
+    test('the mode of $path counts', () async {
+      final project = _project();
+      project.write('data/it.sh', '1');
+      void chmod(String mode) => Process.runSync('chmod', [mode, project.path(path)]);
+      chmod('700');
+      await project.settle();
+      project.record(project.load(), {0: _pass}, reads: project.reads(ReadKind.path, path));
+      expect(project.check().files, [_file]);
+      chmod('755');
+      expect(project.check().files, isEmpty);
+      chmod('700');
+      expect(project.check().files, [_file]);
+    }, testOn: '!windows');
+  }
+
   for (final (name, file, change) in [
     // From outside the project, where no read counts.
     (

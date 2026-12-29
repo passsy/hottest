@@ -635,11 +635,12 @@ class _ReadHashes {
       return null;
     }
     if (stat.type == FileSystemEntityType.directory) {
-      return 'directory';
+      return 'directory:${stat.mode}';
     }
     final digest = digestOfFile(real);
     // Too large to read, or no regular file.
-    return digest == null ? fileStamp(File(real)) : '${digest.length}:${digest.hash}';
+    final content = digest == null ? fileStamp(File(real)) : '${digest.length}:${digest.hash}';
+    return '$content:${stat.mode}';
   }
 
   /// The names of the files and what is in them, as a test can read a file that
