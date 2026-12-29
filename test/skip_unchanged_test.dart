@@ -396,42 +396,6 @@ void main() => test('it', () {
       expect(next.exitCode, 1, reason: next.combined);
     });
 
-    test('that read a file after clearing IOOverrides.global', () async {
-      final fixture = await Fixture.dart('hottest_skip_overrides_');
-      addTearDown(fixture.dispose);
-      fixture
-        ..write('data.txt', 'ok')
-        ..write('test/it_test.dart', '''
-import 'dart:io';
-import 'package:test/test.dart';
-
-final class Overrides extends IOOverrides {}
-
-void main() {
-  final recorder = IOOverrides.current;
-  final overrides = Overrides();
-  IOOverrides.global = overrides;
-  test('keeps the override', () {
-    addTearDown(() => IOOverrides.global = null);
-    expect(IOOverrides.current, same(overrides));
-  });
-  group('afterwards', () {
-    setUpAll(() {
-      expect(IOOverrides.current, same(recorder));
-      IOOverrides.global = null;
-    });
-    test('reads', () => expect(File('data.txt').readAsStringSync(), 'ok'));
-  });
-}
-''');
-      await _pause();
-      final first = await _run(fixture, ['--skip-unchanged']);
-      expect(first.exitCode, 0, reason: first.combined);
-      fixture.write('data.txt', 'changed');
-      final next = await _run(fixture, ['--skip-unchanged']);
-      expect(next.tests['afterwards reads'], failed, reason: next.combined);
-    });
-
     test('that read a file after another one deleted the working directory', () async {
       final fixture = await _fixture();
       fixture

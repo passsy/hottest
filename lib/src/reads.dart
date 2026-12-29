@@ -172,16 +172,17 @@ final class ReadRecorder extends IOOverrides {
   /// The next file starts in the working directory of now.
   void resetDirectory() {
     _looked.clear();
-    _workingDirectory = _currentDirectory();
+    // No relative path leads anywhere once the test deleted it, but absolute
+    // ones still need a directory to be resolved.
+    _workingDirectory = _currentDirectory() ?? _roots.first;
   }
 
-  /// The project once the test deleted it. No relative path leads anywhere
-  /// then, but absolute ones still need a directory to be resolved.
-  String _currentDirectory() {
+  /// Null once the test deleted it.
+  String? _currentDirectory() {
     try {
       return _getDirectory().path;
     } on FileSystemException {
-      return _roots.first;
+      return null;
     }
   }
 
@@ -196,6 +197,9 @@ final class ReadRecorder extends IOOverrides {
         })
           if (it != null && isReadInScope(it, _roots)) (kind, it),
     };
+    // Changed below other overrides, nobody knows which reads came after it.
+    final directory = _currentDirectory();
+    _incomplete |= directory != null && directory != _workingDirectory;
     final complete = !_incomplete && _reads.length <= _rawLimit && inScope.length <= _limit;
     _reads.clear();
     _incomplete = false;

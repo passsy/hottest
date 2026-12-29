@@ -91,7 +91,7 @@ class SavedResults {
       ]);
   }
 
-  static const _version = 7;
+  static const _version = 8;
 
   /// How many runs of a test file are kept, each with another state of its files
   /// or other selected tests, to know it again when a change is taken back or
@@ -1140,8 +1140,9 @@ int _hash(List<int> bytes, [int seed = 0x14650fb0739d0383]) {
 /// Whether [path] is one of [roots] or below it.
 bool _isIn(Iterable<String> roots, String path) => roots.any((it) => path == it || path.startsWith(withSeparator(it)));
 
-/// A new isolate and the `fromRawPath` constructors bypass [IOOverrides].
-final RegExp _hidesReads = RegExp(r'\bIsolate\s*\.\s*run\b|\bcompute\s*[<(]|\bfromRawPath\b');
+/// A new isolate and the `fromRawPath` constructors bypass our [IOOverrides].
+/// Those of a test replace them, and can change the working directory unnoticed.
+final RegExp _hidesReads = RegExp(r'\bIsolate\s*\.\s*run\b|\bcompute\s*[<(]|\bfromRawPath\b|\bIOOverrides\b');
 
 final RegExp _testName = RegExp(r'(?<![\w.-])[\w.-]+_test\.dart\b');
 

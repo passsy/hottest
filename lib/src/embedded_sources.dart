@@ -1507,7 +1507,6 @@ Future<void> _runWorker(
         if (_profiling) {
           setUpAllStartUs ??= developer.Timeline.now;
         }
-        _recordReads();
         setUpAllWatch.start();
         errors.addAll(await runLive(setUpAll, path, output));
         setUpAllWatch.stop();
@@ -1520,7 +1519,6 @@ Future<void> _runWorker(
     final changedSettings = _changedSettings();
     _watchFonts();
     if (errors.isEmpty) {
-      _recordReads();
       errors.addAll(await runLive(test, groups, output));
     }
     // Failures the binding reports right after the test.
@@ -2160,16 +2158,17 @@ final class ReadRecorder extends IOOverrides {
   /// The next file starts in the working directory of now.
   void resetDirectory() {
     _looked.clear();
-    _workingDirectory = _currentDirectory();
+    // No relative path leads anywhere once the test deleted it, but absolute
+    // ones still need a directory to be resolved.
+    _workingDirectory = _currentDirectory() ?? _roots.first;
   }
 
-  /// The project once the test deleted it. No relative path leads anywhere
-  /// then, but absolute ones still need a directory to be resolved.
-  String _currentDirectory() {
+  /// Null once the test deleted it.
+  String? _currentDirectory() {
     try {
       return _getDirectory().path;
     } on FileSystemException {
-      return _roots.first;
+      return null;
     }
   }
 
@@ -2184,6 +2183,9 @@ final class ReadRecorder extends IOOverrides {
         })
           if (it != null && isReadInScope(it, _roots)) (kind, it),
     };
+    // Changed below other overrides, nobody knows which reads came after it.
+    final directory = _currentDirectory();
+    _incomplete |= directory != null && directory != _workingDirectory;
     final complete = !_incomplete && _reads.length <= _rawLimit && inScope.length <= _limit;
     _reads.clear();
     _incomplete = false;

@@ -68,6 +68,22 @@ void main() {
     }, ReadRecorder([root], directories: _Directories()));
   });
 
+  test('reads are incomplete once the directory changed past the recorder', () {
+    final root = _tempDirectory();
+    final directories = _Directories();
+    final recorder = ReadRecorder([root], directories: directories)..setCurrentDirectory(root);
+    directories.setCurrentDirectory(_tempDirectory());
+    expect(recorder.take().isComplete, isFalse);
+    expect(recorder.take().isComplete, isTrue);
+
+    final gone = Directory('$root/gone')..createSync();
+    recorder.setCurrentDirectory(gone.path);
+    expect(recorder.take().isComplete, isTrue);
+    gone.deleteSync();
+    expect(recorder.take().isComplete, isTrue);
+    expect(recorder.take().isComplete, isTrue);
+  });
+
   group('a relative file or link that is used in a later working directory', () {
     test('counts there too, also in the tests after the one that made it', () {
       final root = _tempDirectory();
