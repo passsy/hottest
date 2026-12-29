@@ -2195,7 +2195,8 @@ final class ReadRecorder extends IOOverrides {
   void setCurrentDirectory(String path) {
     super.setCurrentDirectory(path);
     _looked.clear();
-    _workingDirectories.add(_workingDirectory = super.getCurrentDirectory().path);
+    // '.' works in a deleted directory, though it has no path.
+    _workingDirectories.add(_workingDirectory = _currentDirectory());
   }
 
   @override

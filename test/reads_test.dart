@@ -44,6 +44,20 @@ void main() {
     expect(named, ['$root/a.txt']);
   });
 
+  // Windows deletes no working directory.
+  test('a test can set its deleted working directory again', () {
+    final before = Directory.current;
+    addTearDown(() => Directory.current = before);
+    final root = _tempDirectory();
+    final gone = Directory('$root/gone')..createSync();
+    IOOverrides.runWithIOOverrides(() {
+      Directory.current = gone.path;
+      gone.deleteSync();
+      Directory.current = '.';
+      expect(() => Directory.current = '$root/missing', throwsA(isA<FileSystemException>()));
+    }, ReadRecorder([root]));
+  });
+
   test('tells only the hidden files when a test read too much', () {
     final root = _tempDirectory();
     final recorder = ReadRecorder([root]);
