@@ -30,12 +30,12 @@ typedef TearDownCrash = ({String file, int exitCode, String log});
 /// `reportTearDownCrashes`.
 final List<TearDownCrash> tearDownCrashes = [];
 
-/// The errors the tearDownAlls of each file threw since the last
+/// The tearDownAll failures of each file since the last
 /// `takeTearDownFailures`, once each: a rerun or --isolation=test runs a
 /// tearDownAll again.
 final Map<String, Set<String>> _tearDownFailures = {};
 
-/// The files whose tearDownAll threw, with the errors, and forgets them.
+/// Returns and forgets the files whose tearDownAll failed, with the errors.
 Map<String, List<String>> takeTearDownFailures() {
   final failures = {for (final MapEntry(:key, :value) in _tearDownFailures.entries) key: value.toList()};
   _tearDownFailures.clear();
@@ -239,6 +239,16 @@ class Worker {
   bool get isKilled => _killed;
   bool _killed = false;
 
+  /// Records a timeout only if the worker announced an unfinished tearDownAll.
+  bool recordTearDownTimeout() {
+    final file = _tearingDown;
+    if (file == null || isRechecking || _killed || _quitting || _exited) {
+      return false;
+    }
+    (_tearDownFailures[file] ??= {}).add('tearDownAll timed out');
+    return true;
+  }
+
   /// Closes the worker's current file engine or isolate so its tearDownAll
   /// runs and releases any resources before another engine starts.
   ///
@@ -260,6 +270,7 @@ class Worker {
       onTimeout: () async {
         timedOut = true;
         _engineClosed = null;
+        recordTearDownTimeout();
         await beforeKill?.call();
         await kill();
       },
@@ -749,7 +760,13 @@ class Worker {
       _perfettoTrace = profiler.workerTrace;
     }
     _process.stdin.writeln('EXIT');
-    await _bye.future.timeout(const Duration(seconds: 10), onTimeout: kill);
+    await _bye.future.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () {
+        recordTearDownTimeout();
+        return kill();
+      },
+    );
     await profiler?.close();
     await _disposeService();
     // Wait for the OS process to finish exiting so open file and cwd handles

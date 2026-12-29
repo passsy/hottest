@@ -111,7 +111,7 @@ void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const 
 void _writeLink(String text) =>
     stdout.writeln(isInteractiveTerminal() ? text : text.replaceAll(RegExp(r'\x1B\[[0-9;]*m'), ''));
 
-/// Prints the errors of the tearDownAlls that threw, by file.
+/// Prints the errors of failed tearDownAlls, by file.
 ///
 /// When [failureLogs] is provided (not in the long log), writes each failure
 /// to its own log file and prints only the compact link instead of dumping
