@@ -164,7 +164,7 @@ class TestProcess {
           'packages',
           sources: sources,
           roots: [project.root.path],
-          configs: const {},
+          configs: const {_file: null},
         )..refresh([project.file(_file).absolute.path]);
         saved.sources.settle();
         return saved;
@@ -218,66 +218,63 @@ class TestProcess {
   });
 
   test('only a package in the pub cache or active Flutter SDK never changes', () {
-    final Sdk dartSdk = Sdk.dart(dartSdkOfHottest());
-    String path(String it) => File(it).absolute.uri.toFilePath();
-    expect(isPinnedPath(path('../hosted/pub.dev/it-1.2.0/lib/it.dart'), dartSdk), isTrue);
-    expect(isPinnedPath(path('lib/hosted/pub.dev/it-1.2.0/it.dart'), dartSdk), isFalse);
-    expect(isPinnedPath(path('../dep/lib/hosted/pub.dev/it.dart'), dartSdk), isFalse);
-
     final _Project project = _project();
-    // Active Flutter SDK inside the project is pinned, while project sources stay editable.
-    final Sdk localFlutter = Sdk.flutter(project.path('.flutter'));
-    expect(
-      isPinnedPath(
-        project.path('.flutter/packages/flutter/lib/material.dart'),
-        localFlutter,
-        project: project.root.path,
-      ),
-      isTrue,
-    );
-    expect(isPinnedPath(project.path('lib/app.dart'), localFlutter, project: project.root.path), isFalse);
+    void expectPinned(bool Function(String path) isPinned, Map<String, bool> paths) {
+      for (final MapEntry(key: path, value: isExpected) in paths.entries) {
+        expect(isPinned(project.path(path)), isExpected, reason: path);
+      }
+    }
 
-    // A project inside a Flutter SDK keeps its own sources editable, while sibling SDK packages stay pinned.
-    final Sdk parentFlutter = Sdk.flutter(project.root.path);
-    final String sdkPackage = project.path('packages/flutter');
-    expect(
-      isPinnedPath(project.path('packages/flutter/lib/material.dart'), parentFlutter, project: sdkPackage),
-      isFalse,
-    );
-    expect(
-      isPinnedPath(project.path('packages/flutter_test/lib/flutter_test.dart'), parentFlutter, project: sdkPackage),
-      isTrue,
-    );
-
-    // A configured project-local pub cache pins its hosted packages, without blanket .pub-cache exclusion.
-    final String cache = project.path('.pub-cache');
-    expect(
-      isPinnedPath(
-        project.path('.pub-cache/hosted/pub.dev/path-1.9.0/lib/path.dart'),
-        dartSdk,
-        project: project.root.path,
-        pubCache: cache,
-      ),
-      isTrue,
-    );
-    expect(
-      isPinnedPath(
-        project.path('.pub-cache/hosted/pub.dev/path-1.9.0/lib/path.dart'),
-        dartSdk,
-        project: project.root.path,
-      ),
-      isFalse,
-    );
-    expect(
-      isPinnedPath(
-        project.path('lib/hosted/pub.dev/it-1.2.0/it.dart'),
-        dartSdk,
-        project: project.root.path,
-        pubCache: cache,
-      ),
-      isFalse,
-    );
+    final String root = project.root.path;
+    final Sdk dartSdk = Sdk.dart(dartSdkOfHottest());
+    expectPinned(pinnedPaths(dartSdk, project: root, pubCache: project.path('.pub-cache')), {
+      '../hosted/pub.dev/it-1.2.0/lib/it.dart': true,
+      'lib/hosted/pub.dev/it-1.2.0/it.dart': false,
+      '../dep/lib/hosted/pub.dev/it.dart': false,
+      '.pub-cache/hosted/pub.dev/path-1.9.0/lib/path.dart': true,
+      '.pub-cache/git/path/lib/path.dart': false,
+    });
+    expectPinned(pinnedPaths(Sdk.flutter(project.path('.flutter')), project: root), {
+      '.flutter/packages/flutter/lib/material.dart': true,
+      'lib/app.dart': false,
+    });
+    // The tests of a package of the SDK.
+    expectPinned(pinnedPaths(Sdk.flutter(root), project: project.path('packages/flutter')), {
+      'packages/flutter/lib/material.dart': false,
+      'packages/flutter_test/lib/flutter_test.dart': true,
+    });
   });
+
+  test('a linked Flutter SDK or pub cache never changes, whichever path names it', () {
+    final _Project project = _project();
+    final String package = project.path('../sdk/packages/flutter');
+    for (final String path in ['.fvm', '../sdk/packages/flutter/.fvm', '../cache']) {
+      project.directory(path).createSync(recursive: true);
+    }
+    Link(project.path('.fvm/flutter_sdk')).createSync('../../sdk');
+    Link(project.path('.pub-cache')).createSync('../cache');
+    Link('$package/.fvm/flutter_sdk').createSync(project.path('../sdk'));
+    final bool Function(String path) isPinned = pinnedPaths(
+      Sdk.flutter(project.path('.fvm/flutter_sdk')),
+      project: project.root.path,
+      pubCache: project.path('.pub-cache'),
+    );
+    for (final String path in [
+      '.fvm/flutter_sdk/packages/flutter/lib/it.dart',
+      '../sdk/packages/flutter/lib/it.dart',
+      '.pub-cache/hosted/pub.dev/it-1.2.0/lib/it.dart',
+      '../cache/hosted/pub.dev/it-1.2.0/lib/it.dart',
+    ]) {
+      expect(isPinned(project.path(path)), isTrue, reason: path);
+    }
+    // The project can be in the SDK that it links to.
+    final bool Function(String path) isPinnedInSdk = pinnedPaths(
+      Sdk.flutter('$package/.fvm/flutter_sdk'),
+      project: package,
+    );
+    expect(isPinnedInSdk('$package/lib/it.dart'), isFalse);
+    expect(isPinnedInSdk(project.path('../sdk/packages/flutter_test/lib/it.dart')), isTrue);
+  }, testOn: '!windows');
 
   test('a changed project-local Flutter SDK version invalidates saved results', () {
     final _Project project = _project("import 'package:flutter/material.dart';");
@@ -297,15 +294,18 @@ class TestProcess {
       (name: 'app', root: project.root.path, lib: project.path('lib/')),
     ]);
     SavedResults load() {
-      bool isPinned(String path) => isPinnedPath(path, sdk, project: project.root.path);
-      final SourceHashes sources = SourceHashes(packages, isPinned, project: project.root);
+      final SourceHashes sources = SourceHashes(
+        packages,
+        pinnedPaths(sdk, project: project.root.path),
+        project: project.root,
+      );
       final SavedResults saved = SavedResults(
         project.results,
         sdkKey(sdk).join('|'),
         'packages',
         sources: sources,
         roots: [project.root.path],
-        configs: const {},
+        configs: const {_file: null},
       )..refresh([project.file(_file).absolute.path]);
       saved.sources.settle();
       return saved;
@@ -331,15 +331,18 @@ class TestProcess {
     final Sdk sdk = Sdk.dart(dartSdkOfHottest());
     final String cache = project.path('.pub-cache');
     SavedResults load() {
-      bool isPinned(String path) => isPinnedPath(path, sdk, project: project.root.path, pubCache: cache);
-      final SourceHashes sources = SourceHashes(PackageConfig([]), isPinned, project: project.root);
+      final SourceHashes sources = SourceHashes(
+        PackageConfig([]),
+        pinnedPaths(sdk, project: project.root.path, pubCache: cache),
+        project: project.root,
+      );
       final SavedResults saved = SavedResults(
         project.results,
         'key',
         'packages',
         sources: sources,
         roots: [project.root.path],
-        configs: const {},
+        configs: const {_file: null},
       )..refresh([project.file(_file).absolute.path]);
       saved.sources.settle();
       return saved;
@@ -1012,8 +1015,14 @@ class _Project {
   }
 
   SavedResults load() {
-    final saved = SavedResults(results, 'key', 'packages', sources: sources, roots: [root.path], configs: const {})
-      ..refresh([file(_file).absolute.path]);
+    final saved = SavedResults(
+      results,
+      'key',
+      'packages',
+      sources: sources,
+      roots: [root.path],
+      configs: const {_file: null},
+    )..refresh([file(_file).absolute.path]);
     saved.sources.settle();
     return saved;
   }

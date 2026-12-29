@@ -384,8 +384,7 @@ Future<({String? filter, bool restart})> _watchSession(
     compiled.removeWhere((path, _) => !sources.contains(path));
     starters.removeWhere((path) => !sources.contains(path));
     for (final String path in sources.difference(compiled.keys.toSet())) {
-      final bool isOwn = !isPinnedPath(path, sdk, pubCache: packages.pubCache);
-      if (isOwn && !path.startsWith(generatedDirectory)) {
+      if (!saved.sources.isPinned(path) && !path.startsWith(generatedDirectory)) {
         final String? source = _contentOf(path);
         if (source != null) {
           remember(path, source);

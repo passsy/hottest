@@ -55,7 +55,7 @@ class SavedResults {
     };
     final Map<String, dynamic> packageConfig =
         jsonDecode(File(packageConfigPath).readAsStringSync()) as Map<String, dynamic>;
-    bool isPinned(String path) => isPinnedPath(path, sdk, pubCache: packages.pubCache);
+    final bool Function(String path) isPinned = pinnedPaths(sdk, pubCache: packages.pubCache);
     final File graph = File('${File(packageConfigPath).parent.path}/package_graph.json');
     final Map<String, List<String>> below = unpinnedBelow(packages, graph, isPinned, project: Directory.current);
     // Without the time when pub wrote it.
@@ -470,26 +470,29 @@ List<String> sdkKey(Sdk sdk) {
   ];
 }
 
-/// Whether [path] never changes: in the pub cache or the Flutter SDK.
-bool isPinnedPath(String path, Sdk sdk, {String? project, String? pubCache}) {
-  final String projectRoot = withSeparator(project ?? Directory.current.path);
-  final String? flutterRoot = sdk.flutterRoot == null ? null : withSeparator(sdk.flutterRoot!);
-  final bool isInProject = path.startsWith(projectRoot);
-  if (flutterRoot != null && path.startsWith(flutterRoot)) {
-    // Also inside the project (like .flutter), unless running tests of a
-    // package inside the SDK itself.
-    return !isInProject || (flutterRoot.startsWith(projectRoot) && flutterRoot != projectRoot);
+/// Tells which paths never change: those in the pub cache or the Flutter SDK,
+/// also when these are inside the project.
+bool Function(String path) pinnedPaths(Sdk sdk, {String? project, String? pubCache}) {
+  // The package config can name them with or without symlinks.
+  Set<String> formsOf(String? root) {
+    return root == null ? const {} : {withSeparator(root), withSeparator(realPath(root))};
   }
-  if (!isInProject) {
-    return path.contains(_hostedPackage);
-  }
-  if (pubCache != null) {
-    final String cacheRoot = withSeparator(pubCache);
-    if (cacheRoot.startsWith(projectRoot) && cacheRoot != projectRoot && path.startsWith(cacheRoot)) {
-      return _hostedPackage.matchAsPrefix(path, cacheRoot.length - 1) != null;
+
+  final Set<String> projects = formsOf(project ?? Directory.current.path);
+  final Set<String> sdks = formsOf(sdk.flutterRoot);
+  final Set<String> caches = formsOf(pubCache);
+  return (path) {
+    final Iterable<String> projectsAbove = projects.where(path.startsWith);
+    // Not when the project is in there, like a package of the Flutter SDK.
+    bool isIn(String root) => path.startsWith(root) && !projectsAbove.any((it) => it.startsWith(root));
+    if (sdks.any(isIn)) {
+      return true;
     }
-  }
-  return false;
+    if (projectsAbove.isEmpty) {
+      return path.contains(_hostedPackage);
+    }
+    return caches.any((it) => isIn(it) && _hostedPackage.matchAsPrefix(path, it.length - 1) != null);
+  };
 }
 
 /// The `lib/` of the packages that can change, by the `lib/` of each pinned
@@ -787,13 +790,15 @@ class _Source {
 /// The imports come from a search in the text, which finds too much rather
 /// than too little. A conditional import counts with all its files.
 class SourceHashes {
-  SourceHashes(this._packages, this._isPinned, {Directory? project, this._below = const {}})
+  SourceHashes(this._packages, this.isPinned, {Directory? project, this._below = const {}})
     : _project = project ?? Directory.current;
 
   final Directory _project;
 
   final PackageConfig _packages;
-  final bool Function(String path) _isPinned;
+
+  /// See [pinnedPaths].
+  final bool Function(String path) isPinned;
 
   /// See [unpinnedBelow]. An import of such a package counts as one of its
   /// `lib/`, which in turn imports all that is below it.
@@ -811,7 +816,7 @@ class SourceHashes {
   late final Set<String> _roots = {
     realPath(_project.path),
     for (final package in _packages.packages)
-      if (!_isPinned(package.lib)) realPath(package.root),
+      if (!isPinned(package.lib)) realPath(package.root),
   };
 
   /// The files that [_programs] is of.
@@ -860,7 +865,7 @@ class SourceHashes {
   /// fails. What it does not have is read again too, it can have changed
   /// without an event, like a draft whose directory was renamed.
   SourceHashes next(Iterable<String> paths, {required Set<String> compiled}) {
-    final next = SourceHashes(_packages, _isPinned, project: _project, below: _below);
+    final next = SourceHashes(_packages, isPinned, project: _project, below: _below);
     next._sources.addAll(_sources);
     next._outdated.addAll(_outdated);
     next._saved.addAll(_saved);
@@ -988,7 +993,7 @@ class SourceHashes {
   /// packages, Flutter or Dart SDKs, and linked git worktrees that hold neither
   /// the project nor a path dependency.
   bool _isSkipped(String path, {required bool isDirectory}) {
-    if (_isPinned(isDirectory ? withSeparator(path) : path)) {
+    if (isPinned(isDirectory ? withSeparator(path) : path)) {
       return true;
     }
     if (!isDirectory) {
@@ -1061,7 +1066,7 @@ class SourceHashes {
         if (string[2]!.endsWith('.dart')) {
           final imported = _pathOf(base, string[2]!);
           if (imported != null) {
-            imports.addAll(_isPinned(imported) ? _below.keys.where(imported.startsWith) : [imported]);
+            imports.addAll(isPinned(imported) ? _below.keys.where(imported.startsWith) : [imported]);
           }
         }
       }
