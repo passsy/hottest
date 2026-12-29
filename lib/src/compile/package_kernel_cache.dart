@@ -263,8 +263,12 @@ class PackageKernels {
     } on Object catch (error, stackTrace) {
       warn('Could not cache the kernels of ${missing.length} packages: $error\n$stackTrace');
     } finally {
-      if (temporary.existsSync()) {
-        temporary.deleteSync(recursive: true);
+      try {
+        if (temporary.existsSync()) {
+          temporary.deleteSync(recursive: true);
+        }
+      } on FileSystemException catch (error) {
+        warn('Could not delete ${temporary.path}: $error');
       }
     }
   }
