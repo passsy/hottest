@@ -468,7 +468,7 @@ running 4 test files: 3 changed, 1 failed before
 - When a source changes during a run, the last line says so. If a test file that ran before no longer compiles, hottest stops before running tests. With `--watch`, it reports the error and runs the files that compile.
 - `--file-reporter` reports only the current run. It leaves out reused results, so the report contains no tests when nothing runs.
 
-Hottest can't see the network, other environment variables, files outside the project and its path dependencies, or what a started program or a manually spawned isolate reads. It can miss a program started through a wrapper. During a run it can also miss a folder replaced with an older one, and on Windows a single file replaced the same way. Leave out `--skip-unchanged` if a test depends on any of these.
+Hottest can't see the network, other environment variables, files outside the project and its path dependencies, or what a started program or a manually spawned isolate reads. It can miss a program started through a wrapper. During a run it can also miss a folder replaced with an older one, and on Windows a single file replaced the same way. It doesn't notice a Dart source that is written again with the same size and its old modification time. Leave out `--skip-unchanged` if a test depends on any of these.
 
 Runs save results in `build/hottest/results.json`. On CI, only `--watch` and `--skip-unchanged` save results.
 
