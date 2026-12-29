@@ -271,6 +271,23 @@ void main() {
     }
   });
 
+  test('ignores the case of the project on Windows only', () {
+    bool isInScope(String path, {bool isWindows = true}) {
+      final root = isWindows ? r'C:\work\App' : '/work/App';
+      return isReadInScope(path, [root], isWindows: isWindows);
+    }
+
+    expect(isInScope(r'c:\Work\app\data.txt'), isTrue);
+    expect(isInScope(r'c:\work\app'), isTrue);
+    expect(isInScope(r'c:\work\app2\data.txt'), isFalse);
+    for (final output in ['build', '.dart_tool', '.git']) {
+      expect(isInScope('c:\\work\\app\\$output\\it'), isFalse, reason: output);
+    }
+    expect(isInScope(r'c:\work\app\test\failures\it_masterImage.png'), isFalse);
+    expect(isInScope('/work/App/data.txt', isWindows: false), isTrue);
+    expect(isInScope('/work/app/data.txt', isWindows: false), isFalse);
+  });
+
   test('a file behind a symlink matters before it exists', () {
     final root = _tempDirectory();
     Directory('$root/one').createSync();

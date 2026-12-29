@@ -12,20 +12,24 @@ final _failedGolden = RegExp(r'(^|/)failures/[^/]*_(masterImage|testImage|isolat
 
 /// Whether a change of [path] can matter to a test that read it: a file below
 /// one of [roots], and no output of a build or of a golden that failed.
-bool isReadInScope(String path, Iterable<String> roots) {
-  final separator = Platform.pathSeparator;
+bool isReadInScope(String path, Iterable<String> roots, {bool? isWindows}) {
+  final ignoresCase = isWindows ?? Platform.isWindows;
+  final separator = ignoresCase ? r'\' : '/';
+  // A test can write the drive or the project in another case.
+  String fold(String it) => ignoresCase ? it.toLowerCase() : it;
   bool isInRoot = false;
   // A package can be in another one, each has its own outputs.
   for (final root in roots) {
-    if (path.startsWith('$root$separator')) {
-      final segments = path.substring(root.length + 1).split(separator);
+    final prefix = '$root$separator';
+    if (path.length >= prefix.length && fold(path.substring(0, prefix.length)) == fold(prefix)) {
+      final segments = path.substring(prefix.length).split(separator);
       const outputs = {'build', '.dart_tool', '.git'};
-      if (outputs.contains(segments.first) || _failedGolden.hasMatch(segments.join('/'))) {
+      if (outputs.contains(fold(segments.first)) || _failedGolden.hasMatch(segments.join('/'))) {
         return false;
       }
       isInRoot = true;
     }
-    isInRoot |= path == root;
+    isInRoot |= fold(path) == fold(root);
   }
   return isInRoot;
 }
