@@ -464,6 +464,9 @@ flutter:
     await _pause();
     final first = await _run(fixture, ['--skip-unchanged']);
     expect(first.exitCode, 0, reason: first.combined);
+    // The bundling counts once, in the steps and in the times at the end.
+    expect('bundling assets: '.allMatches(first.stdout), hasLength(1), reason: first.combined);
+    expect(RegExp('^  .*assets', multiLine: true).allMatches(first.stdout), hasLength(1), reason: first.combined);
     final same = await _run(fixture, ['--skip-unchanged']);
     expect(same.stdout, contains('nothing to run'), reason: same.combined);
     fixture.write('../kit/images/data.txt', 'edited');

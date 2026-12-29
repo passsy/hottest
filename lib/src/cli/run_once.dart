@@ -101,9 +101,15 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     return 1;
   }
   if (options.skipUnchanged) {
-    // Which tests are left depends on them.
+    // Which tests are left depends on them. Not part of the scan around it.
+    phase.stop();
+    markPhase('scan');
     status.show('bundling assets');
-    await assetsRebuilt;
+    final bundled = await assetsRebuilt;
+    status.clear();
+    phases[bundled ? 'assets' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
+    markPhase('assets');
+    phase.start();
   }
   final testConfig = testConfigEnvironment();
   // CI starts from a fresh checkout, where nothing would read them. A pass in a
@@ -245,20 +251,22 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phases[compileLabel] = phase.elapsedMilliseconds;
   markPhase(compileLabel);
 
-  phase = Stopwatch()..start();
-  status.show('bundling assets');
-  final bool bundled;
-  try {
-    bundled = await assetsRebuilt;
-  } on Object {
-    // Leave no compiler behind, whose own error matters less.
-    await cachingPackages?.onError((_, _) {});
-    rethrow;
+  if (!options.skipUnchanged) {
+    phase = Stopwatch()..start();
+    status.show('bundling assets');
+    final bool bundled;
+    try {
+      bundled = await assetsRebuilt;
+    } on Object {
+      // Leave no compiler behind, whose own error matters less.
+      await cachingPackages?.onError((_, _) {});
+      rethrow;
+    }
+    saved?.refreshAssets(sdk);
+    phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
+    phases['wait for assets'] = phase.elapsedMilliseconds;
+    markPhase(bundled ? 'assets' : 'wait for assets');
   }
-  saved?.refreshAssets(sdk);
-  phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
-  phases['wait for assets'] = phase.elapsedMilliseconds;
-  markPhase(bundled ? 'assets' : 'wait for assets');
   if (!onCI) {
     await cachingPackages;
   }
