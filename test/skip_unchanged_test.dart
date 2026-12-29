@@ -230,6 +230,44 @@ void main() => test('list', () => expect(Directory('test').listSync(), isNotEmpt
     expect(next.tests, {'ok': passed, 'link': failed, 'list': passed}, reason: next.combined);
   }, testOn: 'posix');
 
+  for (final isolation in ['file', 'test']) {
+    test('a tearDownAll timeout fails and is rerun with --isolation=$isolation', () async {
+      final fixture = await _fixture();
+      const file = 'test/teardown_timeout_test.dart';
+      fixture.write(file, '''
+import 'dart:async';
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() async {
+    if (Platform.environment.containsKey('HANG_TEARDOWN')) {
+      final attempted = File('build/teardown_started');
+      if (!attempted.existsSync()) {
+        attempted.writeAsStringSync('');
+        await Completer<void>().future;
+      }
+    }
+  });
+  test('body passes', () {});
+}
+''');
+      final args = ['--workers=1', '--skip-unchanged', '--isolation=$isolation'];
+      final timedOut = await fixture.run(args, extraEnvironment: {'HANG_TEARDOWN': '1'});
+      expect(timedOut.exitCode, 1, reason: timedOut.combined);
+      expect(timedOut.suites, contains(file));
+      expect(timedOut.stdout, contains('✗ $file "(tearDownAll)"'));
+      expect(timedOut.stdout, contains('tearDownAll timed out'));
+      expect(timedOut.tests, {'body passes': passed, '(tearDownAll)': failed});
+
+      final repaired = await fixture.run(args);
+      expect(repaired.exitCode, 0, reason: repaired.combined);
+      expect(repaired.tests, {'body passes': passed});
+      final unchanged = await fixture.run(args);
+      expect(unchanged.stdout, contains('nothing to run'), reason: unchanged.combined);
+    }, timeout: const Timeout(Duration(minutes: 3)));
+  }
+
   test('a plain failure invalidates a pass without installing overrides', () async {
     final fixture = await _fixture();
     fixture.write('test/plain_test.dart', '''

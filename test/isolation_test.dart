@@ -769,6 +769,31 @@ void main() {
     });
   }
 
+  test('a tearDownAll timeout does not fail the next test that has not started', () async {
+    const file = 'test/teardown_blocks_next_test.dart';
+    fixture.write(file, '''
+import 'dart:async';
+import 'package:test/test.dart';
+
+void main() {
+  group('first', () {
+    tearDownAll(() => Completer<void>().future);
+    test('pass', () {});
+  });
+  test('next test still runs', () {}, timeout: const Timeout(Duration(milliseconds: 200)));
+}
+''');
+    final run = await runHottest(['--isolation=test', '--workers=1', file]);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.stdout, contains('✗ $file "(tearDownAll)"'));
+    expect(run.stdout, contains('tearDownAll timed out'));
+    expect(run.tests, {
+      'first pass': (result: 'success', skipped: false),
+      'next test still runs': (result: 'success', skipped: false),
+      '(tearDownAll)': (result: 'failure', skipped: false),
+    });
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a tearDownAll that throws only in a recheck does not fail the run', () async {
     final run = await runHottest(['--workers=1', 'test/teardown_recheck_test.dart']);
     expect(run.exitCode, 0, reason: run.combined);

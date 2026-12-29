@@ -625,9 +625,6 @@ class WorkerPool {
     // run failure checks in 2ms engines/isolates instead of booting fresh
     // processes.
     final retryWorkers = <Worker>[];
-    // Last test index run on each slot's main worker, to attach a tearDownAll
-    // timeout failure if CLOSE_ENGINE hangs at the end of a drive.
-    final lastIndexOnSlot = <int, int>{};
     // Tests that crashed their worker once, see driveSlot.
     final crashRetried = <int>{};
     final totalMemoryBytes = _sdk.isFlutter ? availableMemoryBytes() : null;
@@ -663,44 +660,6 @@ class WorkerPool {
         // Crashed in a tearDownAll: what ran before counts.
         await _salvageCoverage(worker);
       }
-      if (!closed) {
-        final lastIdx = lastIndexOnSlot[slot];
-        if (lastIdx != null) {
-          final prev = results[lastIdx];
-          if (prev != null && prev.passed) {
-            final timedOut = results[lastIdx] = TestResult(
-              prev.ms,
-              ['tearDownAll timed out while closing file engine'],
-              worker.log,
-              infraFailure: true,
-              setUpAllMs: prev.setUpAllMs,
-              cpuMs: prev.cpuMs,
-              processCpuMs: prev.processCpuMs,
-              worker: prev.worker,
-              at: prev.at,
-              seq: prev.seq,
-            );
-            final logPath = failureLogs?.writeFailure(
-              test: declarations[lastIdx],
-              occurrence: occurrences[lastIdx],
-              result: timedOut,
-              isolation: isolation,
-              flutter: _sdk.isFlutter,
-            );
-            if (logPath != null) {
-              final (file, testName) = (declarations[lastIdx].file, declarations[lastIdx].testName);
-              progress.rechecked(
-                file,
-                testName,
-                status: 'tearDownAll timed out',
-                flaky: false,
-                failureLog: logPath,
-                occurrence: occurrences[lastIdx],
-              );
-            }
-          }
-        }
-      }
       return closed && !worker.hasExited && !worker.isKilled;
     }
 
@@ -724,7 +683,7 @@ class WorkerPool {
       // any retry spawns another engine of the same file, and tells what it
       // read before the run ends.
       if (!await closeFileEngine(slot)) {
-        // Timed out or crashed in tearDownAll (reported via tearDownCrashes).
+        // A tearDownAll timeout or crash is reported for its file.
         // After a cancelled run, the next one starts the workers it needs.
         if (keepsWorkers && !isCancelled()) {
           final replacement = _workers[slot] = await _spawn(shard: _replacementShard(slot));
@@ -900,15 +859,15 @@ class WorkerPool {
               final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(index));
               final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
               final spanEndUs = timelineClock?.elapsedMicroseconds;
-              if (result.notRun || worker.isKilled) {
-                // The tearDownAll of the file before crashed the worker, see
-                // tearDownCrashes. This test and the rest of the batch run in
-                // its replacement, as if nothing happened. Those of a cancelled
-                // run, which killed the worker, run in the next one.
+              final timedOutTearDown = hung && worker.recordTearDownTimeout();
+              if (result.notRun || worker.isKilled || timedOutTearDown) {
+                // An earlier tearDownAll can keep this test from starting.
+                // Run these tests in a replacement worker, or in the next
+                // run if this one was cancelled.
                 live?.timeline?.cancel(slot);
                 progress.stopped(worker.id);
                 scheduler.giveBack(batch.sublist(i));
-                if (!worker.hasExited && !worker.isKilled) {
+                if (!timedOutTearDown && !worker.hasExited && !worker.isKilled) {
                   // Skipped by the worker, as are the ones after it.
                   await Future.wait(pending.sublist(i));
                   if (i == 0) {
@@ -959,7 +918,6 @@ class WorkerPool {
                 );
               }
               results[index] = result;
-              lastIndexOnSlot[slot] = index;
               // The round trip, as thousands of tiny tests take mostly that.
               scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
               live?.finishTest(
