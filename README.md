@@ -337,15 +337,20 @@ In an interactive terminal, exited workers disappear from the table and count to
 
 **CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. It counts hottest and its workers. `machine 78%` next to it is the whole machine, with other apps and the processes your tests start, or the container when it has a CPU limit. Scaling goes by that number. When the worker count changes, the view shows the reason for 10 seconds. Memory is shown in GB—physical footprint on macOS (including compressed pages, like Activity Monitor), the larger of working set and private commit on Windows, and resident memory (RSS) on Linux. The total includes the coordinator and all sampled workers, so shared pages can count more than once. **AGE** is the time spent on the current test (shown on wider terminals).
 
-Each failed test shows up above the live view with the path of its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. The recheck of a failed test gets its own `.recheck.log`. Failures of `tearDownAll` get a log too, listed after the run. Files that don't compile or load have no log, their errors are printed in full. A new run empties the folder, unless another one in the same project still runs. `--watch` always empties it when it starts, and removes the logs of a test once it passes.
+Each failed test shows up above the live view with the path of its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. In `--isolation=file`, a failed test then runs again alone. That run gets its own `.recheck.log`. Failures of `tearDownAll` get a log too, listed after the run. Files that don't compile or load have no log, their errors are printed in full. A new run empties the folder, unless another one in the same project still runs. `--watch` always empties it when it starts, and removes the logs of a test once it passes.
 
 When the output is redirected, hottest prints a short log for scripts and coding agents, unless it detects CI. A failure is the test and its log file, which has the errors, the output and a command to rerun it. Startup steps get a line when they take 2 s or more, and longer runs one every 30 s with how far they are. Every 30 s, a test gets one when it runs for more than 30 s and twice as long as usual:
 
 ```text
 ✗ test/cart_test.dart:14 "total adds the shipping" (8ms)
   build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
+Result: ✗ 1 failed  ✓ 95 passed  in 1.8s, now running the failed test alone to see if it is flaky (--isolation=test skips this)
+✗ test/cart_test.dart:14 "total adds the shipping" failed again (9ms)
+  build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.recheck.log
 ✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
 ```
+
+Before failed tests run again alone, `Result:` counts only tests. A `tearDownAll` timeout counts against the last test. If `tearDownAll` throws, hottest reports it at the end. `Result:` excludes files that fail to compile or declare their tests. Hottest reports those files at the end, or before the tests in `--watch`.
 
 Coding agents should use `hottest --skip-unchanged --isolation=test` while they work on the code or run only some tests. It runs the tests of a file in parallel and does not run failed tests a second time. At the end, one `hottest --skip-unchanged` runs the tests of a file in order, like `flutter test`. It runs all selected files again then, as a result only counts for the mode it ran with and replaces the one of the other mode.
 
@@ -366,7 +371,7 @@ After `interrupted:` or `outdated:`, as a file changed during the run, a line wi
 
 On CI (when `CI`, `TF_BUILD`, `TEAMCITY_VERSION`, `JENKINS_URL` or `CODEBUILD_BUILD_ID` is set), hottest prints a longer log. In a container, pass `CI` into the container or use `--live=log` to get the long log. A redirected run next to a `--watch` or another run in the same project also prints the long log to preserve the other run's failure files. With `--watch`, the log stays short, but a failed test also prints its errors.
 
-In the long log, each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores and how busy the machine is, memory used, and free memory. Failures print with their errors as they happen, worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (elsewhere with `--verbose`).
+In the long log, each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores and how busy the machine is, memory used, and free memory. Failures print with their errors as they happen. Failed tests that run again get no line of their own, the failures at the end say which were flaky or passed alone. Worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (elsewhere with `--verbose`).
 
 Standard flags match `flutter test` and `dart test`: `-n`/`--name`, `-t`/`--tags`, `-x`/`--exclude-tags`, `--exclude`, `-j`/`--workers` (`--concurrency`), `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage` (`--coverage-path`), `--dart-define`, `--dart-flags`, `--allow-network`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.
 

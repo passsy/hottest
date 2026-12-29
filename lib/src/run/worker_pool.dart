@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/coverage.dart';
@@ -332,7 +333,8 @@ class WorkerPool {
   Set<String> _replacementShard(int slot) => _isolateFonts ? const {} : _shards[slot];
 
   /// Runs the tests of [names] that contain [filter], only those in [files]
-  /// when given.
+  /// when given. The [clock] of the whole run tells how long it took until the
+  /// failed tests run again.
   Future<Map<int, TestResult>> runAll(
     List<String> names,
     String? filter, {
@@ -341,7 +343,9 @@ class WorkerPool {
     RunCancellation? cancel,
     FileRunWindows? windows,
     FailureLogs? failureLogs,
+    Stopwatch? clock,
   }) async {
+    final total = clock ?? (Stopwatch()..start());
     final seed = _options.seed;
     if (seed != null) {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
@@ -404,6 +408,7 @@ class WorkerPool {
         cancel: cancel,
         windows: windows,
         failureLogs: failureLogs,
+        total: total,
       );
     } finally {
       hasEnded = true;
@@ -446,6 +451,7 @@ class WorkerPool {
     RunCancellation? cancel,
     FileRunWindows? windows,
     FailureLogs? failureLogs,
+    required Stopwatch total,
   }) async {
     bool isCancelled() => cancel?.isCancelled ?? false;
     final occurrences = nameOccurrences(names);
@@ -703,7 +709,6 @@ class WorkerPool {
                 file,
                 testName,
                 status: 'tearDownAll timed out',
-                took: Duration(milliseconds: timedOut.ms),
                 flaky: false,
                 failureLog: logPath,
                 occurrence: occurrences[lastIdx],
@@ -1163,6 +1168,16 @@ class WorkerPool {
       // retry's hits cannot hide hits from a later passing Phase-1 retry.
       final phase2Workers = <Worker>[];
       if (failedByFile.isNotEmpty && !isCancelled()) {
+        final skipped = results.values.where((it) => it.skipped).length;
+        progress.message(
+          resultBeforeReruns(
+            passed: results.length - failed.length - skipped,
+            failed: failed.length,
+            skipped: skipped,
+            took: total.elapsed,
+            color: isInteractiveTerminal(),
+          ),
+        );
         Future<void> withRetryWorker(
           String file,
           Future<bool> Function(Worker worker, int index) action,
@@ -1271,9 +1286,6 @@ class WorkerPool {
             diagnosis: diagnosis,
             differingSettings: differingSettings,
           );
-          if (failureLog == null) {
-            return;
-          }
           final (file, name) = (declarations[index].file, declarations[index].testName);
           progress.rechecked(
             file,
@@ -1281,6 +1293,7 @@ class WorkerPool {
             status: status,
             took: Duration(milliseconds: retry.ms),
             flaky: becameFlaky,
+            errors: retry.errors,
             failureLog: failureLog,
             occurrence: occurrences[index],
           );
@@ -1327,7 +1340,7 @@ class WorkerPool {
                       worker.isRechecking = false;
                     }
                     if (!workerOk || !retry.passed || retry.skipped) {
-                      reportRecheck(i, retry, status: 'recheck failed');
+                      reportRecheck(i, retry, status: retry.skipped ? 'skipped on recheck' : 'failed again');
                       return false;
                     }
                     if (before != null && worker.isIdle) {
@@ -1390,7 +1403,7 @@ class WorkerPool {
                       worker.isRechecking = false;
                     }
                     if (!workerOk || !retry.passed || retry.skipped) {
-                      reportRecheck(i, retry, status: 'recheck failed');
+                      reportRecheck(i, retry, status: retry.skipped ? 'skipped on recheck' : 'failed again');
                       return false;
                     }
                     final shared = results[i]!;
@@ -1446,6 +1459,11 @@ class WorkerPool {
       }
       if (isCancelled()) {
         cancel!.skippedRechecks.addAll(notRechecked);
+      } else if (notRechecked.isNotEmpty) {
+        // A rerun that crashed, hung, or failed to close its engine stops the
+        // retry loop for the rest of that file's failed tests in that phase.
+        final count = notRechecked.length;
+        progress.message('$count failed ${count == 1 ? 'test' : 'tests'} could not be rechecked');
       }
       final allRetryWorkers = {...retryWorkers, ...phase2Workers};
       final toRetire = [

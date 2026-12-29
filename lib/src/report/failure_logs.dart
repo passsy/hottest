@@ -163,6 +163,8 @@ class FailureLogs {
         ? 'FLAKY (passed on recheck)'
         : passedAlone
         ? 'PASSED ALONE (possible state leak)'
+        : retry.skipped
+        ? 'SKIPPED ON RECHECK'
         : 'FAILED ON RECHECK';
     final buffer = StringBuffer()
       ..writeln('Test:      $file "$name"')

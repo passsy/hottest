@@ -298,6 +298,12 @@ void main() {
     expect(lines.skip(failure), [
       matches(r'^✗ test/fail_test\.dart:4 "breaks" \(.+\)$'),
       startsWith('  build/hottest/failures/test_fail_test__breaks_'),
+      matches(
+        '^Result: ✗ 1 failed  ✓ 1 passed  in .+, '
+        r'now running the failed test alone to see if it is flaky \(--isolation=test skips this\)$',
+      ),
+      matches(r'^✗ test/fail_test\.dart:4 "breaks" failed again \(.+\)$'),
+      lines[failure + 1].replaceFirst('.log', '.recheck.log'),
       matches('^✗ 1 failed  ✓ 1 passed  in .+ on 1 workers\$'),
     ]);
     expect(File('${fixture.root}/${lines[failure + 1].trim()}').readAsStringSync(), contains('Expected: <2>'));
@@ -308,6 +314,8 @@ void main() {
         await run([], ci: {key: 'true'}),
     ]) {
       expect(long.stdout, allOf(contains('sum of test time'), contains('Expected: <2>')));
+      expect(long.stdout, contains('Result: ✗ 1 failed'));
+      expect(long.stdout, isNot(contains('failed again')));
     }
 
     // Each has a log file of its own.
@@ -328,6 +336,83 @@ void main() {
       ];
       expect(logs, unorderedEquals([contains('the first'), contains('the second')]), reason: '${same.stdout}');
     }
+
+    // One rerun for the first test of a file, another for those after it.
+    fixture.write('test/fail_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  for (final name in ['first', 'second']) {
+    test(name, () {
+      final marker = File('build/\$name');
+      if (marker.existsSync()) {
+        markTestSkipped('not again');
+        return;
+      }
+      marker.createSync(recursive: true);
+      fail('once');
+    });
+  }
+}
+''');
+    final skipped = await run([]);
+    expect(skipped.exitCode, 1, reason: '${skipped.stderr}');
+    final output = '${skipped.stdout}';
+    expect(output, isNot(contains('failed again')));
+    expect(output, isNot(contains('could not be rechecked')));
+    expect(output, contains(RegExp('^✗ 2 failed  ✓ 0 passed  in .+ workers', multiLine: true)));
+    for (final name in ['first', 'second']) {
+      final recheck = RegExp(
+        '✗ test/fail_test\\.dart "$name" skipped on recheck .+\\s+(.+\\.recheck\\.log)',
+      ).firstMatch(output);
+      expect(recheck, isNotNull, reason: output);
+      expect(File('${fixture.root}/${recheck!.group(1)}').readAsStringSync(), contains('SKIPPED ON RECHECK'));
+    }
+
+    // A rerun that kills its worker stops the rest of that file's reruns.
+    fixture.write('test/fail_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  test('passes', () {});
+  test('crashes on recheck', () {
+    final marker = File('build/crash_recheck');
+    if (marker.existsSync()) {
+      exit(3);
+    }
+    marker.createSync(recursive: true);
+    fail('first failure');
+  });
+  test('left unchecked', () => fail('second failure'));
+}
+''');
+    final crashed = await run([]);
+    expect(crashed.exitCode, 1, reason: '${crashed.stderr}');
+    final crashedOutput = '${crashed.stdout}';
+    final crashedLines = crashedOutput.trimRight().split('\n').map((it) => it.trimRight()).toList();
+    expect(
+      crashedLines,
+      contains(
+        matches(
+          '^Result: ✗ 2 failed  ✓ 1 passed  in .+, '
+          r'now running the 2 failed tests alone to find flaky ones \(--isolation=test skips this\)$',
+        ),
+      ),
+      reason: crashedOutput,
+    );
+    expect(crashedLines.where((it) => it.contains('failed again')), [
+      matches(r'^✗ test/fail_test\.dart "crashes on recheck" failed again \(.+\)$'),
+    ], reason: crashedOutput);
+    expect('.recheck.log'.allMatches(crashedOutput), hasLength(1), reason: crashedOutput);
+    final recheckFiles = Directory(
+      '${fixture.root}/build/hottest/failures',
+    ).listSync().where((it) => it.path.endsWith('.recheck.log')).toList();
+    expect(recheckFiles, hasLength(1), reason: crashedOutput);
+    expect(crashedLines.where((it) => it.contains('could not be rechecked')), [
+      '1 failed test could not be rechecked',
+    ], reason: crashedOutput);
+    expect(crashedLines[crashedLines.length - 2], '1 failed test could not be rechecked', reason: crashedOutput);
+    expect(crashedLines.last, matches(r'^✗ 2 failed  ✓ 1 passed  in .+ on 1 workers$'), reason: crashedOutput);
   });
 
   test('in a pipe, a run next to another one keeps its logs and prints the errors', () async {
@@ -466,6 +551,7 @@ void main() {
     final unwritable = await fixture.runInTerminal(['--workers=1', 'test/same_test.dart']);
     final onScreen = _onScreen(unwritable.output);
     expect(unwritable.exitCode, 1, reason: onScreen);
+    expect('failed again'.allMatches(onScreen), hasLength(2), reason: onScreen);
     expect(
       onScreen,
       allOf(contains('FIRST_ERROR'), contains('FIRST_OUTPUT'), contains('SECOND_ERROR'), contains('2 failed')),

@@ -245,12 +245,71 @@ void main() {
           ],
           failureLog: 'build/a.log',
         )
+        ..tick()
+        ..finished(
+          const WorkerId(3),
+          'test/a_test.dart',
+          'passes',
+          TestOutcome.passed,
+          Duration.zero,
+          pool: const PoolId(0),
+          expected: Duration.zero,
+        )
+        // All are done, only the failed one runs again.
+        ..busy(const WorkerId(3), 'test/a_test.dart', 'recheck')
+        ..tick()
         ..done();
       expect(await output(), [
         '0/2 done, 0 failed, 1 running  (10.0s)',
         '✗ test/a_test.dart:7 "breaks" (1.2s)',
         '  build/a.log',
+        '1/2 done, 1 failed, 0 running  ~1.2s left  (10.0s)',
       ]);
+    });
+
+    void reportRechecks(Progress view) {
+      for (final status in ['failed again', 'flaky', 'passed alone', 'skipped on recheck']) {
+        view.rechecked('a_test.dart', 'one', status: status, took: Duration.zero, flaky: status == 'flaky');
+      }
+      view
+        ..rechecked('a_test.dart', 'one', status: 'tearDownAll timed out', flaky: false)
+        ..done();
+    }
+
+    test('the short log marks only flaky tests with a warning', () async {
+      reportRechecks(ShortLogProgress(sink, now: () => clock));
+      expect(await output(), [
+        '✗ a_test.dart "one" failed again (0ms)',
+        '⚠ a_test.dart "one" flaky (0ms)',
+        '✗ a_test.dart "one" passed alone (0ms)',
+        '✗ a_test.dart "one" skipped on recheck (0ms)',
+        '✗ a_test.dart "one" tearDownAll timed out',
+      ]);
+    });
+
+    test('the live view marks only flaky tests with a warning', () async {
+      reportRechecks(LiveProgress(sink, workers: 1));
+      final text = _plain((await output()).join('\n'));
+      expect(text, contains('✗ a_test.dart "one" (failed again, 0ms)'));
+      expect(text, contains('⚠ flaky a_test.dart "one" (0ms)'));
+      expect(text, contains('✗ a_test.dart "one" (passed alone, 0ms)'));
+      expect(text, contains('✗ a_test.dart "one" (skipped on recheck, 0ms)'));
+      expect(text, contains('✗ a_test.dart "one" (tearDownAll timed out)'));
+    });
+
+    test('--watch with the long log prints rerun errors even with a log file', () async {
+      ShortLogProgress(sink, printsErrors: true)
+        ..rechecked(
+          'a_test.dart',
+          'one',
+          status: 'failed again',
+          took: Duration.zero,
+          flaky: false,
+          errors: ['second error'],
+          failureLog: 'build/a.recheck.log',
+        )
+        ..done();
+      expect(await output(), ['✗ a_test.dart "one" failed again (0ms)', '  second error', '  build/a.recheck.log']);
     });
 
     test('the live view prints the errors below a failure without a log file', () async {
@@ -371,9 +430,9 @@ void main() {
       watch.done();
       expect(await output(), [
         '✗ a_test.dart "flaky" (0ms)',
-        '⚠ a_test.dart "flaky" flaky',
+        '⚠ a_test.dart "flaky" flaky (0ms)',
         '✗ a_test.dart "new flaky" (0ms)',
-        '⚠ a_test.dart "new flaky" flaky',
+        '⚠ a_test.dart "new flaky" flaky (0ms)',
         'fixed: 1 in a_test.dart',
       ]);
       expect(known.byFile.keys, ['b_test.dart']);
@@ -414,6 +473,14 @@ void main() {
       progress.scaled(4, 6, 'the CPU has room');
       expect(await output(), ['workers 4 → 6, the CPU has room']);
     });
+  });
+
+  test('the result before reruns counts skipped tests and says how many run again', () {
+    expect(
+      resultBeforeReruns(passed: 3, failed: 2, skipped: 1, took: const Duration(seconds: 2), color: false),
+      'Result: ✗ 2 failed  ✓ 3 passed  ○ 1 skipped  in 2.0s, '
+      'now running the 2 failed tests alone to find flaky ones (--isolation=test skips this)',
+    );
   });
 
   test('finds the line of the test file in a stack trace', () {

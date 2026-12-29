@@ -44,13 +44,14 @@ abstract interface class Progress {
 
   /// Prints what became of a test after it [finished], above the live view
   /// with the path of its [failureLog]: a recheck, or a tearDownAll that timed
-  /// out.
+  /// out. [errors] say why it failed again.
   void rechecked(
     String file,
     String name, {
     required String status,
-    required Duration took,
+    Duration? took,
     required bool flaky,
+    List<String> errors = const [],
     String? failureLog,
     int occurrence = 0,
   });
@@ -115,7 +116,7 @@ String summaryLine({
   required int skipped,
   required Duration took,
   int flaky = 0,
-  required int workers,
+  int? workers,
   required bool color,
 }) {
   String paint(String code, String text) => color ? '$code$text$_reset' : text;
@@ -124,8 +125,23 @@ String summaryLine({
     paint(_green, '✓ $passed passed'),
     if (skipped > 0) paint(_yellow, '○ $skipped skipped'),
     if (flaky > 0) paint(_yellow, '⚠ $flaky flaky'),
-    paint(_dim, 'in ${formatDuration(took)} on $workers workers'),
+    paint(_dim, 'in ${formatDuration(took)}${workers == null ? '' : ' on $workers workers'}'),
   ].join('  ');
+}
+
+/// What is known once all tests ran, before the [failed] ones run again alone.
+String resultBeforeReruns({
+  required int passed,
+  required int failed,
+  required int skipped,
+  required Duration took,
+  required bool color,
+}) {
+  final counts = summaryLine(passed: passed, failed: failed, skipped: skipped, took: took, color: color);
+  final next = failed == 1
+      ? 'now running the failed test alone to see if it is flaky'
+      : 'now running the $failed failed tests alone to find flaky ones';
+  return 'Result: $counts, $next (--isolation=test skips this)';
 }
 
 /// A test name in quotes, to tell it from the text around it.
@@ -292,8 +308,9 @@ class LogProgress implements Progress {
     String file,
     String name, {
     required String status,
-    required Duration took,
+    Duration? took,
     required bool flaky,
+    List<String> errors = const [],
     String? failureLog,
     int occurrence = 0,
   }) {}
@@ -424,7 +441,8 @@ class ShortLogProgress extends LogProgress {
 
   @override
   void reportCounts() {
-    if (_state.total == 0 || _state.done == _state.total && _running.isEmpty) {
+    // Once all are done only failed tests run again, which the result says.
+    if (_state.done == _state.total) {
       return;
     }
     final left = _remaining(_state);
@@ -451,8 +469,9 @@ class ShortLogProgress extends LogProgress {
     String file,
     String name, {
     required String status,
-    required Duration took,
+    Duration? took,
     required bool flaky,
+    List<String> errors = const [],
     String? failureLog,
     int occurrence = 0,
   }) {
@@ -462,9 +481,15 @@ class ShortLogProgress extends LogProgress {
       _removeName(_new, file, key);
       _removeName(_stillFailing, file, key);
     }
-    // That it failed again is no news.
-    if (status != 'recheck failed') {
-      message('⚠ $file ${quoteTestName(name)} $status${failureLog == null ? '' : '\n  $failureLog'}');
+    final line = lineInFile(file, errors);
+    final test = '$file${line == null ? '' : ':$line'} ${quoteTestName(name)}';
+    final duration = took == null ? '' : ' (${formatDuration(took)})';
+    message('${flaky ? '⚠' : '✗'} $test $status$duration');
+    if (printsErrors) {
+      printErrors(errors);
+    }
+    if (failureLog != null) {
+      message('  $failureLog');
     }
   }
 
@@ -798,14 +823,16 @@ class LiveProgress implements Progress {
     String file,
     String name, {
     required String status,
-    required Duration took,
+    Duration? took,
     required bool flaky,
+    List<String> errors = const [],
     String? failureLog,
     int occurrence = 0,
   }) {
     final badge = flaky ? '$_yellow⚠ $status$_reset' : '$_red✗$_reset';
-    final detail = flaky ? formatDuration(took) : '$status, ${formatDuration(took)}';
-    final header = '$badge $_dim$file$_reset ${quoteTestName(name)} $_dim($detail)$_reset';
+    final details = [if (!flaky) status, if (took != null) formatDuration(took)];
+    final detail = details.isEmpty ? '' : ' $_dim(${details.join(', ')})$_reset';
+    final header = '$badge $_dim$file$_reset ${quoteTestName(name)}$detail';
     message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
   }
 
