@@ -276,7 +276,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     saved?.record(
       names: names,
       results: results,
-      uncertain: uncertain,
+      uncertain: {...broken.keys, ...uncertain},
       reads: reads!,
       runStart: runStart,
       declareStart: runStart,
@@ -407,7 +407,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
   final tearDownCrashed = reportTearDownCrashes(failureLogs: failureLogs);
-  save(results, {...broken.keys, ...tearDownFailures.keys, ...tearDownCrashed});
+  save(results, {...tearDownFailures.keys, ...tearDownCrashed});
   writeFileReports(
     options,
     await pool.locatedDeclarations,

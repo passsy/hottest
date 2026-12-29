@@ -524,9 +524,23 @@ void main() => test('slow', () async {
     }, skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null);
   }
 
-  test('forgets a file whose tearDownAll failed when Ctrl+C is pressed twice', () async {
+  test('forgets files that failed to declare or tear down when Ctrl+C is pressed twice', () async {
     final fixture = await _fixture();
+    fixture.write('test/declares_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  if (File('data.txt').readAsStringSync() != 'a') {
+    throw StateError('cannot declare');
+  }
+  test('declares', () {});
+}
+''');
+    final before = await _run(fixture, ['--skip-unchanged', 'test/declares_test.dart']);
+    expect(before.exitCode, 0, reason: before.combined);
     fixture
+      ..write('data.txt', 'b')
       ..write('test/a_test.dart', '''
 import 'package:test/test.dart';
 
@@ -553,8 +567,12 @@ void main() => test('slow', () async {
     }
     session.signal(ProcessSignal.sigint).ignore();
     expect(await session.signal(ProcessSignal.sigint), 130, reason: session.log);
-    final next = await _run(fixture, ['--skip-unchanged', 'test/a_test.dart']);
+    expect(session.log, contains('cannot declare'));
+    // Even with the original input, the earlier pass no longer counts.
+    fixture.write('data.txt', 'a');
+    final next = await _run(fixture, ['--skip-unchanged', 'test/a_test.dart', 'test/declares_test.dart']);
     expect(next.exitCode, 1, reason: next.combined);
+    expect(next.stdout, contains('running 2 test files: 2 without a result'), reason: next.combined);
   }, skip: Platform.isWindows ? 'Dart can send no Ctrl+C there.' : null);
 
   test('--watch starts with what is left, and saves its results', () async {
