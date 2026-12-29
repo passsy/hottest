@@ -26,12 +26,10 @@ void main() {
   });
 
   test('a test can name files after it deleted its working directory', () {
-    final before = Directory.current;
-    addTearDown(() => Directory.current = before);
     final root = _tempDirectory();
     final gone = Directory('$root/gone')..createSync();
     final named = <String>[];
-    final recorder = ReadRecorder([root])
+    final recorder = ReadRecorder([root], directories: _Directories())
       ..onFile = (path) {
         named.add(path);
         return true;
@@ -46,8 +44,6 @@ void main() {
 
   // Windows deletes no working directory.
   test('a test can set its deleted working directory again', () {
-    final before = Directory.current;
-    addTearDown(() => Directory.current = before);
     final root = _tempDirectory();
     final gone = Directory('$root/gone')..createSync();
     IOOverrides.runWithIOOverrides(() {
@@ -55,13 +51,13 @@ void main() {
       gone.deleteSync();
       Directory.current = '.';
       expect(() => Directory.current = '$root/missing', throwsA(isA<FileSystemException>()));
-    }, ReadRecorder([root]));
+    }, ReadRecorder([root], directories: _Directories()));
   });
 
   group('a relative file or link that is used in a later working directory', () {
     test('counts there too, also in the tests after the one that made it', () {
       final root = _tempDirectory();
-      final recorder = ReadRecorder([root]);
+      final recorder = ReadRecorder([root], directories: _Directories());
       IOOverrides.runWithIOOverrides(() {
         File('sample.txt');
         Link('link');
@@ -70,7 +66,7 @@ void main() {
       recorder.take();
       for (final name in ['one', 'two']) {
         final directory = Directory('$root/$name')..createSync();
-        _enterAndLeave(directory, recorder);
+        recorder.setCurrentDirectory(directory.path);
         final (:reads, :isComplete) = recorder.take();
         expect(isComplete, isTrue);
         for (final it in ['sample.txt', 'link', 'bin/hottest.dart']) {
@@ -82,19 +78,19 @@ void main() {
     test('is announced there', () {
       final root = _tempDirectory();
       final named = <String>[];
-      final recorder = ReadRecorder([root])
+      final recorder = ReadRecorder([root], directories: _Directories())
         ..onFile = (path) {
           named.add(path);
           return true;
         };
       IOOverrides.runWithIOOverrides(() => File('sample.txt'), recorder);
-      _enterAndLeave(Directory(root), recorder);
+      recorder.setCurrentDirectory(root);
       expect(named, ['$root/sample.txt']);
     });
 
     test('is unknown when there are too many, but only once the directory changes', () {
       final root = _tempDirectory();
-      final recorder = ReadRecorder([root]);
+      final recorder = ReadRecorder([root], directories: _Directories());
       for (int i = 0; i < 2; i++) {
         IOOverrides.runWithIOOverrides(() {
           for (int j = 0; j <= 10000; j++) {
@@ -103,16 +99,16 @@ void main() {
         }, recorder);
         expect(recorder.take().isComplete, isTrue);
       }
-      _enterAndLeave(Directory.systemTemp, recorder);
+      recorder.setCurrentDirectory(root);
       expect(recorder.take().isComplete, isFalse);
     });
 
     test('does not count for the next test file', () {
       final root = _tempDirectory();
-      final recorder = ReadRecorder([root]);
+      final recorder = ReadRecorder([root], directories: _Directories());
       IOOverrides.runWithIOOverrides(() => File('sample.txt'), recorder);
       recorder.startFile();
-      _enterAndLeave(Directory(root), recorder);
+      recorder.setCurrentDirectory(root);
       final (:reads, :isComplete) = recorder.take();
       expect(isComplete, isTrue);
       expect(reads, isEmpty);
@@ -210,12 +206,29 @@ List<(ReadKind, String)> _readsOf(String root, void Function() body) {
   return recorder.take().reads;
 }
 
-/// What a test does that changes the working directory. Only for a moment, as
-/// test files that run at the same time share it.
-void _enterAndLeave(Directory directory, ReadRecorder recorder) {
-  final before = Directory.current;
-  recorder.setCurrentDirectory(directory.path);
-  Directory.current = before;
+/// Other test files in the process share the real working directory.
+final class _Directories extends IOOverrides {
+  Directory _current = Directory.current;
+
+  @override
+  Directory getCurrentDirectory() {
+    if (!_current.existsSync()) {
+      throw FileSystemException('Deleted working directory', _current.path);
+    }
+    return _current;
+  }
+
+  @override
+  void setCurrentDirectory(String path) {
+    if (path == '.') {
+      return;
+    }
+    final directory = super.createDirectory(path);
+    if (!directory.existsSync()) {
+      throw FileSystemException('Missing directory', path);
+    }
+    _current = directory;
+  }
 }
 
 String _tempDirectory() {

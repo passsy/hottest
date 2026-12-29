@@ -2033,15 +2033,19 @@ bool isVisibleBelow(String directory, String path, {required bool isDirectory}) 
 /// in the tests. A [Directory] is also made for each `File.parent`, so it is
 /// wrapped to note only what is read of it.
 final class ReadRecorder extends IOOverrides {
-  ReadRecorder(this._roots, {bool? isWindows})
+  ReadRecorder(this._roots, {bool? isWindows, IOOverrides? directories})
     : _isWindows = isWindows ?? Platform.isWindows,
       _windowsRoots = (isWindows ?? Platform.isWindows)
           ? [for (final root in _roots) root.replaceAll('/', r'\').toLowerCase()]
           : const [] {
+    _getDirectory = directories?.getCurrentDirectory ?? super.getCurrentDirectory;
+    _setDirectory = directories?.setCurrentDirectory ?? super.setCurrentDirectory;
     resetDirectory();
   }
 
   final List<String> _roots;
+  late final Directory Function() _getDirectory;
+  late final void Function(String) _setDirectory;
   final bool _isWindows;
   final List<String> _windowsRoots;
   final Set<(ReadKind, String)> _reads = {};
@@ -2142,7 +2146,7 @@ final class ReadRecorder extends IOOverrides {
   /// then, but absolute ones still need a directory to be resolved.
   String _currentDirectory() {
     try {
-      return super.getCurrentDirectory().path;
+      return _getDirectory().path;
     } on FileSystemException {
       return _roots.first;
     }
@@ -2207,11 +2211,11 @@ final class ReadRecorder extends IOOverrides {
   Directory createDirectory(String path) => _recording(super.createDirectory(path));
 
   @override
-  Directory getCurrentDirectory() => _recording(super.getCurrentDirectory());
+  Directory getCurrentDirectory() => _recording(_getDirectory());
 
   @override
   void setCurrentDirectory(String path) {
-    super.setCurrentDirectory(path);
+    _setDirectory(path);
     _looked.clear();
     // '.' works in a deleted directory, though it has no path.
     _workingDirectories.add(_workingDirectory = _currentDirectory());
