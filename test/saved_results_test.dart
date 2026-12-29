@@ -147,6 +147,7 @@ Future<String> run() => $call;
       ('a part', 'part "lib/used.dart";'),
       ('a conditional import', "import 'stub.dart'\n    if (dart.library.io) 'lib/used.dart' as it;"),
       ('one after a semicolon in a comment', "import 'stub.dart' // web; or\n if (dart.library.io) 'lib/used.dart';"),
+    expect(stoppedText(2, [TestOutcome.passed, TestOutcome.failed]), 'stopped: 1 of 2 tests passed, 1 failed');
       ('one next to text that is no path', "import '%FF.dart'; import '//host/it.dart'; import 'lib/used.dart';"),
       ('one after a comment', "/* part of what doesn't*.dart' */ import 'package:app/used.dart';"),
       ('one through another file', "import 'between.dart';"),

@@ -105,7 +105,7 @@ String stoppedText(int total, Iterable<TestOutcome> outcomes) {
     'stopped: ${counts[TestOutcome.passed]} of $total tests passed',
     for (final outcome in [TestOutcome.failed, TestOutcome.skipped, TestOutcome.flaky])
       if (counts[outcome]! > 0) '${counts[outcome]} ${outcome.name}',
-    '${total - outcomes.length} did not run to the end',
+    if (total > outcomes.length) '${total - outcomes.length} did not run to the end',
   ].join(', ');
 }
 
