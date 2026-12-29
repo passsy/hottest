@@ -588,8 +588,8 @@ class _Run {
   };
 }
 
-/// What tools write all the time in any directory. A test that lists it does not
-/// mean them.
+/// What tools write all the time in any directory. A test that lists it, or
+/// starts a program, does not mean them.
 const _toolFiles = {'.dart_tool', '.git', '.idea', '.DS_Store'};
 
 /// The state of what tests read, each looked at once.
@@ -674,7 +674,7 @@ class _ReadHashes {
     if (!directory.existsSync()) {
       return _file(path);
     }
-    bool isElsewhere(String real) => !_roots.any((it) => real == it || real.startsWith(withSeparator(it)));
+    bool isElsewhere(String real) => !_isIn(_roots, real);
     final realDirectory = realPath(path);
     if (isElsewhere(realDirectory) || realDirectory != path && _hasNewLink(path)) {
       return null;
@@ -779,6 +779,13 @@ class SourceHashes {
   /// when some can't be found.
   int? _programs = 0;
 
+  /// The project and its path dependencies.
+  late final Set<String> _roots = {
+    realPath(_project.path),
+    for (final package in _packages.packages)
+      if (!_isPinned(package.lib)) realPath(package.root),
+  };
+
   /// The files that [_programs] is of.
   Set<String> _programFiles = const {};
 
@@ -844,7 +851,7 @@ class SourceHashes {
     _readAll(paths);
     if (_sources.values.any((it) => it.startsProgram)) {
       final all = _dartFiles(_project);
-      _programFiles = {...?all};
+      _programFiles = all ?? const {};
       _readAll(all ?? const []);
       _namedBy.clear();
       for (final MapEntry(key: path, value: source) in _sources.entries) {
@@ -892,6 +899,60 @@ class SourceHashes {
   bool haveProgramsChanged() {
     final all = _dartFiles(_project);
     return all == null || all.length != _programFiles.length || !_programFiles.containsAll(all) || changed().isNotEmpty;
+  }
+
+  /// The Dart files below [root], another program can need each. Null when a
+  /// directory can't be read or a symlink leads out of the project, what is in
+  /// there can change unnoticed.
+  ///
+  /// A symlink is in there with where it leads, as a file that does not exist, to
+  /// notice when it leads elsewhere.
+  Set<String>? _dartFiles(Directory root) {
+    final files = <String>{};
+    final open = [root.path];
+    // Symlinks can lead to a directory above.
+    final visited = {realPath(root.path)};
+    while (open.isNotEmpty) {
+      final List<FileSystemEntity> entities;
+      try {
+        entities = Directory(open.removeLast()).listSync(followLinks: false);
+      } on FileSystemException {
+        return null;
+      }
+      // Only next to it, build/ is the output of a package.
+      final isPackage = entities.any((it) => baseName(it.path) == 'pubspec.yaml');
+      for (final entity in entities) {
+        final name = baseName(entity.path);
+        if (_toolFiles.contains(name) || (isPackage && name == 'build')) {
+          continue;
+        }
+        String path = entity.path;
+        bool isDirectory = entity is Directory;
+        if (entity is Link) {
+          isDirectory = FileSystemEntity.isDirectorySync(path);
+          if (!isDirectory && !name.endsWith('.dart')) {
+            continue;
+          }
+          path = realPath(path);
+          // Like the plugins of a Flutter project and .fvm/flutter_sdk.
+          if (_isPinned(isDirectory ? withSeparator(path) : path) || File('$path/bin/flutter').existsSync()) {
+            continue;
+          }
+          if (!_isIn(_roots, path)) {
+            return null;
+          }
+          files.add('${entity.path} -> $path');
+        }
+        if (isDirectory) {
+          if (visited.add(path)) {
+            open.add(path);
+          }
+        } else if (name.endsWith('.dart')) {
+          files.add(path);
+        }
+      }
+    }
+    return files;
   }
 
   _Source _read(String path) {
@@ -1027,31 +1088,7 @@ int _hash(List<int> bytes, [int seed = 0x14650fb0739d0383]) {
   return hash ^ (hash >>> 29);
 }
 
-/// Those of the project, another program can need each. Null when a directory
-/// can't be read, what is in it can change unnoticed.
-List<String>? _dartFiles(Directory project) {
-  final files = <String>[];
-  final open = [project];
-  while (open.isNotEmpty) {
-    final directory = open.removeLast();
-    final List<FileSystemEntity> entities;
-    try {
-      entities = directory.listSync(followLinks: false);
-    } on FileSystemException {
-      return null;
-    }
-    // Only next to it, build/ is the output of a package.
-    final isPackage = entities.any((it) => baseName(it.path) == 'pubspec.yaml');
-    for (final entity in entities) {
-      final name = baseName(entity.path);
-      if (entity is Directory && !name.startsWith('.') && !(isPackage && name == 'build')) {
-        open.add(entity);
-      } else if (entity is File && name.endsWith('.dart')) {
-        files.add(entity.path);
-      }
-    }
-  }
-  return files;
-}
+/// Whether [path] is one of [roots] or below it.
+bool _isIn(Iterable<String> roots, String path) => roots.any((it) => path == it || path.startsWith(withSeparator(it)));
 
 final _startsIsolate = RegExp(r'\bIsolate\s*\.\s*run\b|\bcompute\s*[<(]');

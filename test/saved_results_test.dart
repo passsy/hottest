@@ -54,6 +54,70 @@ class TestProcess {
     expect(project.check().files, isEmpty);
   }, testOn: '!windows');
 
+  test('a started program can need a hidden directory, but not what tools write', () {
+    final project = _project(_startsProgram);
+    project
+      ..write('.github/scripts/check.dart', '1')
+      ..record(project.load(), {0: _pass});
+    for (final path in ['.dart_tool/it.dart', '.git/it.dart', '.idea/it.dart']) {
+      project.write(path, '1');
+    }
+    expect(project.check().files, [_file]);
+    project.write('.github/scripts/check.dart', '2');
+    expect(project.check().files, isEmpty);
+  });
+
+  test('a started program can need what a symlink in the project leads to', () {
+    final project = _project(_startsProgram);
+    project
+      ..write('../dep/tool/a.dart', '1')
+      ..write('../dep/tool/b.dart', '2')
+      ..write('bin/it.dart', '1');
+    Link(project.path('bin/above')).createSync('..');
+    final file = Link(project.path('bin/link.dart'))..createSync('../../dep/tool/a.dart');
+    project.record(project.load(), {0: _pass});
+    expect(project.check().files, [_file]);
+    project.write('../dep/tool/b.dart', '3');
+    expect(project.check().files, [_file]);
+    file.updateSync('../../dep/tool/b.dart');
+    expect(project.check().files, isEmpty);
+
+    final directory = Link(project.path('tool'))..createSync('../dep/tool');
+    project.record(project.load(), {0: _pass});
+    expect(project.check().files, [_file]);
+    project.write('../dep/tool/a.dart', '2');
+    expect(project.check().files, isEmpty);
+    project
+      ..record(project.load(), {0: _pass})
+      ..directory('../dep/other').createSync();
+    directory.updateSync('../dep/other');
+    expect(project.check().files, isEmpty);
+  }, testOn: '!windows');
+
+  test('a started program has no result with a symlink out of the project, but for packages that never change', () {
+    final project = _project(_startsProgram);
+    project
+      ..write('../pinned/lib/it.dart', '1')
+      ..write('../sdk/bin/flutter', '')
+      ..write('../outside/it.dart', '1');
+    project.directory('ios/.symlinks/plugins').createSync(recursive: true);
+    project.directory('.fvm').createSync();
+    Link(project.path('ios/.symlinks/plugins/it')).createSync('../../../../pinned');
+    Link(project.path('.fvm/flutter_sdk')).createSync('../../sdk');
+    project.record(project.load(), {0: _pass});
+    expect(project.check().files, [_file]);
+    final link = Link(project.path('bin'))..createSync('../outside');
+    project.record(project.load(), {0: _pass});
+    expect(project.check().files, isEmpty);
+    link.updateSync('../outside/it.dart');
+    // No source, nothing starts it.
+    project.record(project.load(), {0: _pass});
+    expect(project.check().files, [_file]);
+    link.renameSync(project.path('bin.dart'));
+    project.record(project.load(), {0: _pass});
+    expect(project.check().files, isEmpty);
+  }, testOn: '!windows');
+
   test('only a package in the pub cache never changes', () {
     final sdk = Sdk.dart(dartSdkOfHottest());
     String path(String it) => File(it).absolute.uri.toFilePath();
@@ -619,7 +683,7 @@ class _Project {
   SourceHashes get sources {
     final dep = root.uri.resolve('../dep/');
     final packages = PackageConfig([
-      (name: 'dep', root: dep.toFilePath(), lib: dep.resolve('lib/').toFilePath()),
+      (name: 'dep', root: withoutSlash(dep.toFilePath()), lib: dep.resolve('lib/').toFilePath()),
       (name: 'app', root: root.path, lib: path('lib/')),
     ]);
     return SourceHashes(packages, (it) => it.contains('pinned'), project: root);
