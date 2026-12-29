@@ -58,6 +58,67 @@ void main() {
     }, ReadRecorder([root]));
   });
 
+  group('a relative file or link that is used in a later working directory', () {
+    test('counts there too, also in the tests after the one that made it', () {
+      final root = _tempDirectory();
+      final recorder = ReadRecorder([root]);
+      IOOverrides.runWithIOOverrides(() {
+        File('sample.txt');
+        Link('link');
+        Directory('bin').listSync();
+      }, recorder);
+      recorder.take();
+      for (final name in ['one', 'two']) {
+        final directory = Directory('$root/$name')..createSync();
+        _enterAndLeave(directory, recorder);
+        final (:reads, :isComplete) = recorder.take();
+        expect(isComplete, isTrue);
+        for (final it in ['sample.txt', 'link', 'bin/hottest.dart']) {
+          expect(reads, contains((ReadKind.path, '${directory.path}/$it')));
+        }
+      }
+    });
+
+    test('is announced there', () {
+      final root = _tempDirectory();
+      final named = <String>[];
+      final recorder = ReadRecorder([root])
+        ..onFile = (path) {
+          named.add(path);
+          return true;
+        };
+      IOOverrides.runWithIOOverrides(() => File('sample.txt'), recorder);
+      _enterAndLeave(Directory(root), recorder);
+      expect(named, ['$root/sample.txt']);
+    });
+
+    test('is unknown when there are too many, but only once the directory changes', () {
+      final root = _tempDirectory();
+      final recorder = ReadRecorder([root]);
+      for (int i = 0; i < 2; i++) {
+        IOOverrides.runWithIOOverrides(() {
+          for (int j = 0; j <= 10000; j++) {
+            File('item$i.$j');
+          }
+        }, recorder);
+        expect(recorder.take().isComplete, isTrue);
+      }
+      _enterAndLeave(Directory.systemTemp, recorder);
+      expect(recorder.take().isComplete, isFalse);
+    });
+
+    test('does not count for the next test file', () {
+      final root = _tempDirectory();
+      final recorder = ReadRecorder([root]);
+      IOOverrides.runWithIOOverrides(() => File('sample.txt'), recorder);
+      recorder.startFile();
+      _enterAndLeave(Directory(root), recorder);
+      final (:reads, :isComplete) = recorder.take();
+      expect(isComplete, isTrue);
+      expect(reads, isEmpty);
+    });
+  });
+
   test('tells only the hidden files when a test read too much', () {
     final root = _tempDirectory();
     final recorder = ReadRecorder([root]);
@@ -147,6 +208,14 @@ List<(ReadKind, String)> _readsOf(String root, void Function() body) {
   final recorder = ReadRecorder([root]);
   IOOverrides.runWithIOOverrides(body, recorder);
   return recorder.take().reads;
+}
+
+/// What a test does that changes the working directory. Only for a moment, as
+/// test files that run at the same time share it.
+void _enterAndLeave(Directory directory, ReadRecorder recorder) {
+  final before = Directory.current;
+  recorder.setCurrentDirectory(directory.path);
+  Directory.current = before;
 }
 
 String _tempDirectory() {

@@ -884,8 +884,8 @@ Future<void> declareFile(
     ),
   );
   _declaringFile = path;
-  // What the worker itself read before.
-  _recorder?.take();
+  // Also what the worker itself read before.
+  _recorder?.startFile();
   try {
     // Not the binding's mock, which may only print in a test: a
     // flutter_test_config.dart like Flutter's own creates an HttpClient.
@@ -2046,6 +2046,10 @@ final class ReadRecorder extends IOOverrides {
   final List<String> _windowsRoots;
   final Set<(ReadKind, String)> _reads = {};
 
+  /// The relative paths of the files and links that this test file has. It can
+  /// use them later, in another working directory.
+  final Set<String> _relative = {};
+
   /// The working directories since [resetDirectory] or [take]. A relative path belongs
   /// to the one at the time of the read, which nothing tells.
   final Set<String> _workingDirectories = {};
@@ -2080,6 +2084,13 @@ final class ReadRecorder extends IOOverrides {
     }
   }
 
+  void _keepRelative(FileSystemEntity entity) {
+    // One more than [note] takes, so too many make the reads incomplete.
+    if (!entity.isAbsolute && _relative.length <= _rawLimit) {
+      _relative.add(entity.path);
+    }
+  }
+
   void _announce(String path) {
     final onFile = this.onFile;
     if (onFile == null || _announced.length >= _limit || _looked.contains(path) || _isOutside(path)) {
@@ -2109,6 +2120,13 @@ final class ReadRecorder extends IOOverrides {
       return !_windowsRoots.any(normalized.startsWith);
     }
     return path.startsWith('/') && !_roots.any(path.startsWith);
+  }
+
+  /// Forgets everything that was read before the next test file.
+  void startFile() {
+    _reads.clear();
+    _relative.clear();
+    resetDirectory();
   }
 
   /// The next file starts in the working directory of now.
@@ -2197,19 +2215,27 @@ final class ReadRecorder extends IOOverrides {
     _looked.clear();
     // '.' works in a deleted directory, though it has no path.
     _workingDirectories.add(_workingDirectory = _currentDirectory());
+    for (final path in _relative) {
+      note(ReadKind.path, path);
+      _announce(path);
+    }
   }
 
   @override
   File createFile(String path) {
     note(ReadKind.path, path);
     _announce(path);
-    return super.createFile(path);
+    final file = super.createFile(path);
+    _keepRelative(file);
+    return file;
   }
 
   @override
   Link createLink(String path) {
     note(ReadKind.path, path);
-    return super.createLink(path);
+    final link = super.createLink(path);
+    _keepRelative(link);
+    return link;
   }
 
   @override
@@ -2245,7 +2271,13 @@ class _RecordedDirectory implements Directory {
 
   void _noteList(bool recursive) => _recorder.note(recursive ? ReadKind.tree : ReadKind.list, path);
 
-  FileSystemEntity _recording(FileSystemEntity entity) => entity is Directory ? _recorder._recording(entity) : entity;
+  FileSystemEntity _recording(FileSystemEntity entity) {
+    if (entity is Directory) {
+      return _recorder._recording(entity);
+    }
+    _recorder._keepRelative(entity);
+    return entity;
+  }
 
   @override
   Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) {
