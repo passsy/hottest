@@ -98,10 +98,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     status.show('bundling assets');
     await assetsRebuilt;
   }
+  final testConfig = testConfigEnvironment();
   // CI starts from a fresh checkout, where nothing would read them.
-  final saved = options.skipUnchanged || !Platform.environment.containsKey('CI')
-      ? SavedResults.load(sdk, options, PackageConfig.load(), testFiles)
-      : null;
+  final SavedResults? saved;
+  if (options.skipUnchanged || !Platform.environment.containsKey('CI')) {
+    saved = SavedResults.load(sdk, options, PackageConfig.load(), testFiles, testConfig);
+  } else {
+    saved = null;
+  }
   final unchanged = options.skipUnchanged ? saved!.check(testFiles, options.name) : const UnchangedFiles();
   if (unchanged.skipped.length == testFiles.length) {
     status.clear();
@@ -228,7 +232,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
   final recordTimeline = resourceDir != null || options.timelinePath != null;
-  final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: recordTimeline ? total : null);
+  final pool = WorkerPool(
+    sdk,
+    dill,
+    options,
+    testFiles,
+    testConfig: testConfig,
+    timelineClock: recordTimeline ? total : null,
+  );
   // Also with --workers, whose workers are recycled by the memory they use.
   final resourceMonitor = ResourceMonitor(
     clock: total,

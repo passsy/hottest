@@ -304,7 +304,8 @@ Future<({String? filter, bool restart})> _watchSession(
 
   var phase = Stopwatch()..start();
   final testFiles = selectTestFiles(options);
-  final saved = SavedResults.load(sdk, options, packages, testFiles);
+  final testConfig = testConfigEnvironment();
+  final saved = SavedResults.load(sdk, options, packages, testFiles, testConfig);
   final unchanged = options.skipUnchanged ? saved.check(testFiles, initialFilter) : const UnchangedFiles();
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
@@ -375,6 +376,7 @@ Future<({String? filter, bool restart})> _watchSession(
     dill,
     options,
     testFiles,
+    testConfig: testConfig,
     timelineClock: options.timelinePath == null ? null : stopwatch,
   );
   // Before the workers declare the tests, a save from now on counts.
@@ -438,10 +440,8 @@ Future<({String? filter, bool restart})> _watchSession(
     if (affected == null) {
       return null;
     }
-    // Another program can need every file but a test that nothing names.
-    bool isNamed(String path) => compiled.entries.any((it) => it.key != path && it.value.contains(baseName(path)));
     final areOnlyTests = affected.length == paths.length && paths.every(testPaths.values.contains);
-    if (starters.isEmpty || (areOnlyTests && !paths.any(isNamed))) {
+    if (starters.isEmpty || (areOnlyTests && !paths.any(saved.sources.usedByProgram))) {
       return affected;
     }
     final startingTests = current.dependentsOf(starters);

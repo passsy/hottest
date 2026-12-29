@@ -63,7 +63,8 @@ class FileReads {
   Iterable<({ReadKind kind, String path, String source, bool isDeclaring})> readsOf(Set<String> sources) sync* {
     for (final MapEntry(key: (kind, path), value: readers) in _readers.entries) {
       for (final source in sources) {
-        if (readers[source] case final isDeclaring?) {
+        final isDeclaring = readers[source];
+        if (isDeclaring != null) {
           yield (kind: kind, path: path, source: source, isDeclaring: isDeclaring);
         }
       }

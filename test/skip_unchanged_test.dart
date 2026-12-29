@@ -4,10 +4,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
-import 'package:hottest/src/project/package_config.dart';
-import 'package:hottest/src/run/saved_results.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -185,8 +182,9 @@ void main() => test('it', () => expect(it, 1));
 import 'dart:io';
 
 class TestProcess {
-  static Future<String> start(String executable, List<String> args) async =>
-      (await Process.run(Platform.resolvedExecutable, args)).stdout as String;
+  static Future<String> start(String executable, List<String> args) async {
+    return (await Process.run(Platform.resolvedExecutable, args)).stdout as String;
+  }
 }
 ''');
       await expectNoticed(fixture, '''
@@ -313,15 +311,18 @@ void main() => test('it', () => Future<void>.delayed(const Duration(seconds: 3))
         ..write('b/lib/dep.dart', 'const it = 1;');
       final config = File('${fixture.root}/.dart_tool/package_config.json');
       final before = jsonDecode(config.readAsStringSync()) as Map<String, dynamic>;
-      void use(String directory) => config.writeAsStringSync(
-        jsonEncode({
-          ...before,
-          'packages': [
-            ...before['packages'] as List,
-            {'name': 'dep', 'rootUri': '../$directory', 'packageUri': 'lib/', 'languageVersion': '3.5'},
-          ],
-        }),
-      );
+      void use(String directory) {
+        config.writeAsStringSync(
+          jsonEncode({
+            ...before,
+            'packages': [
+              ...before['packages'] as List,
+              {'name': 'dep', 'rootUri': '../$directory', 'packageUri': 'lib/', 'languageVersion': '3.5'},
+            ],
+          }),
+        );
+      }
+
       const test = '''
 import 'package:dep/dep.dart';
 import 'package:test/test.dart';
@@ -685,12 +686,6 @@ void main() => test('slow', () async {
     expect(await after.quit(), 0, reason: after.log);
   });
 
-  test('needs all tests for coverage and shards', () {
-    expect(() => Options.parse(['--skip-unchanged', '--coverage']), throwsA(isA<UsageException>()));
-    expect(() => Options.parse(['--skip-unchanged', '--total-shards=2']), throwsA(isA<UsageException>()));
-    expect(Options.parse(['--skip-unchanged']).skipUnchanged, isTrue);
-  });
-
   test('a source that changed or is gone since the compile started is not compiled', () {
     final directory = Directory.systemTemp.createTempSync('hottest_compiled_');
     addTearDown(() => directory.deleteSync(recursive: true));
@@ -701,125 +696,6 @@ void main() => test('slow', () async {
     expect(changedWhileCompiling(sources, written), isTrue);
     source.deleteSync();
     expect(changedWhileCompiling(sources, written.add(const Duration(minutes: 1))), isTrue);
-  });
-
-  group('the hash of a test file', () {
-    late Directory directory;
-    late SourceHashes sources;
-
-    String path(String name) => File('${directory.path}/$name').absolute.uri.toFilePath();
-    void write(String name, String content) => File(path(name))
-      ..createSync(recursive: true)
-      ..writeAsStringSync(content);
-    String? hash() => sources.hashOf([path('a_test.dart')]);
-
-    setUp(() {
-      directory = Directory.systemTemp.createTempSync('hottest_hashes_');
-      addTearDown(() => directory.deleteSync(recursive: true));
-      sources = SourceHashes(
-        PackageConfig([(name: 'app', root: directory.path, lib: path('lib/'))]),
-        (it) => it.contains('pinned'),
-      );
-    });
-
-    for (final (name, directive) in [
-      ('an import', "import 'package:app/used.dart';"),
-      ('an export', "export 'lib/used.dart' show used;"),
-      ('a part', 'part "lib/used.dart";'),
-      ('a conditional import', "import 'stub.dart'\n    if (dart.library.io) 'lib/used.dart' as it;"),
-      ('one after a semicolon in a comment', "import 'stub.dart' // web; or\n if (dart.library.io) 'lib/used.dart';"),
-      ('one next to text that is no path', "import '%FF.dart'; import '//host/it.dart'; import 'lib/used.dart';"),
-      ('one after a comment', "/* part of what doesn't*.dart' */ import 'package:app/used.dart';"),
-      ('one through another file', "import 'between.dart';"),
-    ]) {
-      test('covers $name', () {
-        write('a_test.dart', '$directive\nvoid main() {}');
-        write('between.dart', "import 'lib/used.dart';");
-        write('lib/used.dart', 'var used = 1;');
-        write('lib/other.dart', '1');
-        sources.refresh([path('a_test.dart')]);
-        final before = hash();
-        write('lib/other.dart', '2');
-        sources.refresh([path('lib/other.dart')]);
-        expect(hash(), before);
-        write('lib/used.dart', 'var used = 2;');
-        sources.refresh([path('lib/used.dart')]);
-        expect(hash(), isNot(before));
-        write('lib/used.dart', 'var used = 1;');
-        sources.refresh([path('lib/used.dart')]);
-        expect(hash(), before);
-      });
-    }
-
-    test('finds imports fast next to many comments', () {
-      write('a_test.dart', "import 'used.dart';\n// import\n${'/* a * b */ /' * 20000}");
-      final watch = Stopwatch()..start();
-      sources.refresh([path('a_test.dart')]);
-      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
-    });
-
-    test('covers a file that is missing first', () {
-      write('a_test.dart', "import 'later.dart';");
-      sources.refresh([path('a_test.dart')]);
-      final before = hash();
-      write('later.dart', '');
-      expect(sources.changed(), {path('later.dart')});
-      sources.refresh([path('later.dart')]);
-      expect(hash(), isNot(before));
-    });
-
-    test('is not of a source that changed before it compiled', () {
-      write('a_test.dart', "import 'used.dart';");
-      write('used.dart', '1');
-      sources.refresh([path('a_test.dart')]);
-      write('used.dart', '10');
-      sources.settle();
-      expect(sources.isSettled, isFalse);
-      sources
-        ..refresh([path('used.dart')])
-        ..settle();
-      expect(sources.isSettled, isTrue);
-      // While the tests run.
-      write('used.dart', '100');
-      sources.settle();
-      expect(sources.isSettled, isTrue);
-    });
-
-    test('does not trust the time of a file that changed right before it was read', () {
-      write('a_test.dart', '1');
-      final file = File(path('a_test.dart'));
-      final time = file.lastModifiedSync();
-      sources.refresh([path('a_test.dart')]);
-      final before = hash();
-      final json = jsonDecode(jsonEncode(sources)) as Map<String, dynamic>;
-      write('a_test.dart', '2');
-      file.setLastModifiedSync(time);
-      final later = SourceHashes(PackageConfig([]), (_) => false)
-        ..restore(json)
-        ..refresh([path('a_test.dart')]);
-      expect(later.hashOf([path('a_test.dart')]), isNot(before));
-    });
-
-    test('takes nothing from a damaged file', () {
-      expect(
-        () => sources.restore({
-          'a': ['1:1', '1', false, <String>[]],
-          'b': ['1:1', '1', false, <String>[], 1],
-        }),
-        throwsA(isA<TypeError>()),
-      );
-      expect(jsonEncode(sources), '{}');
-    });
-
-    test('leaves out packages that never change', () {
-      write('a_test.dart', "import 'pinned/it.dart';");
-      write('pinned/it.dart', '1');
-      sources.refresh([path('a_test.dart')]);
-      final before = hash();
-      write('pinned/it.dart', '2');
-      sources.refresh([path('pinned/it.dart')]);
-      expect(hash(), before);
-    });
   });
 }
 

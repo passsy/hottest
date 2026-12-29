@@ -11,7 +11,6 @@ import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
-import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/process_tree.dart';
@@ -122,7 +121,7 @@ class Worker {
     });
   }
 
-  /// Makes the workers of a watch session report what the tests read by path.
+  /// Makes workers report what the tests read by path.
   static Map<String, String>? get _readEnvironment => switch (fileReads) {
     final reads? => {'HOTTEST_READ_ROOTS': jsonEncode(reads.roots)},
     null => null,
@@ -135,6 +134,7 @@ class Worker {
     Options options,
     Set<String>? files, {
     bool locate = false,
+    Map<String, String>? testConfigEnvironment,
   }) async {
     final customProfilePeriod = options.dartFlags?.contains(RegExp('profile[-_]period')) ?? false;
     if (!sdk.isFlutter) {

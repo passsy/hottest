@@ -277,12 +277,14 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
 ''')
       ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
       ..write('test/named_test.dart', _test('named'))
+      // Only the program outside the worker names this test file.
+      ..write('bin/runner.dart', "import '../test/named_test.dart' as named;\nvoid main() => named.main();")
       ..write(
         'test/drive_test.dart',
         _test(
           'drive',
           imports: ['package:fixture/driver.dart'],
-          body: "expect(() => drive('test/named_test.dart'), isA<Function>());",
+          body: "expect(() => drive('bin/runner.dart'), isA<Function>());",
         ),
       );
     final watch = await fixture.watch(['--workers=1']);
@@ -505,9 +507,11 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     await watch.nextSummary(passed: 1);
     await watch.next('Watching ');
 
-    fixture.write('test/b_test.dart', _test('b'));
+    fixture
+      ..write('dart_test.yaml', 'skip: true\n')
+      ..write('test/b_test.dart', _test('b'));
     await watch.next('Test files were added, removed or fixed, restarting.');
-    await watch.nextSummary(passed: 2);
+    expect(await watch.next('  done: '), endsWith('=> 2 skipped'));
     expect(await watch.signal(ProcessSignal.sigterm), Platform.isWindows ? isNot(0) : 143, reason: watch.log);
   });
 
@@ -530,6 +534,8 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     await watch.nextSummary(passed: 2);
     await watch.next('Watching ');
 
+    final results = File('${fixture.root}/build/hottest/results.json');
+    final before = results.readAsStringSync();
     fixture.write('lib/a.dart', 'int a() => missing;\n');
     await watch.next('  done: compile failed');
     watch.send('runs');
@@ -537,6 +543,7 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
       RegExp(r'  done: ✓ 2 passed .*  \(old code, the last change does not compile\)  \(filter: runs\)$'),
     );
 
+    expect(results.readAsStringSync(), before);
     fixture.write('lib/a.dart', 'int a() => 2;\n');
     expect(await watch.nextSummary(passed: 1, filter: 'runs'), endsWith('  => all 2 tests pass'));
     expect(await watch.quit(), 0, reason: watch.log);

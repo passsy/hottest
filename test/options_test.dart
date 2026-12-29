@@ -3,6 +3,12 @@ import 'package:hottest/src/cli/watch.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('--skip-unchanged needs all tests for coverage and shards', () {
+    expect(() => Options.parse(['--skip-unchanged', '--coverage']), throwsA(isA<UsageException>()));
+    expect(() => Options.parse(['--skip-unchanged', '--total-shards=2']), throwsA(isA<UsageException>()));
+    expect(Options.parse(['--skip-unchanged']).skipUnchanged, isTrue);
+  });
+
   test('two CPUs start two workers in auto mode', () {
     expect([1, 2, 3, 4, 8, 18].map(initialWorkerCount), [1, 2, 2, 3, 6, 13]);
     expect(Options.parse(['--workers=1']).workers, 1);

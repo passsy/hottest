@@ -1,0 +1,273 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:hottest/src/compile/fingerprint.dart';
+import 'package:hottest/src/project/package_config.dart';
+import 'package:hottest/src/reads.dart';
+import 'package:hottest/src/run/file_reads.dart';
+import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/saved_results.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('a started program imports a path dependency outside the project', () {
+    final project = _project(_startsProgram);
+    project.write('bin/tool.dart', "import 'package:dep/value.dart';");
+    project.write('../dep/lib/value.dart', 'const value = 1;');
+    project.record(project.load(), {0: _pass});
+    expect(project.check().skipped, contains(_file));
+    project.write('../dep/lib/value.dart', 'const value = 2;');
+    expect(project.check().skipped, isEmpty);
+  });
+
+  test('a source edit during a failed program run invalidates the earlier pass', () {
+    final project = _project(_startsProgram);
+    project.write('bin/tool.dart', 'void main() {}');
+    project.record(project.load(), {0: _pass});
+    final run = project.load();
+    project.write('bin/tool.dart', 'void main() => print(1);');
+    project.record(run, {0: _failure});
+    project.write('bin/tool.dart', 'void main() {}');
+    expect(project.check().skipped, isEmpty);
+  });
+
+  for (final call in ['Isolate.run(() => read())', 'compute<String, int>(read, path)']) {
+    test('a read inside $call cannot be reused', () {
+      final project = _project("import 'helper.dart';");
+      project.write('helper.dart', 'void run() => $call;');
+      project.write('data.txt', 'ok');
+      project.record(project.load(), {0: _pass});
+      project.write('data.txt', 'bad');
+      expect(project.check().skipped, isEmpty);
+    });
+  }
+
+  test('an upgrade rescans the imports that the earlier scanner missed', () {
+    final project = _project("import 'used.dart';");
+    project.write('used.dart', 'const value = 1;');
+    project.file(_file).setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 1)));
+    project.record(project.load(), {0: _pass});
+    final json = jsonDecode(project.results.readAsStringSync()) as Map<String, dynamic>;
+    json['hottest'] = 'older';
+    final scan = (json['sources'] as Map)[project.file(_file).absolute.path] as List;
+    expect(scan.removeLast(), project.file('used.dart').absolute.path);
+    project.results.writeAsStringSync(jsonEncode(json));
+    project.record(project.load(), {0: _pass});
+    project.write('used.dart', 'const value = 2;');
+    expect(project.check().skipped, isEmpty);
+  });
+
+  test('a flaky test runs again even after a pass', () {
+    final project = _project();
+    project.record(project.load(), {0: _pass});
+    project.record(project.load(), {
+      0: TestResult(1, ['failed'], null, isolationDependent: true),
+    });
+    expect(project.check().reasons, {RunReason.failed: 1});
+  });
+
+  test('a failed write removes the earlier pass', () {
+    final project = _project();
+    project.record(project.load(), {0: _pass});
+    expect(project.results.existsSync(), isTrue);
+    Directory('${project.results.path}.$pid').createSync();
+    project.record(project.load(), {0: _failure});
+    expect(project.results.existsSync(), isFalse);
+  });
+
+  test('a directory inside a listing was relinked during the test', () async {
+    final project = _project();
+    for (final name in ['data', 'via', 'a', 'b']) {
+      project.directory(name).createSync();
+    }
+    final link = Link(project.file('via/target').path)..createSync('../a');
+    Link(project.file('data/link').path).createSync('../via/target');
+    final reads = FileReads([project.root.path])
+      ..restore(ReadKind.list, project.directory('data').absolute.path, source: _file, isDeclaring: false);
+    final run = project.load();
+    // Only the intermediate link's parent gets a new time.
+    await Future<void>.delayed(fileTimeLag * 3);
+    link.updateSync('../b');
+    final start = project.directory('via').statSync().changed.add(fileTimeLag);
+    project.record(run, {0: _pass}, reads: reads, start: start);
+    expect(project.check().skipped, isEmpty);
+  }, testOn: '!windows');
+
+  group('the hash of a test file', () {
+    for (final (name, directive) in [
+      ('an import', "import 'package:app/used.dart';"),
+      ('an export', "export 'lib/used.dart' show used;"),
+      ('a part', 'part "lib/used.dart";'),
+      ('a conditional import', "import 'stub.dart'\n    if (dart.library.io) 'lib/used.dart' as it;"),
+      ('one after a semicolon in a comment', "import 'stub.dart' // web; or\n if (dart.library.io) 'lib/used.dart';"),
+      ('one next to text that is no path', "import '%FF.dart'; import '//host/it.dart'; import 'lib/used.dart';"),
+      ('one after a comment', "/* part of what doesn't*.dart' */ import 'package:app/used.dart';"),
+      ('one through another file', "import 'between.dart';"),
+    ]) {
+      test('covers $name', () {
+        final project = _project();
+        final sources = project.sources;
+        project.write('a_test.dart', '$directive\nvoid main() {}');
+        project.write('between.dart', "import 'lib/used.dart';");
+        project.write('lib/used.dart', 'var used = 1;');
+        project.write('lib/other.dart', '1');
+        sources.refresh([project.path('a_test.dart')]);
+        final before = sources.hashOf([project.path(_file)]);
+        project.write('lib/other.dart', '2');
+        sources.refresh([project.path('lib/other.dart')]);
+        expect(sources.hashOf([project.path(_file)]), before);
+        project.write('lib/used.dart', 'var used = 2;');
+        sources.refresh([project.path('lib/used.dart')]);
+        expect(sources.hashOf([project.path(_file)]), isNot(before));
+        project.write('lib/used.dart', 'var used = 1;');
+        sources.refresh([project.path('lib/used.dart')]);
+        expect(sources.hashOf([project.path(_file)]), before);
+      });
+    }
+
+    test('finds imports fast next to many comments', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('a_test.dart', "import 'used.dart';\n// import\n${'/* a * b */ /' * 20000}");
+      final watch = Stopwatch()..start();
+      sources.refresh([project.path('a_test.dart')]);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('covers a file that is missing first', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('a_test.dart', "import 'later.dart';");
+      sources.refresh([project.path('a_test.dart')]);
+      final before = sources.hashOf([project.path(_file)]);
+      project.write('later.dart', '');
+      expect(sources.changed(), {project.path('later.dart')});
+      sources.refresh([project.path('later.dart')]);
+      expect(sources.hashOf([project.path(_file)]), isNot(before));
+    });
+
+    test('is not of a source that changed before it compiled', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('a_test.dart', "import 'used.dart';");
+      project.write('used.dart', '1');
+      sources.refresh([project.path('a_test.dart')]);
+      project.write('used.dart', '10');
+      sources.settle();
+      expect(sources.isSettled, isFalse);
+      sources
+        ..refresh([project.path('used.dart')])
+        ..settle();
+      expect(sources.isSettled, isTrue);
+      // While the tests run.
+      project.write('used.dart', '100');
+      sources.settle();
+      expect(sources.isSettled, isTrue);
+    });
+
+    test('does not trust the time of a file that changed right before it was read', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('a_test.dart', '1');
+      final file = File(project.path('a_test.dart'));
+      final time = file.lastModifiedSync();
+      sources.refresh([project.path('a_test.dart')]);
+      final before = sources.hashOf([project.path(_file)]);
+      final json = jsonDecode(jsonEncode(sources)) as Map<String, dynamic>;
+      project.write('a_test.dart', '2');
+      file.setLastModifiedSync(time);
+      final later = SourceHashes(PackageConfig([]), (_) => false)
+        ..restore(json)
+        ..refresh([project.path('a_test.dart')]);
+      expect(later.hashOf([project.path('a_test.dart')]), isNot(before));
+    });
+
+    test('takes nothing from a damaged file', () {
+      final sources = _project().sources;
+      expect(() {
+        sources.restore({
+          'a': ['1:1', '1', false, false, <String>[]],
+          'b': ['1:1', '1', false, false, <String>[], 1],
+        });
+      }, throwsA(isA<TypeError>()));
+      expect(jsonEncode(sources), '{}');
+    });
+
+    test('leaves out packages that never change', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('a_test.dart', "import 'pinned/it.dart';");
+      project.write('pinned/it.dart', '1');
+      sources.refresh([project.path('a_test.dart')]);
+      final before = sources.hashOf([project.path(_file)]);
+      project.write('pinned/it.dart', '2');
+      sources.refresh([project.path('pinned/it.dart')]);
+      expect(sources.hashOf([project.path(_file)]), before);
+    });
+  });
+}
+
+const _file = 'a_test.dart';
+const _startsProgram = "void run() => Process.run('dart', ['bin/tool.dart']);";
+final _pass = TestResult(1, [], null);
+final _failure = TestResult(1, ['failed'], null);
+
+_Project _project([String source = 'void main() {}']) {
+  final temp = Directory.systemTemp.createTempSync('hottest_results_');
+  addTearDown(() => temp.deleteSync(recursive: true));
+  final root = Directory('${temp.resolveSymbolicLinksSync()}/project')..createSync();
+  return _Project(root)..write(_file, source);
+}
+
+class _Project {
+  _Project(this.root);
+
+  final Directory root;
+
+  String path(String name) => file(name).path;
+  File get results => file('results.json');
+  File file(String path) => File.fromUri(root.uri.resolve(path));
+  Directory directory(String path) => Directory.fromUri(root.uri.resolve(path));
+
+  void write(String path, String content) {
+    file(path)
+      ..createSync(recursive: true)
+      ..writeAsStringSync(content);
+  }
+
+  SourceHashes get sources {
+    final dep = root.uri.resolve('../dep/');
+    final packages = PackageConfig([
+      (name: 'dep', root: dep.toFilePath(), lib: dep.resolve('lib/').toFilePath()),
+      (name: 'app', root: root.path, lib: path('lib/')),
+    ]);
+    return SourceHashes(packages, (it) => it.contains('pinned'), project: root);
+  }
+
+  SavedResults load() {
+    final saved = SavedResults(results, 'key', 'packages', sources: sources, roots: [root.path], configs: const {})
+      ..refresh([file(_file).absolute.path]);
+    saved.sources.settle();
+    return saved;
+  }
+
+  UnchangedFiles check([String? filter]) => load().check([_file], filter);
+
+  void record(
+    SavedResults saved,
+    Map<int, TestResult> results, {
+    List<String> names = const ['$_file one'],
+    FileReads? reads,
+    DateTime? start,
+  }) {
+    final time = start ?? DateTime.now();
+    saved.record(
+      names: names,
+      results: results,
+      uncertain: {},
+      reads: reads ?? FileReads(saved.roots),
+      runStart: time,
+      declareStart: time,
+    );
+  }
+}

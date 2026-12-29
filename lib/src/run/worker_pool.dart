@@ -47,13 +47,21 @@ List<int> selectTests(List<String> names, String? filter, {required Set<String>?
 /// in a fresh engine or isolate of its own in the worker, see `_isolation`
 /// in worker.dart, so files with different test bindings share workers.
 class WorkerPool {
-  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles, {this.timelineClock, this.scaleDecisions})
-    : allFiles = [...testFiles];
+  WorkerPool(
+    this._sdk,
+    this._dill,
+    this._options,
+    List<String> testFiles, {
+    this.timelineClock,
+    this.scaleDecisions,
+    this.testConfig,
+  }) : allFiles = [...testFiles];
 
   /// Every test file of the program, relative to the project, in the order the
   /// entry declares them.
   final List<String> allFiles;
 
+  final Map<String, String>? testConfig;
   final Stopwatch? timelineClock;
   final Stream<ScaleDecision>? scaleDecisions;
 
@@ -269,7 +277,15 @@ class WorkerPool {
     }
     final located = await Future.wait([
       for (final chunk in chunks)
-        Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, chunk, locate: true).then((locating) async {
+        Worker.start(
+          WorkerId(_nextId++),
+          _sdk,
+          _dill,
+          _options,
+          chunk,
+          locate: true,
+          testConfigEnvironment: testConfig,
+        ).then((locating) async {
           try {
             return (await locating.ready).tests;
           } finally {
@@ -308,7 +324,14 @@ class WorkerPool {
   /// A worker starts with [shard] declared, by default with none, and
   /// declares a file when it gets its first test of it.
   Future<Worker> _spawn({Set<String> shard = const {}}) async {
-    final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
+    final worker = await Worker.start(
+      WorkerId(_nextId++),
+      _sdk,
+      _dill,
+      _options,
+      shard,
+      testConfigEnvironment: testConfig,
+    );
     _allWorkers.add(worker);
     return worker;
   }
