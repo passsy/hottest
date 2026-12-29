@@ -553,7 +553,8 @@ final _failure = TestResult(1, ['failed'], null);
 _Project _project([String source = 'void main() {}']) {
   final temp = Directory.systemTemp.createTempSync('hottest_results_');
   addTearDown(() => temp.deleteSync(recursive: true));
-  final root = Directory('${temp.resolveSymbolicLinksSync()}/project')..createSync();
+  // With the separator of the platform, like the paths of the files below it.
+  final root = Directory('${withSeparator(temp.resolveSymbolicLinksSync())}project')..createSync();
   return _Project(root)..write(_file, source);
 }
 
