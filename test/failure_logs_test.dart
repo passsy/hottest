@@ -525,7 +525,8 @@ void main() => test('fixed', () {});
 import 'package:test/test.dart';
 void main() => test('passes', () {});
 ''');
-    await watch.next('(1 of 2 test files)  (filter: all)');
+    await watch.next('crash_test.dart changed (compiled');
+    await watch.next('  (filter: all)');
     expect(Directory('${fixture.root}/build/hottest/failures').listSync(), isEmpty);
     // The prompt of each round was erased before the next one.
     expect(watch.raw, matches(RegExp(r'Watching fixture[^\n]*\r?\n\r\x1B\[2A\x1B\[J')));
