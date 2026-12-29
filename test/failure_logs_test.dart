@@ -359,6 +359,7 @@ void main() {
     expect(skipped.exitCode, 1, reason: '${skipped.stderr}');
     final output = '${skipped.stdout}';
     expect(output, isNot(contains('failed again')));
+    expect(output, isNot(contains('could not be rechecked')));
     expect(output, contains(RegExp('^✗ 2 failed  ✓ 0 passed  in .+ workers', multiLine: true)));
     for (final name in ['first', 'second']) {
       final recheck = RegExp(
@@ -367,6 +368,51 @@ void main() {
       expect(recheck, isNotNull, reason: output);
       expect(File('${fixture.root}/${recheck!.group(1)}').readAsStringSync(), contains('SKIPPED ON RECHECK'));
     }
+
+    // A rerun that kills its worker stops the rest of that file's reruns.
+    fixture.write('test/fail_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() {
+  test('passes', () {});
+  test('crashes on recheck', () {
+    final marker = File('build/crash_recheck');
+    if (marker.existsSync()) {
+      exit(3);
+    }
+    marker.createSync(recursive: true);
+    fail('first failure');
+  });
+  test('left unchecked', () => fail('second failure'));
+}
+''');
+    final crashed = await run([]);
+    expect(crashed.exitCode, 1, reason: '${crashed.stderr}');
+    final crashedOutput = '${crashed.stdout}';
+    final crashedLines = crashedOutput.trimRight().split('\n').map((it) => it.trimRight()).toList();
+    expect(
+      crashedLines,
+      contains(
+        matches(
+          '^Result: ✗ 2 failed  ✓ 1 passed  in .+, '
+          r'now running the 2 failed tests alone to find flaky ones \(--isolation=test skips this\)$',
+        ),
+      ),
+      reason: crashedOutput,
+    );
+    expect(crashedLines.where((it) => it.contains('failed again')), [
+      matches(r'^✗ test/fail_test\.dart "crashes on recheck" failed again \(.+\)$'),
+    ], reason: crashedOutput);
+    expect('.recheck.log'.allMatches(crashedOutput), hasLength(1), reason: crashedOutput);
+    final recheckFiles = Directory(
+      '${fixture.root}/build/hottest/failures',
+    ).listSync().where((it) => it.path.endsWith('.recheck.log')).toList();
+    expect(recheckFiles, hasLength(1), reason: crashedOutput);
+    expect(crashedLines.where((it) => it.contains('could not be rechecked')), [
+      '1 failed test could not be rechecked',
+    ], reason: crashedOutput);
+    expect(crashedLines[crashedLines.length - 2], '1 failed test could not be rechecked', reason: crashedOutput);
+    expect(crashedLines.last, matches(r'^✗ 2 failed  ✓ 1 passed  in .+ on 1 workers$'), reason: crashedOutput);
   });
 
   test('in a pipe, a run next to another one keeps its logs and prints the errors', () async {

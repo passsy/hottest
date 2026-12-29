@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/coverage.dart';
@@ -1458,6 +1459,11 @@ class WorkerPool {
       }
       if (isCancelled()) {
         cancel!.skippedRechecks.addAll(notRechecked);
+      } else if (notRechecked.isNotEmpty) {
+        // A rerun that crashed, hung, or failed to close its engine stops the
+        // retry loop for the rest of that file's failed tests in that phase.
+        final count = notRechecked.length;
+        progress.message('$count failed ${count == 1 ? 'test' : 'tests'} could not be rechecked');
       }
       final allRetryWorkers = {...retryWorkers, ...phase2Workers};
       final toRetire = [
