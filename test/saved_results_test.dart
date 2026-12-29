@@ -149,6 +149,72 @@ void main() {
     }
   });
 
+  _test('a Flutter test config invalidates a pass when added, edited or removed', (run) {
+    final config = File(_config);
+    run.finish(run.begin());
+    expect(run.check().files, [_file]);
+    config
+      ..writeAsStringSync('initial')
+      ..setLastModifiedSync(DateTime(2010));
+    expect(run.check().files, isEmpty);
+    run.finish(run.begin());
+    expect(run.check().files, [_file]);
+    config.writeAsStringSync('edited');
+    expect(run.check().files, isEmpty);
+    run.finish(run.begin());
+    expect(run.check().files, [_file]);
+    config.deleteSync();
+    expect(run.check().files, isEmpty);
+  }, flutter: true);
+
+  _test('a Flutter test config added during a run prevents saving the pass', (run) {
+    final saved = run.begin();
+    final config = File(_config)..createSync();
+    run.finish(saved);
+    config.deleteSync();
+    expect(run.check().files, isEmpty);
+  }, flutter: true);
+
+  _test('a Flutter test config edited during a run prevents saving the pass', (run) {
+    final config = File(_config)
+      ..writeAsStringSync('initial')
+      ..setLastModifiedSync(DateTime(2010));
+    final saved = run.begin();
+    config.writeAsStringSync('edited');
+    run.finish(saved);
+    config
+      ..writeAsStringSync('initial')
+      ..setLastModifiedSync(DateTime(2010));
+    expect(run.check().files, isEmpty);
+  }, flutter: true);
+
+  _test('a missing asset fingerprint prevents saving and reusing a pass', (run) {
+    run.finish(run.begin());
+    expect(run.check().files, [_file]);
+    final fingerprint = File(_fingerprint)..deleteSync();
+    expect(run.check().files, isEmpty);
+    run.finish(run.begin());
+    expect(run.check().files, isEmpty);
+    fingerprint.writeAsStringSync('initial');
+    final saved = run.begin();
+    fingerprint.deleteSync();
+    run.finish(saved);
+    fingerprint.writeAsStringSync('initial');
+    expect(run.check().files, isEmpty);
+  }, flutter: true);
+
+  _test('a changed asset fingerprint prevents saving and reusing a pass', (run) {
+    run.finish(run.begin());
+    expect(run.check().files, [_file]);
+    final fingerprint = File(_fingerprint)..writeAsStringSync('second');
+    expect(run.check().files, isEmpty);
+    final saved = run.begin();
+    fingerprint.writeAsStringSync('third');
+    run.finish(saved);
+    fingerprint.writeAsStringSync('second');
+    expect(run.check().files, isEmpty);
+  }, flutter: true);
+
   _test('a partial cache is ignored', (run) {
     run.finish(run.begin());
     File('build/hottest/results.json').writeAsStringSync('{"files":');
@@ -156,39 +222,52 @@ void main() {
   });
 }
 
+const _config = 'test/flutter_test_config.dart';
+const _fingerprint = 'build/hottest/assets.fingerprint';
 const _file = 'test/a b_test.dart';
 const Declaration _testEntry = (file: _file, name: '$_file same', url: null, line: null, column: null, timeoutMs: null);
 const _tests = [_testEntry, _testEntry];
 final _pass = TestResult(1, [], null);
 
-void _test(String description, void Function(_Run run) body) {
+void _test(String description, void Function(_Run run) body, {bool flutter = false}) {
   test(description, () {
     final temp = Directory.systemTemp.createTempSync('hottest_pass_');
     addTearDown(() => temp.deleteSync(recursive: true));
     IOOverrides.runWithIOOverrides(() {
-      for (final path in [_file, 'sdk/version', 'pubspec.yaml', 'pubspec.lock', '.dart_tool/package_config.json']) {
+      final sdk = flutter ? FakeFlutter('sdk') : Sdk.dart('sdk');
+      for (final path in [
+        _file,
+        '${sdk.dartSdk}/version',
+        'pubspec.yaml',
+        'pubspec.lock',
+        '.dart_tool/package_config.json',
+        if (flutter) _fingerprint,
+      ]) {
         File(path)
           ..createSync(recursive: true)
           ..writeAsStringSync('initial');
       }
-      body(_Run());
+      body(_Run(sdk));
     }, Project(temp));
   });
 }
 
 class _Run {
+  _Run(this.sdk);
+
+  final Sdk sdk;
   final source = File('dep/lib/value.dart')..createSync(recursive: true);
 
   SavedResults _load(List<String> args) {
     final options = Options.parse(['--skip-unchanged', ...args]);
-    return SavedResults(Sdk.dart('sdk'), options, PackageConfig([]), options.name);
+    return SavedResults(sdk, options, PackageConfig([]), options.name);
   }
 
   UnchangedFiles check([List<String> args = const []]) => _load(args).begin([_file]);
 
   SavedResults begin([List<String> args = const []]) => _load(args)
     ..begin([_file])
-    ..compiled([File(_file).path, source.path]);
+    ..compiled([File(_file).path, source.path, if (File(_config).existsSync()) File(_config).path]);
 
   void finish(
     SavedResults saved, {

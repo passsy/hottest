@@ -100,6 +100,24 @@ void main() {
     expect(assetFingerprint(packages), isNot(before));
   });
 
+  _assetTest('asks Flutter to bundle again when a path package asset is replaced by an older file', (packages) async {
+    final source = File(_write('../kit/images/data.txt'));
+    _write('$testAssetsDirectory/packages/kit/images/data.txt');
+    final manifest = File(_write('$testAssetsDirectory/AssetManifest.bin'));
+    File(_write('$outDir/assets.fingerprint')).writeAsStringSync(assetFingerprint(packages));
+    final missingSdk = FakeFlutter('../sdk');
+    expect(await ensureTestAssets(missingSdk, packages), isFalse);
+    source
+      ..writeAsStringSync('b')
+      ..setLastModifiedSync(DateTime(2010));
+    // Flutter would reuse the old bundle if the manifest were still there.
+    await expectLater(
+      ensureTestAssets(missingSdk, packages),
+      throwsA(isA<ProcessException>().having((error) => error.executable, 'executable', missingSdk.flutter)),
+    );
+    expect(manifest.existsSync(), isFalse);
+  });
+
   _assetTest('an edit during the first bundle leaves no fingerprint', (packages) async {
     _write('assets/data.txt');
     final sdk = _flutter(['$testAssetsDirectory/assets/data.txt', 'assets/data.txt']);
@@ -144,13 +162,6 @@ void main() {
   });
 }
 
-class _Flutter extends Sdk {
-  _Flutter() : super.flutter(Directory.current.uri.resolve('../sdk').toFilePath());
-
-  @override
-  String get trackingFlag => '--track-widget-creation';
-}
-
 Sdk _flutter(List<String> writes) {
   return _flutterScript([
     for (final path in ['$testAssetsDirectory/AssetManifest.bin', ...writes])
@@ -160,7 +171,7 @@ Sdk _flutter(List<String> writes) {
 }
 
 Sdk _flutterScript(List<String> commands) {
-  final sdk = _Flutter();
+  final sdk = FakeFlutter('../sdk');
   final script = File(sdk.flutter)..createSync(recursive: true);
   final lines = [if (Platform.isWindows) '@echo off' else '#!/bin/sh', ...commands];
   script.writeAsStringSync(lines.join(Platform.lineTerminator));
