@@ -84,7 +84,7 @@ class SavedResults {
         roots: _readRoots(packages, isPinned),
         configs: configs,
       )
-      ..refreshAssets()
+      ..refreshAssets(sdk)
       ..refresh([
         for (final file in testFiles) _absolute(file),
         for (final it in configs.values.nonNulls) _absolute(it),
@@ -109,7 +109,7 @@ class SavedResults {
   SourceHashes sources;
 
   /// The stamps of the assets that the tests run with.
-  String _assets = '';
+  String? _assets = '';
 
   /// Where a read counts, see [FileReads].
   final List<String> roots;
@@ -147,13 +147,16 @@ class SavedResults {
   void refresh(Iterable<String> paths) => sources.refresh(paths);
 
   /// Takes the assets as they were bundled last. Not while they are bundled.
-  void refreshAssets() => _assets = stableHash([bundledFingerprint()]);
+  void refreshAssets(Sdk sdk) {
+    final fingerprint = bundledFingerprint();
+    _assets = sdk.isFlutter && fingerprint.isEmpty ? null : stableHash([fingerprint]);
+  }
 
   /// What [testFile] runs with, without what it reads. Null when that can't be
   /// told.
   String? fingerprintOf(String testFile) {
     final hash = sources.hashOf(_rootsOf(testFile));
-    return hash == null ? null : '$_key $_assets $hash';
+    return hash == null || _assets == null ? null : '$_key $_assets $hash';
   }
 
   List<String> _rootsOf(String testFile) => [
@@ -214,7 +217,7 @@ class SavedResults {
     required DateTime runStart,
     required DateTime declareStart,
   }) {
-    if (!sources.isSettled) {
+    if (_assets == null || !sources.isSettled) {
       // The tests ran with other sources than the hashes tell.
       return;
     }

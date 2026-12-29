@@ -56,10 +56,21 @@ class AssetPackages {
   static final _packageAsset = RegExp('^packages/([^/]+)/');
 
   /// The bundle does not say which of several matching files Flutter used.
-  Iterable<String> projectAssets(String bundled) sync* {
+  Iterable<String> projectAssets(String bundled, {Set<String>? directories}) sync* {
+    for (final path in _candidates(bundled)) {
+      final file = File(path);
+      // A deleted source can leave just the bundle and its changed directory.
+      directories?.add(file.absolute.parent.path);
+      if (file.existsSync()) {
+        yield path;
+      }
+    }
+  }
+
+  Iterable<String> _candidates(String bundled) sync* {
     final path = _decodeAssetPath(bundled.replaceAll(r'\', '/'));
     final match = _packageAsset.firstMatch(path);
-    if ((match == null || _hasLocalPackages) && File(path).existsSync()) {
+    if (match == null || _hasLocalPackages) {
       yield path.replaceAll('/', Platform.pathSeparator);
     }
     final package = _byName[match?[1]];
@@ -69,9 +80,7 @@ class AssetPackages {
     // Declared by the package itself, or by another package under packages/.
     final relative = path.substring(match.end).replaceAll('/', Platform.pathSeparator);
     for (final base in [withSeparator(package.root), package.lib]) {
-      if (File('$base$relative').existsSync()) {
-        yield '$base$relative';
-      }
+      yield '$base$relative';
     }
   }
 }
@@ -86,7 +95,7 @@ String _decodeAssetPath(String path) {
 }
 
 /// The files that can change under the last bundle.
-List<String> assetSources(AssetPackages packages) {
+List<String> assetSources(AssetPackages packages, {Set<String>? directories}) {
   final bundle = Directory(testAssetsDirectory);
   if (!bundle.existsSync()) {
     return const [];
@@ -94,7 +103,7 @@ List<String> assetSources(AssetPackages packages) {
   return bundle
       .listSync(recursive: true)
       .whereType<File>()
-      .expand((file) => packages.projectAssets(file.path.substring(bundle.path.length + 1)))
+      .expand((file) => packages.projectAssets(file.path.substring(bundle.path.length + 1), directories: directories))
       .toList()
     ..sort();
 }
@@ -116,16 +125,84 @@ Iterable<String> assetNeighbors(String directory) {
   }
 }
 
+String _declarations(AssetPackages packages) => [
+  for (final path in ['pubspec.yaml', lockfilePath, ...packages.pubspecs])
+    '$path:${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
+].join('\n');
+
 /// The directories of the assets cover files added next to them.
-String assetFingerprint(AssetPackages packages) {
-  final assets = assetSources(packages);
-  return [
-    for (final path in ['pubspec.yaml', lockfilePath, ...packages.pubspecs])
-      '$path:${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
-    for (final path in assets) '$path:${fileStamp(File(path))}',
-    for (final directory in assets.map((it) => File(it).parent.path).toSet())
-      ...(assetNeighbors(directory).toList()..sort()),
-  ].join('\n');
+String assetFingerprint(AssetPackages packages) => _fingerprint(packages, assetSources(packages));
+
+String _fingerprint(AssetPackages packages, List<String> assets) => [
+  _declarations(packages),
+  for (final path in assets) '$path:${fileStamp(File(path))}',
+  for (final directory in assets.map((it) => File(it).parent.path).toSet())
+    ...(assetNeighbors(directory).toList()..sort()),
+].join('\n');
+
+/// Flutter can read an asset before an edit that the fingerprint sees.
+class _BundleInputs {
+  _BundleInputs(this.packages, List<String> previous) : declarations = _declarations(packages) {
+    // Flutter writes in the project root. Compare names there even on the
+    // first bundle, when we don't know yet whether it holds an asset.
+    final root = Directory.current.path;
+    for (final path in [...previous, ...assetNeighbors(root)]) {
+      final file = File(path).absolute;
+      stamps[file.path] = _stamp(file);
+      names.putIfAbsent(file.parent.path, () => _names(file.parent.path));
+    }
+  }
+
+  final AssetPackages packages;
+  final String declarations;
+  final DateTime cutoff = DateTime.now().subtract(fileTimeLag);
+  final stamps = <String, (int, DateTime, DateTime, FileDigest?)>{};
+  final names = <String, String>{};
+
+  String _names(String directory) {
+    final names = assetNeighbors(directory).toList()..sort();
+    // In a workspace Flutter may create it in the package for the first time.
+    names.remove('${withSeparator(Directory.current.path)}.dart_tool');
+    return names.join('\n');
+  }
+
+  (int, DateTime, DateTime, FileDigest?) _stamp(File file) {
+    final stat = file.statSync();
+    // Two edits in the same second can have the same stamp on Windows.
+    final digest = Platform.isWindows && !stat.modified.isBefore(cutoff) ? digestOfFile(file.path) : null;
+    return (stat.size, stat.modified, stat.changed, digest);
+  }
+
+  String? fingerprint() {
+    final directories = <String>{};
+    final assets = assetSources(packages, directories: directories);
+    // Take the fingerprint before the checks, which also see an edit right after it.
+    final fingerprint = _fingerprint(packages, assets);
+    if (declarations != _declarations(packages)) {
+      return null;
+    }
+    // Only the new bundle tells us about a newly declared asset. Its
+    // change time also catches a replacement with an old modification time.
+    bool recent(FileSystemEntity entity) {
+      final stat = entity.statSync();
+      return !stat.modified.isBefore(cutoff) || !stat.changed.isBefore(cutoff);
+    }
+
+    for (final path in assets) {
+      final file = File(path).absolute;
+      final stamp = stamps[file.path];
+      if (stamp == null ? recent(file) : stamp != _stamp(file)) {
+        return null;
+      }
+    }
+    for (final directory in directories) {
+      final before = names[directory];
+      if (before == null ? recent(Directory(directory)) : before != _names(directory)) {
+        return null;
+      }
+    }
+    return fingerprint;
+  }
 }
 
 /// The [assetFingerprint] of the last bundle, empty without one.
@@ -147,7 +224,8 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   if (!sdk.isFlutter) {
     return false;
   }
-  if (assetsUpToDate(packages)) {
+  final previous = assetSources(packages);
+  if (bundledFingerprint() == _fingerprint(packages, previous)) {
     return false;
   }
   // Flutter can miss deleted or backdated assets while the manifest exists.
@@ -169,6 +247,8 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   // for hottest must not change the project's files.
   final analysisOptions = File('analysis_options.yaml');
   final options = analysisOptions.existsSync() ? analysisOptions.readAsBytesSync() : null;
+  fingerprintFile.parent.createSync(recursive: true);
+  final before = _BundleInputs(packages, previous);
   final result = await Process.run(sdk.flutter, ['test', '--no-pub', missing]);
   if (options != null) {
     final isChanged = !analysisOptions.existsSync() || !sameBytes(analysisOptions.readAsBytesSync(), options);
@@ -180,8 +260,10 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   if (!manifest.existsSync() || !output.contains('Does not exist')) {
     throw ProcessException(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode);
   }
-  fingerprintFile.parent.createSync(recursive: true);
-  fingerprintFile.writeAsStringSync(assetFingerprint(packages));
+  final fingerprint = before.fingerprint();
+  if (fingerprint != null) {
+    fingerprintFile.writeAsStringSync(fingerprint);
+  }
   return true;
 }
 

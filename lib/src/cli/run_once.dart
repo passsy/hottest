@@ -232,7 +232,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phase = Stopwatch()..start();
   status.show('bundling assets');
   final bundled = await assetsRebuilt;
-  saved?.refreshAssets();
+  saved?.refreshAssets(sdk);
   phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
   phases['wait for assets'] = phase.elapsedMilliseconds;
   markPhase(bundled ? 'assets' : 'wait for assets');

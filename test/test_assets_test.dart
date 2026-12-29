@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
+import 'package:hottest/src/run/file_reads.dart';
+import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/saved_results.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -151,6 +155,53 @@ void main() {
     expect(assetsUpToDate(packages), isFalse);
   });
 
+  _assetTest('an edit during the first bundle leaves no fingerprint or saved pass', (packages) async {
+    _write('assets/data.txt');
+    final sdk = _flutter(['$testAssetsDirectory/assets/data.txt', 'assets/data.txt']);
+    expect(await ensureTestAssets(sdk, packages), isTrue);
+    expect(bundledFingerprint(), isEmpty);
+    expect(assetsUpToDate(packages), isFalse);
+
+    const file = 'a_test.dart';
+    _write(file);
+    File(_write('.dart_tool/package_config.json')).writeAsStringSync('{"packages":[]}');
+    SavedResults load() => SavedResults.load(sdk, Options.parse([]), PackageConfig.load(), [file], null);
+    final saved = load();
+    saved.sources.settle();
+    final start = DateTime.now();
+    saved.record(
+      names: const ['$file one'],
+      results: {0: TestResult(1, [], null)},
+      uncertain: {},
+      reads: FileReads(saved.roots),
+      runStart: start,
+      declareStart: start,
+    );
+    expect(load().hasLoaded(file), isFalse);
+    expect(load().check([file], null).files, isEmpty);
+  });
+
+  _assetTest('a just edited asset and Flutter writes next to a root asset are safe to bundle', (packages) async {
+    _write('analysis_options.yaml');
+    _write('$testAssetsDirectory/assets/data.txt');
+    final sdk = _flutter(['$testAssetsDirectory/.env', 'analysis_options.yaml', 'build/file', '.dart_tool/file']);
+    _write('.env');
+    _write('assets/data.txt');
+    expect(await ensureTestAssets(sdk, packages), isTrue);
+    expect(File('analysis_options.yaml').readAsStringSync(), 'a');
+    expect(assetsUpToDate(packages), isTrue);
+    expect(await ensureTestAssets(sdk, packages), isFalse);
+  });
+
+  _assetTest('detects changes to known assets, neighbors and declarations during a rebuild', (packages) async {
+    _write('$testAssetsDirectory/assets/data.txt');
+    _write('assets/data.txt');
+    for (final path in ['assets/data.txt', 'assets/new.txt', 'pubspec.yaml', 'pubspec.lock', '../kit/pubspec.yaml']) {
+      expect(await ensureTestAssets(_flutter([path]), packages), isTrue);
+      expect(bundledFingerprint(), isEmpty, reason: path);
+    }
+  });
+
   _assetTest('a failed rebuild invalidates the bundle even after undoing the edit', (packages) async {
     final manifest = File(_write('$testAssetsDirectory/AssetManifest.bin'));
     File(_write('$outDir/assets.fingerprint')).writeAsStringSync(assetFingerprint(packages));
@@ -176,6 +227,29 @@ void main() {
       expect(assetFingerprint(packages), isNot(before));
     }
   });
+}
+
+class _Flutter extends Sdk {
+  _Flutter() : super.flutter(Directory.current.uri.resolve('../sdk').toFilePath());
+
+  @override
+  String get trackingFlag => '--track-widget-creation';
+}
+
+Sdk _flutter(List<String> writes) {
+  final sdk = _Flutter();
+  final script = File(sdk.flutter)..createSync(recursive: true);
+  final lines = [
+    if (Platform.isWindows) '@echo off' else '#!/bin/sh',
+    for (final path in ['$testAssetsDirectory/AssetManifest.bin', ...writes])
+      'echo changed > "${(File(path)..parent.createSync(recursive: true)).path}"',
+    'echo Does not exist',
+  ];
+  script.writeAsStringSync(lines.join(Platform.lineTerminator));
+  if (!Platform.isWindows) {
+    Process.runSync('chmod', ['+x', script.path]);
+  }
+  return sdk;
 }
 
 String _write(String path) {
