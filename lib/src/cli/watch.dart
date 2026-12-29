@@ -1598,11 +1598,14 @@ Future<({String? filter, bool restart})> _watchSession(
     if (options.skipUnchanged && !canSave) {
       prompt.log('Something changed during the start, skipping and saving nothing until a restart.');
     }
-    bool isLeft(String name) => matchesName(name, filter) && !unchanged.files.contains(splitTestName(name).$1);
-    // None when the files that are left do not load.
-    final hasLeft = names.any(isLeft);
+    final Set<String> leftFiles = {
+      for (final String name in names)
+        if (matchesName(name, filter) && !unchanged.files.contains(splitTestName(name).$1)) splitTestName(name).$1,
+    };
+    // None when the files that are left do not load or have no matching test.
+    final bool hasLeft = leftFiles.isNotEmpty;
     if (hasLeft && unchanged.reasons.isNotEmpty) {
-      prompt.log(unchanged.describeRunning());
+      prompt.log(unchanged.describeRunning(only: leftFiles));
     }
     if (unchanged.files.isEmpty) {
       await runAndUpdateGraph();

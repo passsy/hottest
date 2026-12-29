@@ -25,6 +25,76 @@ void main() {
     expect(project.check().files, isEmpty);
   });
 
+  test('a started program covers bin/ of unpinned path dependencies and their imports', () {
+    final _Project project = _project("void run() => Process.run('dart', ['run', 'dep:tool']);");
+    project
+      ..write('../dep/bin/tool.dart', "import 'package:dep/helper.dart';\nvoid main() => print(value);")
+      ..write('../dep/lib/helper.dart', 'const value = 1;')
+      ..record(project.load(), {0: _pass});
+    expect(project.check().files, [_file]);
+
+    // Editing the executable in the path dependency invalidates the result.
+    project.write('../dep/bin/tool.dart', "import 'package:dep/helper.dart';\nvoid main() => print(value + 1);");
+    expect(project.check().files, isEmpty);
+    project.record(project.load(), {0: _pass});
+    expect(project.check().files, [_file]);
+
+    // Editing a library imported only by that executable also invalidates.
+    project.write('../dep/lib/helper.dart', 'const value = 2;');
+    expect(project.check().files, isEmpty);
+
+    // Adding a new file to the dependency's bin/ during the run prevents saving.
+    final SavedResults run = project.load();
+    project.write('../dep/bin/extra.dart', 'void main() {}');
+    project.record(run, {0: _pass});
+    project.file('../dep/bin/extra.dart').deleteSync();
+    expect(project.check().files, isEmpty);
+  });
+
+  test('a started program counts an unreadable path dependency bin/ as unknown, ordinary tests do not scan it', () {
+    final _Project programProject = _project(_startsProgram);
+    final Directory bin = programProject.directory('../dep/bin')..createSync(recursive: true);
+    addTearDown(() => Process.runSync('chmod', ['755', bin.path]));
+    Process.runSync('chmod', ['000', bin.path]);
+    programProject.record(programProject.load(), {0: _pass});
+    expect(programProject.check().files, isEmpty);
+
+    // A test that starts no program does not scan dependency bin/ directories.
+    final _Project plainProject = _project();
+    final Directory plainBin = plainProject.directory('../dep/bin')..createSync(recursive: true);
+    addTearDown(() => Process.runSync('chmod', ['755', plainBin.path]));
+    Process.runSync('chmod', ['000', plainBin.path]);
+    plainProject.record(plainProject.load(), {0: _pass});
+    expect(plainProject.check().files, [_file]);
+  }, testOn: '!windows');
+
+  test('a started program ignores bin/ of pinned packages', () {
+    final _Project project = _project(_startsProgram);
+    project.write('../pinned/bin/tool.dart', 'void main() {}');
+    final PackageConfig packages = PackageConfig([
+      (name: 'pinned', root: project.path('../pinned'), lib: withSeparator(project.path('../pinned/lib'))),
+      (name: 'app', root: project.root.path, lib: withSeparator(project.path('lib'))),
+    ]);
+    SavedResults load() {
+      final SourceHashes sources = SourceHashes(packages, (String it) => it.contains('pinned'), project: project.root);
+      final SavedResults saved = SavedResults(
+        project.results,
+        'key',
+        'packages',
+        sources: sources,
+        roots: [project.root.path],
+        configs: const {_file: null},
+      )..refresh([project.file(_file).absolute.path]);
+      saved.sources.settle();
+      return saved;
+    }
+
+    project.record(load(), {0: _pass});
+    expect(load().check([_file], null).files, [_file]);
+    project.write('../pinned/bin/tool.dart', 'void main() => print(1);');
+    expect(load().check([_file], null).files, [_file]);
+  });
+
   test('a started program needs a source in lib/build', () {
     final project = _project('''
 import 'process.dart';
@@ -527,6 +597,56 @@ Future<String> run() => $call;
     expect(project.check().reasons, {RunReason.failed: 1});
   });
 
+  test('describeRunning filters reasons to the requested files', () {
+    final _Project project = _project();
+    project
+      ..write('b_test.dart', 'void main() {}')
+      ..write('c_test.dart', 'void main() {}');
+    final SavedResults saved = SavedResults(
+      project.results,
+      'key',
+      'packages',
+      sources: project.sources,
+      roots: [project.root.path],
+      configs: const {_file: null, 'b_test.dart': null, 'c_test.dart': null},
+    )..refresh([project.path(_file), project.path('b_test.dart'), project.path('c_test.dart')]);
+    saved.sources.settle();
+    project.record(saved, {0: _failure}, names: ['$_file one']);
+    final UnchangedFiles checked = saved.check([_file, 'b_test.dart', 'c_test.dart'], null);
+    expect(checked.describeRunning(), 'running 3 test files: 1 failed before, 2 without a result');
+    expect(checked.describeRunning(only: {_file}), 'running 1 test file: 1 failed before');
+    expect(checked.describeRunning(only: {'b_test.dart'}), 'running 1 test file: 1 without a result');
+  });
+
+  test('retargeting a symlink before .. invalidates saved results', () async {
+    final _Project project = _project();
+    project
+      ..write('a/value', '1')
+      ..write('b/value', '2')
+      // Where the results are, a new directory would make root too new.
+      ..write('build/it', '0')
+      ..directory('a/child').createSync(recursive: true)
+      ..directory('b/child').createSync(recursive: true);
+    final Link link = Link(project.path('dir'))..createSync('a/child');
+    await project.settle();
+
+    final ReadRecorder recorder = ReadRecorder([project.root.path]);
+    IOOverrides.runWithIOOverrides(() {
+      expect(File('${project.root.path}/dir/../value').readAsStringSync(), '1');
+    }, recorder);
+    final ({List<(ReadKind, String)> reads, bool isComplete}) taken = recorder.take();
+    expect(taken.isComplete, isTrue);
+    final FileReads reads = FileReads([project.root.path]);
+    for (final (ReadKind kind, String path) in taken.reads) {
+      reads.restore(kind, path, source: _file, isDeclaring: false);
+    }
+
+    project.record(project.load(), {0: _pass}, reads: reads);
+    expect(project.check().files, [_file]);
+    link.updateSync('b/child');
+    expect(project.check().files, isEmpty);
+  }, testOn: '!windows');
+
   test('a failed write removes the earlier pass', () {
     final project = _project();
     project.record(project.load(), {0: _pass});
@@ -691,6 +811,25 @@ Future<String> run() => $call;
         expect(sources.hashOf([project.path(_file)]), before);
       });
     }
+
+    test('covers imports with the other quote or escaped characters', () {
+      for (final (String file, String directive) in [
+        ("lib/helper's.dart", 'import "lib/helper\'s.dart";'),
+        ("lib/helper's.dart", r"import 'lib/helper\'s.dart';"),
+        (r'lib/$generated.dart', r"import 'lib/\$generated.dart';"),
+      ]) {
+        final _Project project = _project();
+        final SourceHashes sources = project.sources;
+        project
+          ..write(_file, '$directive\nvoid main() {}')
+          ..write(file, 'const value = 1;');
+        sources.refresh([project.path(_file)]);
+        final String? before = sources.hashOf([project.path(_file)]);
+        project.write(file, 'const value = 2;');
+        sources.refresh([project.path(file)]);
+        expect(sources.hashOf([project.path(_file)]), isNot(before), reason: directive);
+      }
+    });
 
     test('finds imports fast next to many comments', () {
       final project = _project();

@@ -91,7 +91,7 @@ class SavedResults {
       ]);
   }
 
-  static const _version = 8;
+  static const _version = 9;
 
   /// How many runs of a test file are kept, each with another state of its files
   /// or other selected tests, to know it again when a change is taken back or
@@ -171,7 +171,7 @@ class SavedResults {
   UnchangedFiles check(Iterable<String> testFiles, String? filter) {
     final reads = _ReadHashes(roots);
     final matched = <String, _Run>{};
-    final reasons = <RunReason, int>{};
+    final Map<String, RunReason> reasons = {};
     int passed = 0;
     int skipped = 0;
     for (final file in testFiles) {
@@ -197,7 +197,7 @@ class SavedResults {
           reason = runs.any((it) => it.isOf(selected)) ? RunReason.changed : RunReason.isNew;
         }
       }
-      reasons.update(reason, (it) => it + 1, ifAbsent: () => 1);
+      reasons[file] = reason;
     }
     return UnchangedFiles._(matched, reasons, passed, skipped);
   }
@@ -386,12 +386,22 @@ enum RunReason {
 /// The matching runs and why the other files need to run.
 class UnchangedFiles {
   const UnchangedFiles() : this._(const {}, const {}, 0, 0);
-  const UnchangedFiles._(this._runs, this.reasons, this.passed, this.skipped);
+  const UnchangedFiles._(this._runs, this._fileReasons, this.passed, this.skipped);
 
   final Map<String, _Run> _runs;
-  final Map<RunReason, int> reasons;
+  final Map<String, RunReason> _fileReasons;
   final int passed;
   final int skipped;
+
+  Map<RunReason, int> get reasons => _countReasons(_fileReasons.values);
+
+  static Map<RunReason, int> _countReasons(Iterable<RunReason> values) {
+    final Map<RunReason, int> counts = {};
+    for (final RunReason reason in values) {
+      counts.update(reason, (int it) => it + 1, ifAbsent: () => 1);
+    }
+    return counts;
+  }
 
   Iterable<String> get files => _runs.keys;
 
@@ -420,12 +430,18 @@ class UnchangedFiles {
   }
 
   /// `running 30 test files: 28 changed, 2 failed before`.
-  String describeRunning() {
+  String describeRunning({Set<String>? only}) {
+    final Map<RunReason, int> counts = only == null
+        ? reasons
+        : _countReasons([
+            for (final MapEntry(key: String file, value: RunReason reason) in _fileReasons.entries)
+              if (only.contains(file)) reason,
+          ]);
     final parts = [
       for (final reason in RunReason.values)
-        if (reasons.containsKey(reason)) '${reasons[reason]} ${reason.label}',
+        if (counts.containsKey(reason)) '${counts[reason]} ${reason.label}',
     ];
-    return 'running ${_count(reasons.values.fold(0, (sum, it) => sum + it), 'test file')}: ${parts.join(', ')}';
+    return 'running ${_count(counts.values.fold(0, (sum, it) => sum + it), 'test file')}: ${parts.join(', ')}';
   }
 }
 
@@ -846,7 +862,7 @@ class SourceHashes {
     }
     _readAll(paths);
     if (_sources.values.any((it) => it.startsProgram)) {
-      final all = _dartFiles(_project);
+      final Set<String>? all = _programSources();
       _programFiles = all ?? const {};
       _readAll(all ?? const []);
       _namedBy.clear();
@@ -893,8 +909,51 @@ class SourceHashes {
   /// Whether a program that starts now can have other sources than the hashes
   /// tell. A new file has no stamp yet, and nobody may watch its directory.
   bool haveProgramsChanged() {
-    final all = _dartFiles(_project);
+    final Set<String>? all = _programSources();
     return all == null || all.length != _programFiles.length || !_programFiles.containsAll(all) || changed().isNotEmpty;
+  }
+
+  /// The Dart files a started program can begin at: everything in the project,
+  /// and `bin/` of every unpinned package (which `dart run pkg:exe` can start).
+  Set<String>? _programSources() {
+    final Set<String>? all = _dartFiles(_project);
+    if (all == null) {
+      return null;
+    }
+    final String projectRoot = realPath(_project.path);
+    for (final package in _packages.packages) {
+      if (isPinned(package.lib) || realPath(package.root) == projectRoot) {
+        continue;
+      }
+      final String binPath = '${package.root}${Platform.pathSeparator}bin';
+      final FileSystemEntityType type = FileSystemEntity.typeSync(binPath, followLinks: false);
+      if (type == FileSystemEntityType.notFound) {
+        continue;
+      }
+      String scanPath = binPath;
+      if (type == FileSystemEntityType.link) {
+        if (!FileSystemEntity.isDirectorySync(binPath)) {
+          continue;
+        }
+        final String real = realPath(binPath);
+        if (_isSkipped(real, isDirectory: true)) {
+          continue;
+        }
+        if (!_isIn(_roots, real)) {
+          return null;
+        }
+        all.add('$binPath -> $real');
+        scanPath = real;
+      } else if (type != FileSystemEntityType.directory) {
+        continue;
+      }
+      final Set<String>? binFiles = _dartFiles(Directory(scanPath));
+      if (binFiles == null) {
+        return null;
+      }
+      all.addAll(binFiles);
+    }
+    return all;
   }
 
   /// The Dart files below [root], another program can need each. Null when a
@@ -1033,31 +1092,51 @@ class SourceHashes {
     }
   }
 
-  /// Check every pair of consecutive quotes. An apostrophe in a comment
-  /// must not hide an import. Neither scan backtracks over generated files.
+  static final RegExp _escapedChar = RegExp(r'\\(.)');
+
+  /// Check every pair of consecutive quotes of each kind. An apostrophe in a
+  /// comment or the other quote inside a string must not hide an import.
+  /// Neither scan backtracks over generated files.
   static Iterable<String> _importUris(String source) sync* {
-    const suffix = '.dart';
+    const String suffix = '.dart';
     if (!source.contains(suffix)) {
       return;
     }
+    const int newline = 0x0A;
+    const int singleQuote = 0x27;
+    const int doubleQuote = 0x22;
+    const int backslash = 0x5C;
     int offset = 0;
     while (offset < source.length) {
-      final start = _directiveStart.allMatches(source, offset).firstOrNull;
+      final RegExpMatch? start = _directiveStart.allMatches(source, offset).firstOrNull;
       if (start == null) {
         return;
       }
       offset = _endOfDirective(source, start.end);
-      int previous = -1;
+      int lastSingle = -1;
+      int lastDouble = -1;
       for (int i = start.end; i < offset; i++) {
-        final c = source[i];
-        if (c == '\n') {
-          previous = -1;
-        } else if (c == "'" || c == '"') {
-          final at = i - suffix.length;
-          if (previous >= 0 && previous < at && source[previous] == c && source.startsWith(suffix, at)) {
-            yield source.substring(previous + 1, i);
+        final int c = source.codeUnitAt(i);
+        if (c == newline) {
+          lastSingle = -1;
+          lastDouble = -1;
+        } else if (c == backslash) {
+          // Skip escaped quotes like `\'` inside a string, but not a newline.
+          if (i + 1 < offset && source.codeUnitAt(i + 1) != newline) {
+            i++;
           }
-          previous = i;
+        } else if (c == singleQuote || c == doubleQuote) {
+          final int previous = c == singleQuote ? lastSingle : lastDouble;
+          final int at = i - suffix.length;
+          if (previous >= 0 && previous < at && source.startsWith(suffix, at)) {
+            final String raw = source.substring(previous + 1, i);
+            yield raw.contains(r'\') ? raw.replaceAllMapped(_escapedChar, (Match it) => it[1]!) : raw;
+          }
+          if (c == singleQuote) {
+            lastSingle = i;
+          } else {
+            lastDouble = i;
+          }
         }
       }
     }
