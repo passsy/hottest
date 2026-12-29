@@ -883,6 +883,7 @@ Future<void> declareFile(
       ),
     ),
   );
+  _recordReads();
   _declaringFile = path;
   // Also what the worker itself read before.
   _recorder?.startFile();
@@ -1506,6 +1507,7 @@ Future<void> _runWorker(
         if (_profiling) {
           setUpAllStartUs ??= developer.Timeline.now;
         }
+        _recordReads();
         setUpAllWatch.start();
         errors.addAll(await runLive(setUpAll, path, output));
         setUpAllWatch.stop();
@@ -1518,6 +1520,7 @@ Future<void> _runWorker(
     final changedSettings = _changedSettings();
     _watchFonts();
     if (errors.isEmpty) {
+      _recordReads();
       errors.addAll(await runLive(test, groups, output));
     }
     // Failures the binding reports right after the test.
