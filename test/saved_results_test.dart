@@ -644,6 +644,12 @@ Future<String> run() => $call;
   group('the hash of a test file', () {
     for (final (name, directive) in [
       ('an import', "import 'package:app/used.dart';"),
+      ('a raw string', "import r'lib/used.dart';"),
+      ('a triple quote', "import '''lib/used.dart''';"),
+      ('adjacent strings', "import 'stub.dart''lib/used.dart';"),
+      ('a missing semicolon', "import 'lib/used.dart'"),
+      ('a quote between imports', "import 'stub.dart'; // import \"\r\nimport \"lib/used.dart\";"),
+      ('a semicolon in a block comment', "import 'stub.dart' /* don't; */ if (dart.library.io) 'lib/used.dart';"),
       ('an export', "export 'lib/used.dart' show used;"),
       ('a part', 'part "lib/used.dart";'),
       ('a conditional import', "import 'stub.dart'\n    if (dart.library.io) 'lib/used.dart' as it;"),
@@ -680,6 +686,22 @@ Future<String> run() => $call;
       final watch = Stopwatch()..start();
       sources.refresh([project.path('a_test.dart')]);
       expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('finds imports in large generated files and unfinished directives', () {
+      final project = _project();
+      for (final tail in [
+        'import part export ' * 11000,
+        "const map = {'part': 0, ${"'word': 42, " * 1100000}};",
+        "const text = 'import ${'x' * 16000000}.dart text';",
+      ]) {
+        final sources = project.sources;
+        project.write(_file, "import 'used.dart';\n$tail");
+        sources.refresh([project.path(_file)]);
+        project.write('used.dart', '1');
+        expect(sources.changed(), contains(project.path('used.dart')));
+        project.file('used.dart').deleteSync();
+      }
     });
 
     test('covers a file that is missing first', () {

@@ -1037,25 +1037,63 @@ class SourceHashes {
     return source;
   }
 
-  /// Up to the first semicolon that is not in a comment.
-  static final _directive = RegExp(
-    r'\b(?:import|export|part)\b(?:/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n|/(?![/*])|[^;/])*;',
-  );
+  static final _directiveStart = RegExp(r'\b(?:import|export|part)\b');
+  static final _directiveEnd = RegExp(r';|//|/\*');
 
-  /// Consumes only the first quote, an apostrophe in a comment hides nothing.
-  static final _string = RegExp(r'''(['"])(?=([^'"\n]+)\1)''');
+  /// A semicolon in a comment can come before a conditional import.
+  static int _endOfDirective(String source, int start) {
+    int offset = start;
+    while (true) {
+      final match = _directiveEnd.allMatches(source, offset).firstOrNull;
+      if (match == null || match[0] == ';') {
+        return match?.end ?? source.length;
+      }
+      final end = match[0] == '//' ? '\n' : '*/';
+      final at = source.indexOf(end, match.end);
+      if (at < 0) {
+        return source.length;
+      }
+      offset = at + end.length;
+    }
+  }
+
+  /// Check every pair of consecutive quotes. An apostrophe in a comment
+  /// must not hide an import. Neither scan backtracks over generated files.
+  static Iterable<String> _importUris(String source) sync* {
+    const suffix = '.dart';
+    if (!source.contains(suffix)) {
+      return;
+    }
+    int offset = 0;
+    while (offset < source.length) {
+      final start = _directiveStart.allMatches(source, offset).firstOrNull;
+      if (start == null) {
+        return;
+      }
+      offset = _endOfDirective(source, start.end);
+      int previous = -1;
+      for (int i = start.end; i < offset; i++) {
+        final c = source[i];
+        if (c == '\n') {
+          previous = -1;
+        } else if (c == "'" || c == '"') {
+          final at = i - suffix.length;
+          if (previous >= 0 && previous < at && source[previous] == c && source.startsWith(suffix, at)) {
+            yield source.substring(previous + 1, i);
+          }
+          previous = i;
+        }
+      }
+    }
+  }
 
   List<String> _importsOf(String path, String source) {
     final base = File(path).uri;
     final imports = <String>{};
-    for (final directive in _directive.allMatches(source)) {
-      for (final string in _string.allMatches(directive[0]!)) {
-        if (string[2]!.endsWith('.dart')) {
-          final imported = _pathOf(base, string[2]!);
-          if (imported != null) {
-            imports.addAll(isPinned(imported) ? _below.keys.where(imported.startsWith) : [imported]);
-          }
-        }
+    for (final uri in _importUris(source)) {
+      final imported = _pathOf(base, uri);
+      if (imported != null) {
+        imports.addAll(isPinned(imported) ? _below.keys.where(imported.startsWith) : [imported]);
       }
     }
     return imports.toList();
