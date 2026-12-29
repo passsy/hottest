@@ -198,9 +198,32 @@ final dependenciesChangedByRuns = <String>{};
 /// Dart closes it then, and the pipe to the next process it starts gets its
 /// descriptor 0, which breaks that process: the compiler of a restart would
 /// hang.
+///
+/// Another thread closes it, on a busy machine after its last event. Waits for
+/// that without a break in which another process could start.
 void _keepStdinOpen() {
-  if (!Platform.isWindows) {
-    heldFiles.add(File('/dev/null').openSync());
+  if (Platform.isWindows) {
+    return;
+  }
+  final waited = Stopwatch()..start();
+  while (_isStdinOpen() && waited.elapsed < const Duration(seconds: 1)) {
+    sleep(const Duration(milliseconds: 1));
+  }
+  heldFiles.add(File('/dev/null').openSync());
+}
+
+bool _isStdinOpen() {
+  const path = '/dev/fd/0';
+  // Not opened when it is a pipe, which can wait for a writer.
+  if (FileStat.statSync(path).type != FileSystemEntityType.notFound) {
+    return true;
+  }
+  // Closed, or a device like /dev/null, whose type Dart does not know.
+  try {
+    File(path).openSync().closeSync();
+    return true;
+  } on FileSystemException {
+    return false;
   }
 }
 
