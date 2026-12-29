@@ -82,8 +82,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final assetsPhase = Stopwatch()..start();
   final packages = PackageConfig.load();
   final assetsRebuilt = ensureTestAssets(sdk, AssetPackages(sdk, packages)).whenComplete(assetsPhase.stop);
+  bool assetsFailed = false;
   // Also join Flutter when another error takes precedence.
-  final assetsDone = assetsRebuilt.then((_) {}, onError: (_) {});
+  final assetsDone = assetsRebuilt.then(
+    (_) {},
+    onError: (_) {
+      assetsFailed = true;
+    },
+  );
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
@@ -155,7 +161,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final kernelCache = KernelCache(sdk, options)..restoreTimings();
   var compileLabel = 'compile (cached)';
   final onCI = Platform.environment.containsKey('CI');
-  Future<void> Function()? cachePackages;
+  Future<void>? cachingPackages;
   bool isEntryIntact = true;
   if (!upToDate) {
     compileLabel = 'compile';
@@ -202,12 +208,15 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         // CI saves its cache right after the tests, a detached process might
         // not be done by then. A job that keeps no cache would compile for
         // nothing, the first one that does has a cache from this run.
-        if (isCachePersisted) {
-          cachePackages = () => packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
+        if (isCachePersisted && !assetsFailed) {
+          cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
         }
       } else {
-        cachePackages = fillPackageKernelsInBackground;
+        // Not after a failed bundle, which ends the run.
+        cachingPackages = assetsRebuilt.then((_) => fillPackageKernelsInBackground());
       }
+      // Reported where it is awaited, which can be after the tests.
+      cachingPackages?.ignore();
     }
   } else {
     saved?.sources.settle();
@@ -220,7 +229,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     if (options.skipUnchanged && broken.keys.any(saved!.hasLoaded)) {
       // The change is not finished. The others run with the next call. Not for
       // a file that never compiled, it would keep them from running at all.
-      await cachePackages?.call();
+      await cachingPackages;
       writeFileReports(options, const [], const {}, broken, flutter: sdk.isFlutter);
       stdout.writeln(
         '✗ ${broken.length} ${broken.length == 1 ? 'test file does' : 'test files do'} not compile, no test ran',
@@ -238,16 +247,21 @@ Future<int> _runOnce(Options options, StatusLine status) async {
 
   phase = Stopwatch()..start();
   status.show('bundling assets');
-  final bundled = await assetsRebuilt;
-  // Only after a successful bundle, so a failure leaves no compiler behind.
-  final cachingPackages = cachePackages?.call();
-  if (!onCI && cachingPackages != null) {
-    await cachingPackages;
+  final bool bundled;
+  try {
+    bundled = await assetsRebuilt;
+  } on Object {
+    // Leave no compiler behind, whose own error matters less.
+    await cachingPackages?.onError((_, _) {});
+    rethrow;
   }
   saved?.refreshAssets(sdk);
   phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
   phases['wait for assets'] = phase.elapsedMilliseconds;
   markPhase(bundled ? 'assets' : 'wait for assets');
+  if (!onCI) {
+    await cachingPackages;
+  }
 
   phase = Stopwatch()..start();
   status.show('starting workers');
