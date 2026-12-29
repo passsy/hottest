@@ -58,10 +58,14 @@ void main() {
     }
   });
 
-  test('only temporary Dart saves are excluded from new assets', () {
+  test('temporary Dart saves and Finder metadata are excluded from new assets', () {
     expect(canBeNewAsset('foo.dart.tmp.123.456'), isFalse);
     expect(canBeNewAsset('foo.dart.tmpl'), isTrue);
     expect(canBeNewAsset('foo.dart'), isTrue);
+    expect(canBeNewAsset('.DS_Store'), isFalse);
+    expect(canBeNewAsset('images/.DS_Store'), isFalse);
+    expect(canBeNewAsset(r'images\.DS_Store'), isFalse);
+    expect(canBeNewAsset('images/foo.DS_Store'), isTrue);
   });
 
   _assetTest('a Dart save next to an asset leaves the bundle current, a new asset does not', (packages) {

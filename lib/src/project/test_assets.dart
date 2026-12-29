@@ -100,9 +100,12 @@ List<String> assetSources(AssetPackages packages) {
 }
 
 // Editors save Dart sources through temporary files in the same directory.
-final _dartSave = RegExp(r'\.dart(?:___jb_(?:tmp|old)___|\.sw[a-z]|\.tmp(?:\.[\w.-]+)?|~)$');
+final _ignoredNeighbor = RegExp(
+  r'(?:^|[/\\])\.DS_Store$|'
+  r'\.dart(?:___jb_(?:tmp|old)___|\.sw[a-z]|\.tmp(?:\.[\w.-]+)?|~)$',
+);
 
-bool canBeNewAsset(String path) => !_dartSave.hasMatch(path);
+bool canBeNewAsset(String path) => !_ignoredNeighbor.hasMatch(path);
 
 Iterable<String> assetNeighbors(String directory) {
   try {
