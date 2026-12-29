@@ -228,9 +228,11 @@ When `build/` is empty (a new `git worktree`, a fresh clone, `flutter clean`, or
 - **Per-package kernels** (`~/.cache/hottest/packages`), shared across projects on the same SDK, so a `pubspec.lock` update or a new project still skips recompiling unchanged pub.dev and SDK packages and compiles only your code.
 
 ### 3. Hot-reloading `--watch` mode
-Keep `hottest --watch` running while you code. Both the compiler and the workers stay alive. Save a file in your project, a path dependency, the pub cache, or even the Flutter SDK, and `hottest` compiles just the diff and **hot-reloads it straight into the running workers**. Changes that can't safely hot-reload (like a modified `final` initializer), asset edits, or `pubspec.lock` / `package_config.json` updates restart the workers automatically. Press `Enter` to rerun, type text to change the `--name` filter, `a` to drop it and run all tests, or `q` to quit. An asset that a test writes in every run restarts only once.
+Keep `hottest --watch` running while you code. Both the compiler and the workers stay alive. Save a file in your project, a path dependency, the pub cache, or even the Flutter SDK, and `hottest` compiles just the diff and **hot-reloads it straight into the running workers**. A save during a run interrupts it: tests that still run after two seconds are stopped, and what did not run yet follows with your change. After five interrupted runs in a row that kept a test file from completing, the next run with it finishes first. A test that opens the saved file itself through `dart:io` is not interrupted, as it may be the one that writes it. Changes that can't safely hot-reload (like a modified `final` initializer), asset edits, or `pubspec.lock` / `package_config.json` updates restart the workers automatically. Press `Enter` to rerun, type text to change the `--name` filter, `a` to drop it and run all tests, or `q` or `Ctrl+C` to quit. An asset or lockfile that a test changes in every run restarts only once.
 
-A save reruns only the test files that need the saved file through their imports, exports, parts or `flutter_test_config.dart`. Linked packages count too. `Enter` and a new filter run all matching tests, and so does a save when `hottest` can't tell what it affects. Tests that start another Dart program (`spawnHybridUri`, `Isolate.spawnUri`, or `Process.run` with a Dart executable or one from a variable) rerun on every save that can reach that program. `hottest` finds them by a text search. It misses a script that starts Dart, a program that finds test files by itself, like `dart test test/integration/`, and files that a test reads by their path. Press `Enter` after a change of those.
+A save reruns only the test files that need the saved file through their imports, exports, parts or `flutter_test_config.dart`. Linked packages count too. `Enter` and a new filter run all matching tests, and so does a save when `hottest` can't tell what it affects. Tests that start another Dart program (`spawnHybridUri`, `Isolate.spawnUri`, or `Process.run` with a Dart executable or one from a variable) rerun on every save that can reach that program. `hottest` finds them by a text search. It misses a script that starts Dart and a program that finds test files by itself, like `dart test test/integration/`. Press `Enter` after a change of those.
+
+Files that a test reads by their path count too: goldens, JSON fixtures, a listed directory or a file that does not exist yet. `hottest` notes what each test file opens through `dart:io` and reruns it when one of those changes in your project or a linked package. It leaves out `build/`, `.dart_tool/`, `.git/` and the images of failed goldens, and does not see reads of child processes, of isolates that a test spawns, of native code or below `IOOverrides` of the test. Of a listed directory, it misses changes of files that a symlink in it leads to. A test file that writes the files it reads reruns once, then `hottest` says so and waits for the next change. A `.png` that a test file writes while it runs, like a golden it updates, reruns nothing.
 
 See [How hottest caches kernels](doc/kernel_cache.md) for cache internals and [Ideas we tried and dropped](doc/discarded_ideas.md) for why we stopped splitting slow files automatically and which cache hits made compilation slower.
 
@@ -321,20 +323,55 @@ hottest                               # run all tests in test/
 hottest --isolation=test              # isolate & parallelize every test across workers
 hottest --timeline                    # visualize how workers share the tests
 hottest --watch                       # hot-reload on every save
-hottest --live=workers                # hide the rolling timeline beside each file bar
-hottest --live=log                    # the plain log CI gets, in your terminal
+hottest --live=workers                # hide the latest tests beside each file bar
+hottest --live=log                    # the long log CI gets, also in your terminal
+hottest --skip-unchanged              # only what changed or failed
 hottest --watch --name="checkout"     # only matching tests
 hottest test/widgets test/a_test.dart # specific paths
 hottest e2e                           # tests in another folder
 ```
 
-In an interactive terminal, exited workers disappear from the table and count towards **off** in the summary. Remaining workers keep their IDs. **TESTS** and the bar show completed tests in the current file. **LEFT** includes the running test and the rest of the file. With `--isolation=test`, workers can share a file, so **LEFT** counts only that worker's current batch. An **idle** worker can take work. A **parked** worker is paused by automatic scaling.
+In an interactive terminal, exited workers disappear from the table and count towards **off** in the summary. Remaining workers keep their IDs. **TESTS** and the bar show completed tests in the current file. **LEFT** includes the running test and the rest of the file. With `--isolation=test`, workers can share a file. Each then shows the tests it completed itself and an even share of those left, as they take them one by one. An **idle** worker can take work. A **parked** worker is paused by automatic scaling.
 
-A rolling timeline runs beside each file bar, `--live=workers` hides it. Each character represents 250 ms. Thin lines show finished tests, thick lines show a test in progress, `×` marks a failure, `·` marks idle, and `┄` marks parked. When several tests finish in a cell, `┴` marks the one-second boundaries. **T/s** counts completions in the last four full cells. The **DONE** bar still tracks the file. The timeline fits 2–10 seconds depending on terminal width and falls back to the worker view below 55 columns (and to a compact running list on very small terminals). Add `--timeline` separately to save the HTML report.
+**LATEST** shows the latest tests of each worker beside its file bar, `--live=workers` hides it. `╴` is a test below 100 ms, `─╴` one below a second, and each further second adds a `─`. Green passed, yellow was skipped, red failed, and the running test has no color yet. A test that runs longer than 5 s turns yellow with the note `(slow)`. **T/s** counts the tests of the last second. The **DONE** bar still tracks the file. The view falls back to the worker view below 55 columns (and to a compact running list on very small terminals). Add `--timeline` separately to save the HTML report.
 
 **CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. It counts hottest and its workers. `machine 78%` next to it is the whole machine, with other apps and the processes your tests start, or the container when it has a CPU limit. Scaling goes by that number. When the worker count changes, the view shows the reason for 10 seconds. Memory is shown in GB—physical footprint on macOS (including compressed pages, like Activity Monitor), the larger of working set and private commit on Windows, and resident memory (RSS) on Linux. The total includes the coordinator and all sampled workers, so shared pages can count more than once. **AGE** is the time spent on the current test (shown on wider terminals).
 
-On CI (`CI` is set) and when the output is redirected, hottest prints a log instead, which `--live=log` also shows in a terminal. Each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores and how busy the machine is, memory used, and free memory. Failures print with their errors as they happen, worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (also available in interactive terminals with `--verbose`).
+Each failed test shows up above the live view with the path of its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. In `--isolation=file`, a failed test then runs again alone. That run gets its own `.recheck.log`. Failures of `tearDownAll` get a log too, listed after the run. Files that don't compile or load have no log, their errors are printed in full. A new run empties the folder, unless another one in the same project still runs. `--watch` always empties it when it starts, and removes the logs of a test once it passes.
+
+When the output is redirected, hottest prints a short log for scripts and coding agents, unless it detects CI. A failure is the test and its log file, which has the errors, the output and a command to rerun it. Startup steps get a line when they take 2 s or more, and longer runs one every 30 s with how far they are. Every 30 s, a test gets one when it runs for more than 30 s and twice as long as usual:
+
+```text
+✗ test/cart_test.dart:14 "total adds the shipping" (8ms)
+  build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
+Result: ✗ 1 failed  ✓ 95 passed  in 1.8s, now running the failed test alone to see if it is flaky (--isolation=test skips this)
+✗ test/cart_test.dart:14 "total adds the shipping" failed again (9ms)
+  build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.recheck.log
+✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
+```
+
+Before failed tests run again alone, `Result:` counts only tests. A `tearDownAll` timeout counts against the last test. If `tearDownAll` throws, hottest reports it at the end. `Result:` excludes files that fail to compile or declare their tests. Hottest reports those files at the end, or before the tests in `--watch`.
+
+Coding agents should use `hottest --skip-unchanged --isolation=test` while they work on the code or run only some tests. It runs the tests of a file in parallel and does not run failed tests a second time. At the end, one `hottest --skip-unchanged` runs the tests of a file in order, like `flutter test`. It runs all selected files again then, as a result only counts for the mode it ran with and replaces the one of the other mode.
+
+With `--watch`, it also says when a run starts and ends, and what is fixed. Save a file and wait for the next line with `done:`:
+
+```
+12:16:12  cart.dart changed (compiled in 7ms, reloaded in 151ms)
+✗ test/cart_test.dart:14 "total adds the shipping" (8ms)
+  build/hottest/failures/test_cart_test__total_adds_the_shipping_1f0a3c.log
+fixed: 3 in test/cart_test.dart
+still failing: 1 in test/cart_test.dart
+12:16:13  done: ✗ 1 failed  ✓ 11 passed  in 0.9s on 4 workers  (2 of 8 test files)  (filter: all)  => 1 of 96 tests fail
+```
+
+The end after `=>` is the state of all tests that match the filter, also of those that did not need to run again. It is missing while some have no result yet, as with `--total-shards`, and when Enter ran the old code because the last change does not compile. Tests that failed for the first time since they last passed count in a line `new failures:`.
+
+After `interrupted:` or `outdated:`, as a file changed during the run, a line with `done:` always follows, usually after another run. Only the end of hottest can come first: `stopped` is the last line then, also after an error. Saving a file that no test imports or reads prints nothing.
+
+On CI (when `CI`, `TF_BUILD`, `TEAMCITY_VERSION`, `JENKINS_URL` or `CODEBUILD_BUILD_ID` is set), hottest prints a longer log. In a container, pass `CI` into the container or use `--live=log` to get the long log. A redirected run next to a `--watch` or another run in the same project also prints the long log to preserve the other run's failure files. With `--watch`, the log stays short, but a failed test also prints its errors.
+
+In the long log, each startup step prints a line with its duration (plus a progress line if a step takes 2 s or more), and compiling also notes where the kernel came from (or that nothing changed). During the tests, a line prints each second whenever the test or worker counts change—showing finished, failed, and running tests, active/parked workers, estimated time left, CPU cores and how busy the machine is, memory used, and free memory. Failures print with their errors as they happen. Failed tests that run again get no line of their own, the failures at the end say which were flaky or passed alone. Worker scaling prints with its reason, and any test running longer than 20 s prints a line every 10 s until it finishes. A timing, CPU, and peak-memory breakdown prints at the end (elsewhere with `--verbose`).
 
 Standard flags match `flutter test` and `dart test`: `-n`/`--name`, `-t`/`--tags`, `-x`/`--exclude-tags`, `--exclude`, `-j`/`--workers` (`--concurrency`), `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage` (`--coverage-path`), `--dart-define`, `--dart-flags`, `--allow-network`, `--flutter-command="puro flutter"`, and more. Run `hottest --help` for the full list.
 
@@ -354,6 +391,10 @@ may name test files or folders anywhere in the project, like e2e/.
 Options take their value as --name=<value> or --name <value>, a flag turns
 off as --no-<flag>, and -- ends the options.
 
+Each failure is printed the moment it happens, with a log file that has its
+errors and output. For fast feedback, read the output while the tests run and
+start on the first failure, long before the slowest test ends.
+
 Select tests
   -n, --name=<text>             Only tests whose name contains the text.
   --exclude=<file>[,<file>]     Leave out these test files.
@@ -363,6 +404,9 @@ Select tests
   --shard-index=<i>             and run shard i, from 0.
   --test-randomize-ordering-seed=<n|random>
                                 Shuffle the tests with this seed.
+  --skip-unchanged              Reuse passed and skipped tests in unchanged files.
+                                Failed and flaky tests always run again.
+                                Not with --coverage, --total-shards or a seed.
 
 Run
   --watch                       Keep running: hot reload saved files and rerun.
@@ -391,10 +435,12 @@ Report
   --verbose                     Print where the time went.
   --coverage                    Write coverage/lcov.info.
   --coverage-path=<path>        Write the coverage there instead.
-  --live=<timeline|workers|log> Show worker progress with a rolling test timeline
+  --live=<timeline|workers|log> Show worker progress with their latest tests
                                 (default) or without, in interactive terminals.
-                                log prints the plain log of CI and pipes, a line
-                                per second, failures, scaling and slow tests.
+                                log prints the long log of CI, with a line per
+                                second, full errors, scaling and slow tests.
+                                With --watch, or in a pipe or file, a short log
+                                links to the full errors.
   --timeline                    Write build/hottest/timeline.html with test spans,
                                 worker CPU and memory. Refreshes on watch runs.
   --timeline-path=<path>        Write the timeline there instead.
@@ -424,6 +470,67 @@ Diagnostic reruns of failures are excluded.
 If a worker crashes, hits since its last successful snapshot can be lost.
 
 ---
+
+### Skipping what already passed
+
+Run `hottest --skip-unchanged` twice.
+The first run saves results in `build/hottest/results.json`.
+The next run can skip whole test files, even after an edit elsewhere in the project.
+
+```
+✓ 67 passed  in 3.1s on 8 workers  (skipped 27 unchanged test files with 180 passed tests)  => all 247 tests pass
+```
+
+This is a best-effort optimization for deterministic tests.
+Hottest keeps one result per file.
+It must cover the same selection, including `--name` and tags, with all selected tests run together and either passed or skipped.
+Failures, tests that passed on retry, incomplete runs and files without a matching test run again.
+
+A plain run installs no file recorder and saves no new results.
+Before it runs, hottest removes the saved results of the selected files so an interruption leaves them to run again.
+It puts back each file's original result if all its selected tests passed or were skipped and the file loaded and finished cleanly.
+Even a partial run with a name filter, tags or a shard can keep an earlier complete pass.
+The next `--skip-unchanged` run checks the original inputs again.
+
+`--watch` without `--skip-unchanged` clears all saved results.
+With `--watch --skip-unchanged`, hottest checks the actual declarations at startup and after a restart.
+If the selection is ambiguous, it runs everything selected.
+Enter and hot reload use the usual watch behavior and invalidate saved results.
+
+Hottest checks the compiler's Dart sources, package resolution, SDK, options such as `--isolation` and `--dart-define`, Flutter assets and ordinary `File` reads in the project and its path dependencies.
+`--skip-unchanged` assumes packages in the pub cache and the Flutter SDK are unchanged while their versions stay the same, so run without the flag after editing them directly.
+Where the VM can't narrow a source change to individual files, more tests run.
+Hottest reruns a test file if it finds `spawnUri` or `spawnHybrid` in the file or its project or path dependency sources, since the compiler can miss the program they start.
+Within those roots, file system operations beyond ordinary file reads, ambiguous paths such as those with `..`, and incomplete recordings prevent reuse.
+A file must exist and be at most 16 MiB for hottest to record its contents.
+
+Hottest can't see the network, environment variables, native code, file timestamps, files outside those roots or what a manually spawned isolate reads.
+Reads that bypass the recorder (for example through custom `IOOverrides`) and build outputs under `build/`, `.dart_tool/` and `.git/` are outside its scope.
+It may miss a file swapped or edited and restored during a run, or replaced with the same size and modification time.
+
+Hottest can't see the sources of a program the test starts or what that program reads or downloads.
+This includes your project's own Dart programs.
+If only the program or its inputs change, hottest skips the test.
+
+**If you know the inputs**, link them by reading each file in the test.
+You can discard the result.
+A synchronous read or an awaited read works in `main()`, `setUpAll`, `setUp` or the test itself.
+
+```dart
+test('validates the project config', () async {
+  File('bin/cli.dart').readAsBytesSync();
+  File('config.yaml').readAsBytesSync();
+  final result = await Process.run('dart', ['bin/cli.dart', 'validate', 'config.yaml']);
+  expect(result.exitCode, 0);
+});
+```
+
+Reading `bin/cli.dart` links only that file, without the files it imports.
+**If you don't know all the inputs**, add `// hottest: always-run` to the test file.
+Hottest runs it whenever selected.
+
+`--file-reporter` includes only tests run this time.
+Leave out `--skip-unchanged` for coverage, sharding or a randomized test order.
 
 ## Worker timeline
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
+- Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
+
 ## 0.4.0
 
 - Fixed hottest using only 1–2 workers on busy Macs with plenty of RAM ([#62](https://github.com/passsy/hottest/issues/62)).

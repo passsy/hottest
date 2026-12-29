@@ -12,8 +12,11 @@ import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
+import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
+import 'package:hottest/src/run/process_tree.dart';
 import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
 
@@ -42,6 +45,11 @@ Map<String, List<String>> takeTearDownFailures() {
 class Worker {
   Worker._(this.id, this._process, Set<String>? files, {bool customProfilePeriod = false})
     : _hasCustomProfilePeriod = customProfilePeriod {
+    _running.add(this);
+    if (_quitting) {
+      // Started while killAll looked for the others.
+      _process.kill(ProcessSignal.sigkill);
+    }
     // A worker that exits on its own before its exit code arrives closes the
     // pipe under the next command, like EXIT at the end of a run. Its exit
     // code tells, the write error would crash hottest after all tests passed.
@@ -56,19 +64,36 @@ class Worker {
         .listen(_onLine, onDone: stdoutDone.complete, onError: (Object _) {});
     final stderrDone = Completer<void>();
     _process.stderr.transform(utf8.decoder).listen(_log.write, onDone: stderrDone.complete, onError: (Object _) {});
-    _process.exitCode.then((code) async {
+    _handled = _process.exitCode.then((code) async {
       _exited = true;
+      _running.remove(this);
       // The lines it wrote last tell what it did when it exited, they may
       // arrive after its exit code.
       await Future.wait([
         stdoutDone.future,
         stderrDone.future,
       ]).timeout(const Duration(seconds: 2), onTimeout: () => []);
+      if (!_quitting && wasInterrupted(code)) {
+        // Ctrl+C in a terminal interrupts the worker and hottest, which may
+        // notice the exit of the worker first.
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      if (_quitting) {
+        // No crash to report or to replace, hottest ends.
+        return;
+      }
       // Exited in the tearDownAll of a file, after the results of its
       // tests: they stand. The tests still waiting never started.
       final tearingDown = _killed ? null : _tearingDown;
       if (tearingDown != null) {
         tearDownCrashes.add((file: tearingDown, exitCode: code, log: _log.toString()));
+      }
+      if (_tearingDown case final file?) {
+        windows?.endFile(file);
+      }
+      if (_tearingDown ?? lastFile case final file? when _exiting == null && !_willRunAgain) {
+        // What it read went with it.
+        fileReads?.addUnknown(file);
       }
       _engineClosed?.complete();
       _engineClosed = null;
@@ -96,6 +121,12 @@ class Worker {
       }
     });
   }
+
+  /// Makes the workers of a watch session report what the tests read by path.
+  static Map<String, String>? get _readEnvironment => switch (fileReads) {
+    final reads? => {'HOTTEST_READ_ROOTS': jsonEncode(reads.roots)},
+    null => null,
+  };
 
   static Future<Worker> start(
     WorkerId id,
@@ -128,6 +159,7 @@ class Worker {
           if (!locate) 'HOTTEST_LOCATE': 'false',
           if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
           'HOTTEST_ISOLATION': options.isolation.name,
+          ...?_readEnvironment,
         },
       );
       return Worker._(id, process, files, customProfilePeriod: customProfilePeriod);
@@ -169,6 +201,7 @@ class Worker {
         'UNIT_TEST_ASSETS': testAssetsDirectory,
         if (!locate) 'HOTTEST_LOCATE': 'false',
         'HOTTEST_ISOLATION': options.isolation.name,
+        ...?_readEnvironment,
         if (options.isolateFonts) 'HOTTEST_ISOLATE_FONTS': 'true',
         if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
         if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
@@ -195,7 +228,15 @@ class Worker {
   /// `TEARING_DOWN` until `TORN_DOWN`.
   String? _tearingDown;
 
-  /// Killed by hottest, as it hung, which is no crash.
+  /// The file whose tearDownAll runs, null when none does.
+  String? get tearingDown => _tearingDown;
+
+  /// Completes once its exit is handled.
+  late final Future<void> _handled;
+
+  /// Killed by hottest, as it hung or its run was cancelled, which is no crash.
+  /// Its process can take a moment to exit, and still send a result.
+  bool get isKilled => _killed;
   bool _killed = false;
 
   /// Closes the worker's current file engine or isolate so its tearDownAll
@@ -249,7 +290,13 @@ class Worker {
   /// Declared its tests, so it can run them.
   bool get isReady => _isReady;
 
-  bool get isIdle => _pending.isEmpty && !_exited;
+  bool get isIdle => _pending.isEmpty && !_exited && !_killed;
+
+  /// Runs a test, or a tearDownAll.
+  bool get isBusy => !_exited && !_killed && (_pending.isNotEmpty || isClosingEngine);
+
+  /// Was told to close its engine, though its tearDownAll may not run yet.
+  bool get isClosingEngine => _engineClosed != null;
 
   bool get hasExited => _exited;
 
@@ -291,6 +338,10 @@ class Worker {
   /// The file of the last test sent to this worker.
   String? lastFile;
 
+  /// Where to note when a tearDownAll runs, which can be while the next file
+  /// waits for this worker.
+  FileRunWindows? windows;
+
   String get log => _log.toString();
 
   void _onLine(String line) {
@@ -312,6 +363,10 @@ class Worker {
     }
     final message = line.substring(start + protocolPrefix.length);
     final space = message.indexOf(' ');
+    if (space < 0) {
+      _log.writeln('Cut off: $line');
+      return;
+    }
     final type = message.substring(0, space);
     final dynamic payload;
     try {
@@ -325,6 +380,9 @@ class Worker {
     if (payload case {'fontSources': final List<dynamic> sources}) {
       fontSources.addAll(sources.cast<String>());
     }
+    if (payload case {'reads': final List<dynamic> reads}) {
+      reads.cast<Map<String, dynamic>>().forEach((it) => fileReads?.add(it));
+    }
     switch (type) {
       case 'READY':
         final map = payload as Map;
@@ -332,6 +390,7 @@ class Worker {
         final declarations = [
           for (final test in (map['tests'] as List).cast<Map>())
             (
+              file: test['file'] as String,
               name: test['name'] as String,
               url: test['url'] as String?,
               line: test['line'] as int?,
@@ -388,6 +447,7 @@ class Worker {
             skipped: map['skipped'] == true,
             ranAlone: map['ranAlone'] == true,
             infraFailure: map['infraFailure'] == true,
+            notRun: map['notRun'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
             flutterSettings: {
               for (final MapEntry(:key, :value) in ((map['flutterSettings'] as Map?) ?? const {}).entries)
@@ -430,13 +490,17 @@ class Worker {
         final closeEndNs = map['closeEndUs'] is int ? (map['closeEndUs']! as int) * 1000 : null;
         _closeOpenFileSlice(closeStartNs: closeStartNs, closeEndNs: closeEndNs);
       case 'TEARING_DOWN':
-        _tearingDown = (payload as Map)['file'] as String;
+        final file = _tearingDown = (payload as Map)['file'] as String;
+        windows?.startFile(file);
       case 'TEARDOWN_FAILED':
         if (!isRechecking) {
           final map = payload as Map;
           (_tearDownFailures[map['file'] as String] ??= {}).addAll((map['errors'] as List).cast<String>());
         }
       case 'TORN_DOWN':
+        if (_tearingDown case final file?) {
+          windows?.endFile(file);
+        }
         _tearingDown = null;
       case 'DRAIN_ISOLATE':
         final isolateId = (payload as Map)['id'] as String;
@@ -462,6 +526,14 @@ class Worker {
     _pending.addAll(completers);
     _process.stdin.write(addresses.map((it) => 'RUN $it\n').join());
     return [for (final completer in completers) completer.future];
+  }
+
+  /// Skips the tests of [runBatch] that have not started. Their results say
+  /// that they did not run.
+  void cancelBatch() {
+    if (!_exited && !_killed && _pending.isNotEmpty) {
+      _process.stdin.writeln('CANCEL');
+    }
   }
 
   Future<vm.VmService> _connect() => _connecting ??= _connectOnce();
@@ -613,13 +685,43 @@ class Worker {
     await service?.dispose();
   }
 
-  Future<void> kill() async {
+  /// The workers whose process runs, of all pools.
+  static final _running = <Worker>{};
+
+  /// Since [killAll], a worker that exits is not reported or replaced.
+  static bool _quitting = false;
+
+  /// Kills all workers and what their tests started, before hottest ends in
+  /// the middle of a run. A blocked worker would not notice that it is gone.
+  ///
+  /// Ctrl+C in a terminal interrupts the workers too. When one exits before
+  /// this looks, what its tests started and ignores the interrupt runs on.
+  static Future<void> killAll() {
+    _quitting = true;
+    return killTrees([for (final worker in _running) worker._process]);
+  }
+
+  /// Kills the worker and what its tests started. Completes once it is gone.
+  ///
+  /// When its file [willRunAgain] anyway, that tells what it reads.
+  Future<void> kill({bool willRunAgain = false}) {
+    if (!_exited) {
+      _willRunAgain |= willRunAgain;
+    }
+    return _killing ??= _kill();
+  }
+
+  bool _willRunAgain = false;
+  Future<void>? _killing;
+
+  Future<void> _kill() async {
     _disposed = true;
     if (!_exited) {
       _killed = true;
-      _process.kill(ProcessSignal.sigkill);
+      await killTrees([_process]);
     }
-    await _process.exitCode;
+    // Not only its exit, what follows would count for the next run.
+    await _handled;
     await _disposeService();
     await (await _profiler)?.close();
   }

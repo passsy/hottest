@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
@@ -15,31 +16,45 @@ import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/run/file_reads.dart';
+import 'package:hottest/src/run/import_graph.dart';
+import 'package:hottest/src/run/saved_results.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
+  // The short log and the live view link to failure logs. Never clear
+  // those of a watch session or another run in this project.
+  final needsLogs = isInteractiveTerminal() || printsShortLog;
+  final lock = needsLogs && !isWatchRunning() ? lockFailureLogs() : null;
+  if (lock == null && printsShortLog) {
+    printsLog = true;
+  }
+  final failureLogs = lock == null ? null : FailureLogs();
   // Until the first test runs, which can take a while on a cold start.
-  final status = StatusLine(stdout);
+  final status = StatusLine(stdout, onlySlow: printsShortLog);
   try {
-    return await _runOnce(options, status);
+    return await _runOnce(options, status, failureLogs);
   } finally {
     // An error that ends the run gets a line of its own, and the line's
     // timer no longer keeps the process alive.
     status.clear();
+    lock?.closeSync();
   }
 }
 
-Future<int> _runOnce(Options options, StatusLine status) async {
+Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLogs) async {
   final total = Stopwatch()..start();
   // Hottest itself lives in the cache too, the kernels only after a run.
   // Before this run stores its own, see where it fills the package kernels.
@@ -73,19 +88,46 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   // the bundle, in a configuration of its own, and a hook that writes into
   // its package directory would race with itself (#18).
   final assetsPhase = Stopwatch()..start();
-  final assetsRebuilt = ensureTestAssets(sdk).whenComplete(assetsPhase.stop);
+  final packages = PackageConfig.load();
+  final assets = AssetPackages(sdk, packages);
+  final assetsRebuilt = ensureTestAssets(sdk, assets).whenComplete(assetsPhase.stop);
   // Not awaited before the tests compile.
   unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
-  final testFiles = selectTestFiles(options);
+  List<String> testFiles = selectTestFiles(options);
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
+  final plain = options.skipUnchanged ? null : PlainRun.begin(testFiles);
+  final SavedResults? saved;
+  final UnchangedFiles unchanged;
+  if (options.skipUnchanged) {
+    phase.stop();
+    status.show('bundling assets');
+    final bundled = await assetsRebuilt;
+    status.clear();
+    phases[bundled ? 'assets' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
+    markPhase('assets');
+    phase.start();
+    saved = SavedResults(sdk, options, packages, options.name);
+    unchanged = saved.begin(testFiles);
+    testFiles = testFiles.where((it) => !unchanged.files.contains(it)).toList();
+    if (testFiles.isEmpty) {
+      writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
+      final state = overallStateText(passed: unchanged.passed, skipped: unchanged.skipped);
+      stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
+      return 0;
+    }
+  } else {
+    saved = null;
+    unchanged = const UnchangedFiles();
+  }
+  final compileStart = DateTime.now();
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
@@ -116,6 +158,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final kernelCache = KernelCache(sdk, options)..restoreTimings();
   var compileLabel = 'compile (cached)';
   Future<void>? cachingPackages;
+  bool canSave = saved != null;
   if (!upToDate) {
     compileLabel = 'compile';
     status.show('compiling ${testFiles.length} test files');
@@ -140,7 +183,11 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
-    fingerprintFile.writeAsStringSync(compileFingerprint(sourcesFile, compileFlags(sdk, options))!);
+    final compiledFingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options))!;
+    saved?.compiled(compiler.sourcePaths);
+    final outdated = !compiled.isEntryIntact || changedWhileCompiling(compiler.sourcePaths, compileStart);
+    canSave = canSave && !outdated;
+    fingerprintFile.writeAsStringSync(outdated ? flags : compiledFingerprint);
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
@@ -155,6 +202,13 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       }
     }
   }
+  if (canSave) {
+    if (upToDate) {
+      saved!.compiled(sourcesFile.readAsLinesSync());
+      canSave = fingerprint == compileFingerprint(sourcesFile, compileFlags(sdk, options));
+    }
+    fileReads = FileReads(saved!.roots);
+  }
   if (upToDate) {
     // Ends the scan, whose line comes first.
     status.clear();
@@ -163,13 +217,14 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   phases[compileLabel] = phase.elapsedMilliseconds;
   markPhase(compileLabel);
 
-  phase = Stopwatch()..start();
-  status.show('bundling assets');
-  final bundled = await assetsRebuilt;
-  phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
-  phases['wait for assets'] = phase.elapsedMilliseconds;
-  markPhase(bundled ? 'assets' : 'wait for assets');
-
+  if (!options.skipUnchanged) {
+    phase = Stopwatch()..start();
+    status.show('bundling assets');
+    final bundled = await assetsRebuilt;
+    phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
+    phases['wait for assets'] = phase.elapsedMilliseconds;
+    markPhase(bundled ? 'assets' : 'wait for assets');
+  }
   phase = Stopwatch()..start();
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
@@ -189,7 +244,44 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor);
+  failureLogs?.clearAll();
+  // The compiler lists sources for the whole program. The VM knows which
+  // test imports which. If it is unavailable, keep the full list.
+  Future<ImportGraph?> imports() async {
+    if (!canSave || testFiles.length == 1) {
+      return null;
+    }
+    String absolute(String path) => File(path).absolute.uri.toFilePath();
+    final graph = ImportGraph(
+      entry: absolute('$outDir/entry.dart'),
+      configs: {
+        for (final file in testFiles)
+          absolute(file): switch (sdk.isFlutter ? configOf(file) : null) {
+            final config? => absolute(config),
+            null => null,
+          },
+      },
+    );
+    try {
+      await pool.updateGraph(graph, changed: const {}, packages: packages).timeout(const Duration(seconds: 3));
+      return graph.isComplete ? graph : null;
+    } on Object catch (error, stackTrace) {
+      if (options.verbose) {
+        stderr.writeln('Could not narrow the compiler inputs to individual tests: $error');
+        stderr.writeln(stackTrace);
+      }
+      return null;
+    }
+  }
+
+  final dependencies = await imports();
+  final results = await pool.runAll(
+    names,
+    options.name,
+    resourceMonitor: resourceMonitor,
+    failureLogs: failureLogs,
+    clock: total,
+  );
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');
   final coveragePath = options.coveragePath;
@@ -275,11 +367,30 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     status.clear();
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
-  reportFailures(names, results, flutter: sdk.isFlutter);
+  if (failureLogs == null) {
+    reportFailures(pool.declarations, results, flutter: sdk.isFlutter);
+  }
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
   final tearDownFailures = takeTearDownFailures();
-  reportTearDownFailures(tearDownFailures);
-  reportTearDownCrashes();
+  reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
+  final crashed = reportTearDownCrashes(failureLogs: failureLogs);
+  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed};
+  plain?.finish(
+    declarations: pool.declarations,
+    selected: selectTests(pool.declarations, options.name, files: null, options: options),
+    results: results,
+    uncertain: uncertain,
+  );
+  if (canSave) {
+    saved!.finish(
+      declarations: pool.declarations,
+      results: results,
+      uncertain: uncertain,
+      reads: fileReads!,
+      graph: dependencies,
+      reused: unchanged,
+    );
+  }
   writeFileReports(
     options,
     await pool.locatedDeclarations,
@@ -294,18 +405,31 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
   final isInteractive = isInteractiveTerminal();
-  stdout.writeln(
-    summaryLine(
-      // A broken file counts as one failed test, not as one of the results.
-      passed: results.length + broken.length + tearDownFailures.length - failed - flaky - skipped,
-      failed: failed,
-      skipped: skipped,
-      flaky: flaky,
-      took: total.elapsed,
-      workers: pool.workersUsed,
-      color: isInteractive,
-    ),
+  final passed = results.length + broken.length + tearDownFailures.length - failed - flaky - skipped;
+  final summary = summaryLine(
+    passed: passed,
+    failed: failed,
+    skipped: skipped,
+    flaky: flaky,
+    took: total.elapsed,
+    workers: pool.workersUsed,
+    color: isInteractive,
   );
+  if (options.skipUnchanged) {
+    final reused = unchanged.files.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
+    final state = overallStateText(
+      passed: passed + unchanged.passed,
+      failed: failed - broken.length - tearDownFailures.length,
+      skipped: skipped + unchanged.skipped,
+      flaky: flaky,
+      tearDowns: tearDownFailures.length,
+      noMatch: options.name != null,
+      unloaded: broken.length,
+    );
+    stdout.writeln('$summary$reused$state');
+  } else {
+    stdout.writeln(summary);
+  }
   if (options.isolatePerTest) {
     final hint = isolateFilesHint(
       ranTests: results.length - skipped,
@@ -329,7 +453,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     }
   }
   // Where the time went, for logs and for --verbose.
-  if (!isInteractive || options.verbose) {
+  if (options.verbose || !isInteractive && !printsShortLog) {
     for (final e in phases.entries) {
       stdout.writeln('  ${e.key.padRight(18)} ${e.value}ms');
     }

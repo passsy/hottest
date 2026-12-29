@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
@@ -6,10 +7,14 @@ import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/report/failure_logs.dart';
+import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:test/test.dart';
+
+import 'e2e.dart';
 
 void main() {
   test('a worker reads an initial shard larger than 128 KiB from stdin', () async {
@@ -42,6 +47,53 @@ void main() {
     final more = await worker.declare({files.first});
     expect(more.tests.map((test) => test.name), unorderedEquals([for (final file in files) '$file works']));
   });
+
+  test('a killed worker takes the process its blocked test waits for with it', () async {
+    const file = 'test/blocks_test.dart';
+    File('sleeps.dart').writeAsStringSync('''
+import 'dart:io';
+
+void main() {
+  File('sleeps.tmp')
+    ..writeAsStringSync('\$pid')
+    ..renameSync('sleeps');
+  while (!File('stop').existsSync()) {
+    sleep(const Duration(milliseconds: 50));
+  }
+}
+''');
+    (File(file)..createSync(recursive: true)).writeAsStringSync('''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('blocks', () => Process.runSync(Platform.resolvedExecutable, ['sleeps.dart']));
+''');
+    // Ends the process when the kill missed it.
+    addTearDown(() => File('stop').createSync());
+    final sdk = Sdk.dart(dartSdkOfHottest());
+    final options = Options.parse([]);
+    final dill = File('build/hottest/blocks.dill');
+    final compiled = await compileTestFiles(sdk, dill, options, [file]);
+    await compiled.compiler.quit();
+    final worker = await Worker.start(const WorkerId(0), sdk, dill, options, {file});
+    addTearDown(worker.kill);
+    final declared = await worker.ready;
+    final address = '0 0 $file\t${jsonEncode(declared.tests.single.name)}';
+    unawaited(worker.runBatch([address]).single);
+    while (!File('sleeps').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+
+    final sleeps = int.parse(File('sleeps').readAsStringSync());
+    expect(isProcessRunning(sleeps), isTrue);
+
+    await worker.kill();
+    final waited = Stopwatch()..start();
+    while (isProcessRunning(sleeps) && waited.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(isProcessRunning(sleeps), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('an idle file worker tears down and exits while another slot still owns queued tests', () async {
     const files = ['test/short_test.dart', 'test/long_test.dart'];
@@ -259,7 +311,8 @@ Future<void> main() async {
     }
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('--watch reloads and runs again after workers paused, crashed and exited for memory', () async {
+  const reloads = '--watch reloads and runs again after workers paused, crashed and exited for memory';
+  test(reloads, timeout: const Timeout(Duration(minutes: 1)), () async {
     final files = [for (var index = 0; index < 6; index++) 'test/watch/file_${index}_test.dart'];
     final gates = Directory('watch_gates')..createSync();
     for (final (index, file) in files.indexed) {
@@ -311,7 +364,10 @@ void main() {
       sdk: null,
     );
     final dill = File('build/hottest/watch_pool.dill');
-    final (:compiler, :entry, broken: _) = await compileTestFiles(sdk, dill, options, [...files, ...empty]);
+    final (:compiler, :entry, broken: _, isEntryIntact: _) = await compileTestFiles(sdk, dill, options, [
+      ...files,
+      ...empty,
+    ]);
     final decisions = StreamController<ScaleDecision>.broadcast(sync: true);
     final pool = WorkerPool(sdk, dill, options, [...files, ...empty], scaleDecisions: decisions.stream);
     addTearDown(() async {
@@ -379,9 +435,18 @@ void main() {
     expect(pool.slots, 2);
     // Also after a run that memory did not limit.
     names = [for (final declaration in pool.declarations) declaration.name];
-    expect(await pool.runAll(names, null, files: {files.first}), hasLength(1));
+    // A test that passes loses the log of its failure, the others keep theirs.
+    final failureLogs = FailureLogs();
+    final logs = {for (final test in pool.declarations) test.name: _logFailure(failureLogs, test)};
+    expect(await pool.runAll(names, null, files: {files.first}, failureLogs: failureLogs), hasLength(1));
+    expect(names.where((name) => !logs[name]!.existsSync()), [startsWith(files.first)]);
     expect(pool.slots, 2);
     writeEmpty("test('new', () {});");
     await reload(workers: 2, tests: files.length + empty.length);
-  }, timeout: const Timeout(Duration(minutes: 1)));
+  });
+}
+
+File _logFailure(FailureLogs logs, Declaration test) {
+  final result = TestResult(1, ['failed before'], '');
+  return File(logs.writeFailure(test: test, result: result, isolation: Isolation.file, flutter: false)!);
 }

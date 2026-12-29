@@ -24,6 +24,8 @@ import 'package:test_api/src/backend/test.dart';
 // Copied next to this file into the project, which has no hottest package.
 // ignore: always_use_package_imports
 import 'hybrid.dart';
+// ignore: always_use_package_imports
+import 'reads.dart';
 
 /// Prefix of every protocol line on stdout, so engine and app output can't
 /// be confused with it.
@@ -36,7 +38,7 @@ const String protocolPrefix = '\u0001HOTTEST ';
 /// on stdin, one at a time, in this warm process:
 ///
 /// - stdin: `FILES <json>` before declaration, then `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
-///   or `EXIT`
+///   or `EXIT`. `CANCEL` skips each `RUN` before it that has not started, with a `RESULT` that says `notRun`
 /// - stdout: `READY <json>` with name and declaration of each test and the
 ///   files whose main threw, `RESULT <json>`
 ///
@@ -185,9 +187,73 @@ void _watchFonts() {
   }
 }
 
-/// Moves the font sources that an engine attached to its message to those of
-/// this process.
-void _takeFontSources(Map<String, Object?> message) {
+/// Notes the files that tests read by their path, for `--watch`, which sets
+/// the directories where changes count.
+final ReadRecorder? _recorder = switch (Platform.environment['HOTTEST_READ_ROOTS']) {
+  final roots? => ReadRecorder((jsonDecode(roots) as List).cast<String>()),
+  null => null,
+};
+
+/// What test files and configs read, for the next message to the coordinator.
+final _reads = <Map<Object?, Object?>>[];
+
+/// The test file that [declareFile] declares.
+String? _declaringFile;
+
+void _recordReads() {
+  // Not in place of overrides of a test, which hold for its whole process.
+  if (_recorder != null && IOOverrides.current == null) {
+    IOOverrides.global = _recorder;
+  }
+}
+
+/// Everything read since the last note was read by [sources], while they
+/// declared their tests or ran them.
+void _noteReads(Iterable<String> sources, {required bool declaring}) {
+  final recorder = _recorder;
+  if (recorder == null) {
+    return;
+  }
+  final (:reads, :isComplete) = recorder.take();
+  final reusable = recorder.canReuse && IOOverrides.current == recorder;
+  if (reads.isEmpty && isComplete && reusable) {
+    return;
+  }
+  for (final source in sources) {
+    _reads.add({
+      ..._readsMessage(source, reads, isComplete: isComplete, declaring: declaring),
+      if (!reusable) 'unsupported': true,
+    });
+  }
+}
+
+/// Unless it [isComplete], [source] read more than [reads].
+void _addReads(String source, List<(ReadKind, String)> reads, {required bool isComplete, required bool declaring}) {
+  _reads.add(_readsMessage(source, reads, isComplete: isComplete, declaring: declaring));
+}
+
+Map<Object?, Object?> _readsMessage(
+  String source,
+  List<(ReadKind, String)> reads, {
+  required bool isComplete,
+  required bool declaring,
+}) => {
+  'source': source,
+  'declaring': declaring,
+  'isComplete': isComplete,
+  for (final kind in ReadKind.values)
+    kind.name: [
+      for (final (it, path) in reads)
+        if (it == kind) path,
+    ],
+};
+
+/// Moves what an engine attached to its message, the font sources and the
+/// files it read, to that of this process.
+void _takeNotes(Map<String, Object?> message) {
+  if (message.remove('reads') case final List<Object?> reads) {
+    _reads.addAll(reads.cast<Map<Object?, Object?>>());
+  }
   if (message.remove('fontSources') case final List<Object?> sources) {
     _fontSources.addAll(sources.cast<String>());
   }
@@ -202,7 +268,10 @@ void _noteFonts(String source) {
 
 /// The `flutter_test_config.dart` at [path] set up what it does and runs the
 /// main of a file now.
-void configSetUp(String path) => _noteFonts(path);
+void configSetUp(String path) {
+  _noteFonts(path);
+  _noteReads([path, if (_declaringFile case final file?) file], declaring: true);
+}
 
 /// [flutterSettings] when this engine ran its first test, before the setUpAll
 /// of the file: what a fresh engine starts with.
@@ -243,6 +312,11 @@ final bool _isolatePerTest = _isolation == 'test';
 String? _initialDirectory;
 
 void _resetDirectory() {
+  _restoreDirectory();
+  _recorder?.resetDirectory();
+}
+
+void _restoreDirectory() {
   final dir = _initialDirectory;
   if (dir == null) {
     return;
@@ -549,7 +623,7 @@ class _FileEngine {
         throw StateError('the engine of $file sent $type, expected RESULT');
       }
       final result = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
-      _takeFontSources(result);
+      _takeNotes(result);
       commands ??= result.remove('commands') as SendPort?;
       final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited)
         ..positions.add(singleTest.position);
@@ -589,7 +663,7 @@ class _FileEngine {
       throw StateError('the engine of $file sent $got, expected $type');
     }
     final message = (payload! as Map<Object?, Object?>).cast<String, Object?>();
-    _takeFontSources(message);
+    _takeNotes(message);
     return message;
   }
 
@@ -634,6 +708,10 @@ class _FileEngine {
             await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
           }
         }
+      }
+      if (bye == null && _recorder != null) {
+        // It ended without telling what it read.
+        _addReads(file, const [], isComplete: false, declaring: false);
       }
       if (bye == null && _isolateFonts) {
         // It ended by itself and may have loaded fonts before.
@@ -801,6 +879,10 @@ Future<void> declareFile(
       ),
     ),
   );
+  _declaringFile = path;
+  // What the worker itself read before.
+  _recorder?.canReuse = true;
+  _recorder?.take();
   try {
     // Not the binding's mock, which may only print in a test: a
     // flutter_test_config.dart like Flutter's own creates an HttpClient.
@@ -815,6 +897,8 @@ Future<void> declareFile(
     return;
   } finally {
     _noteFonts(path);
+    _noteReads([path], declaring: true);
+    _declaringFile = null;
     _resetDirectory();
   }
   _filePaths.add(path);
@@ -945,6 +1029,23 @@ Future<void> _runWorker(
   final SendPort? worker = engineReplies;
   if (engineFile != null) {
     _declaring = {engineFile};
+    // Not through the worker, which waits for the result of the test. A test can
+    // replace stdout later.
+    final output = stdout;
+    _recorder?.onFile = (path) {
+      final read = _readsMessage(engineFile, [(ReadKind.path, path)], isComplete: true, declaring: false);
+      final message = jsonEncode({
+        'reads': [read],
+      });
+      try {
+        output.writeln('${protocolPrefix}READS $message');
+        return true;
+        // The test streams into stdout right now.
+        // ignore: avoid_catching_errors
+      } on StateError {
+        return false;
+      }
+    };
     _locate = engineLocate;
     _singleTestPosition = singleTest?.position;
   } else {
@@ -959,6 +1060,12 @@ Future<void> _runWorker(
   // The worker's own isolate passes each file's tests on to an engine or
   // isolate of the file, which runs them.
   final relays = engineFile == null;
+
+  // `RUN` commands that arrived, that were taken, and that arrived before the
+  // last `CANCEL`.
+  var arrivedRuns = 0;
+  var takenRuns = 0;
+  var cancelledRuns = 0;
 
   final pendingDrains = <String, Completer<void>>{};
   late final StreamIterator<String> commandsFromHost;
@@ -976,6 +1083,13 @@ Future<void> _runWorker(
               final id = line.substring('DRAINED '.length);
               pendingDrains.remove(id)?.complete();
               return;
+            }
+            if (line == 'CANCEL') {
+              cancelledRuns = arrivedRuns;
+              return;
+            }
+            if (line.startsWith('RUN ')) {
+              arrivedRuns++;
             }
             controller.add(line);
           },
@@ -1083,6 +1197,10 @@ Future<void> _runWorker(
           // It may have loaded fonts before it ended.
           _fontSources.add(file);
         }
+        if (_recorder != null) {
+          // What it read went with it.
+          _addReads(file, const [], isComplete: false, declaring: true);
+        }
         _undeclarable[file] = '$error\nand alone in a fresh engine: $engineError\n$stack';
       } finally {
         // Declaration engines have no test profile to drain.
@@ -1170,6 +1288,7 @@ Future<void> _runWorker(
 
   final declareStartUs = _profiling && relays ? developer.Timeline.now : 0;
   _watchFonts();
+  _recordReads();
   var suite = await declare();
   if (_profiling && relays) {
     final count = _filePaths.length + _engineTests.length;
@@ -1242,12 +1361,15 @@ Future<void> _runWorker(
   void send(String type, Map<String, Object?> payload) {
     // The worker's own isolate can't tell which file loads fonts late.
     _noteFonts(engineFile ?? 'unknown');
-    final message = _fontSources.isEmpty
-        ? payload
-        : {
-            ...payload,
-            'fontSources': [..._fontSources],
-          };
+    if (engineFile != null) {
+      _noteReads([engineFile], declaring: false);
+    }
+    final message = {
+      ...payload,
+      if (_fontSources.isNotEmpty) 'fontSources': [..._fontSources],
+      if (_reads.isNotEmpty) 'reads': [..._reads],
+    };
+    _reads.clear();
     if (worker != null) {
       worker.send([type, message]);
       return;
@@ -1266,7 +1388,12 @@ Future<void> _runWorker(
       'pid': pid,
       'tests': [
         for (final t in tests)
-          if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},
+          {
+            'file': _fileOf(t.groups),
+            'name': t.name,
+            'timeoutMs': _timeoutMs(t.test),
+            if (_locate) ..._location(t.test, _fileOf(t.groups)!),
+          },
         for (final tests in _engineTests.values) ...tests,
       ],
       'undeclarable': _undeclarable,
@@ -1526,10 +1653,19 @@ Future<void> _runWorker(
       final position = int.parse(parts[1]);
       final file = parts.sublist(2).join(' ');
       if (relays) {
+        takenRuns++;
         try {
+          if (takenRuns > cancelledRuns && (_isolatePerTest && !_profiling || engine?.file != file)) {
+            await closeEngine();
+          }
+          // Not checked before, the tearDownAll of the file before can take a
+          // while.
+          if (takenRuns <= cancelledRuns) {
+            send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'notRun': true});
+            continue;
+          }
           final Map<String, Object?> result;
           if (_isolatePerTest && !_profiling) {
-            await closeEngine();
             final ran = await _FileEngine.runSingle(
               file,
               testMain,
@@ -1540,7 +1676,6 @@ Future<void> _runWorker(
             result = ran.result;
           } else {
             if (engine?.file != file) {
-              await closeEngine();
               final fileStartUs = _profiling ? developer.Timeline.now : 0;
               engine = await _FileEngine.spawn(file, testMain, testExecutable);
               if (_profiling) {
@@ -1573,6 +1708,10 @@ Future<void> _runWorker(
             isReplaced = true;
             // The engine may have loaded fonts before it ended.
             _fontSources.add(file);
+          }
+          if (engine == null && _recorder != null) {
+            // It ended before it told what it read. closeEngine tells for others.
+            _addReads(file, const [], isComplete: false, declaring: false);
           }
           try {
             await closeEngine();
@@ -1634,17 +1773,11 @@ Future<void> _runWorker(
   exit(0);
 }
 
-/// The [name] of [test] and where its file declares it.
-///
-/// The file is the first word of the name. The declaration is the first
-/// frame of the declaring stack trace in that file.
-Map<String, Object?> _describe(Test test, String name) {
-  final file = name.split(' ').first;
+/// The first frame in the file that declares the test.
+Map<String, Object?> _location(Test test, String file) {
   final frames = test.trace?.frames ?? const [];
   final declaration = frames.where((it) => it.uri.path.endsWith('/$file')).firstOrNull;
   return {
-    'name': name,
-    'timeoutMs': _timeoutMs(test),
     if (declaration != null) ...{
       'url': declaration.uri.toString(),
       'line': declaration.line,

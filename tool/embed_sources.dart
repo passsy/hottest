@@ -9,7 +9,7 @@
 import 'dart:io';
 
 /// The files hottest writes into a project, relative to the checkout.
-const embeddedFiles = ['lib/src/worker.dart', 'lib/src/hybrid.dart', 'tool/analysis_helper.dart'];
+const embeddedFiles = ['lib/src/worker.dart', 'lib/src/hybrid.dart', 'lib/src/reads.dart', 'tool/analysis_helper.dart'];
 
 void main() {
   File('lib/src/embedded_sources.dart').writeAsStringSync(embeddedSources(Directory.current.path));

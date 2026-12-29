@@ -25,6 +25,17 @@ may name test files or folders anywhere in the project, like e2e/.
 Options take their value as --name=<value> or --name <value>, a flag turns
 off as --no-<flag>, and -- ends the options.
 
+Each failure is printed the moment it happens, with a log file that has its
+errors and output. For fast feedback, read the output while the tests run and
+start on the first failure, long before the slowest test ends.
+
+While you work on the code, or to run only some tests, use
+  hottest --skip-unchanged --isolation=test [paths...]
+It leaves out what still passes, runs the tests of a file in parallel and does
+not run failed tests a second time. When you are done, run
+  hottest --skip-unchanged
+once, which runs the tests of a file in order, like flutter test and CI.
+
 Select tests
   -n, --name=<text>             Only tests whose name contains the text.
   --exclude=<file>[,<file>]     Leave out these test files.
@@ -34,9 +45,14 @@ Select tests
   --shard-index=<i>             and run shard i, from 0.
   --test-randomize-ordering-seed=<n|random>
                                 Shuffle the tests with this seed.
+  --skip-unchanged              Reuse passed and skipped tests in unchanged files.
+                                Failed and flaky tests always run again.
+                                Not with --coverage, --total-shards or a seed.
 
 Run
   --watch                       Keep running: hot reload saved files and rerun.
+                                In a pipe or file, each run ends with a line
+                                that says done.
   -j, --workers=<n>             Maximum workers. Low memory can reduce this.
                                 Default starts at 3 per 4 cores and adapts.
                                 Watch mode aims for 80% of the CPU.
@@ -62,10 +78,12 @@ Report
   --verbose                     Print where the time went.
   --coverage                    Write coverage/lcov.info.
   --coverage-path=<path>        Write the coverage there instead.
-  --live=<timeline|workers|log> Show worker progress with a rolling test timeline
+  --live=<timeline|workers|log> Show worker progress with their latest tests
                                 (default) or without, in interactive terminals.
-                                log prints the plain log of CI and pipes, a line
-                                per second, failures, scaling and slow tests.
+                                log prints the long log of CI, with a line per
+                                second, full errors, scaling and slow tests.
+                                With --watch, or in a pipe or file, a short log
+                                links to the full errors.
   --timeline                    Write build/hottest/timeline.html with test spans,
                                 worker CPU and memory. Refreshes on watch runs.
   --timeline-path=<path>        Write the timeline there instead.
