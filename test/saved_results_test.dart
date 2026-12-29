@@ -488,12 +488,17 @@ Future<String> run() => $call;
   {"name": "app", "dependencies": ["dep"], "devDependencies": ["pinned", "other"]},
   {"name": "pinned", "dependencies": ["between"]},
   {"name": "between", "dependencies": ["dep"]},
-  {"name": "other", "dependencies": []},
+  {"name": "other", "version": "2.0.0", "dependencies": []},
   {"name": "dep", "dependencies": []}
 ]}''');
       final packages = PackageConfig([
-        for (final name in ['pinned', 'between', 'other', 'dep'])
-          (name: name, root: project.path('../$name'), lib: withSeparator(project.path('../$name/lib'))),
+        for (final (name, directory) in [
+          ('pinned', 'pinned'),
+          ('between', 'between'),
+          ('other', 'other-2.0.0'),
+          ('dep', 'dep'),
+        ])
+          (name: name, root: project.path('../$directory'), lib: withSeparator(project.path('../$directory/lib'))),
         (name: 'app', root: project.root.path, lib: withSeparator(project.path('lib'))),
       ]);
       bool isPinned(String path) => ['pinned', 'between', 'other'].any((it) => path.startsWith(project.path('../$it')));
@@ -501,10 +506,21 @@ Future<String> run() => $call;
         return unpinnedBelow(packages, project.file(graph), isPinned, project: project.root);
       }
 
-      String libOf(String name) => withSeparator(project.path('../$name/lib'));
+      String libOf(String name) {
+        return withSeparator(packages.packages.firstWhere((it) => it.name == name).lib);
+      }
+
       final known = below('graph.json');
       expect(known, {
         for (final name in ['pinned', 'between']) libOf(name): [libOf('dep')],
+      });
+      // Pub touches only the config when nothing in the graph changed.
+      project.file('graph.json').setLastModifiedSync(DateTime(2020));
+      expect(below('graph.json'), known);
+      project.write('old.json', project.file('graph.json').readAsStringSync().replaceAll('2.0.0', '1.0.0'));
+      expect(below('old.json'), {
+        ...known,
+        libOf('other'): [libOf('dep')],
       });
       // Without the project, which nothing would be left of.
       expect(below('missing.json'), {

@@ -455,8 +455,9 @@ bool isPinnedPath(String path, Sdk sdk) {
 /// package that depends on them, as with a path in `dependency_overrides`.
 /// Empty in most projects.
 ///
-/// A pinned package that is not in [graph], the `package_graph.json` of pub,
-/// can depend on all of them, but for the [project] itself, which would leave
+/// A pinned package that is not in [graph], the `package_graph.json` of pub, or
+/// there with another version, as an older pub does not write that file, can
+/// depend on all of them, but for the [project] itself, which would leave
 /// nothing to skip.
 Map<String, List<String>> unpinnedBelow(
   PackageConfig packages,
@@ -465,11 +466,22 @@ Map<String, List<String>> unpinnedBelow(
   required Directory project,
 }) {
   final dependencies = <String, List<String>>{};
+  final directories = {
+    for (final package in packages.packages)
+      if (isPinned(package.lib)) package.name: baseName(package.root),
+  };
   try {
     final json = jsonDecode(graph.readAsStringSync()) as Map<String, dynamic>;
     for (final package in (json['packages'] as List).cast<Map<String, dynamic>>()) {
+      final name = package['name'] as String;
+      // In the pub cache, like `path-1.9.0`. The time of the graph tells nothing,
+      // pub leaves it alone when only the package config needs a new one.
+      final directory = directories[name] ?? '';
+      if (directory.startsWith('$name-') && directory != '$name-${package['version']}') {
+        continue;
+      }
       // Not the dev dependencies, only the tests of the package need them.
-      dependencies[package['name'] as String] = List.from(package['dependencies'] as List);
+      dependencies[name] = List.from(package['dependencies'] as List);
     }
   } on Object {
     // Without the graph, or with half of one, none is known.
