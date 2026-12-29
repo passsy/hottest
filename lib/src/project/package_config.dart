@@ -4,18 +4,18 @@ import 'package:hottest/src/project/paths.dart';
 
 /// Where the packages of this project live, from its package config.
 class PackageConfig {
-  PackageConfig(this.packages);
+  PackageConfig(this.packages, {this.pubCache});
 
   factory PackageConfig.load() {
-    final file = File(packageConfigPath);
-    final json = jsonDecode(file.readAsStringSync()) as Map;
-    final packages = [
-      for (final package in (json['packages'] as List).cast<Map>())
+    final File file = File(packageConfigPath);
+    final Map<dynamic, dynamic> json = jsonDecode(file.readAsStringSync()) as Map<dynamic, dynamic>;
+    final List<({String name, String root, String lib})> packages = [
+      for (final Map<dynamic, dynamic> package in (json['packages'] as List).cast<Map<dynamic, dynamic>>())
         () {
           // A root URI without a trailing slash would lose its last segment
           // when resolving the library path against it.
-          final root = file.absolute.uri.resolve(withSlash(package['rootUri'] as String));
-          final lib = root.resolve(package['packageUri'] as String? ?? 'lib/');
+          final Uri root = file.absolute.uri.resolve(withSlash(package['rootUri'] as String));
+          final Uri lib = root.resolve(package['packageUri'] as String? ?? 'lib/');
           return (
             name: package['name'] as String,
             root: withoutSlash(root.toFilePath()),
@@ -23,11 +23,18 @@ class PackageConfig {
           );
         }(),
     ]..sort((a, b) => b.lib.length.compareTo(a.lib.length));
-    return PackageConfig(packages);
+    final String? cache = json['pubCache'] as String?;
+    return PackageConfig(
+      packages,
+      pubCache: cache == null || cache.isEmpty ? null : withoutSlash(file.absolute.uri.resolve(cache).toFilePath()),
+    );
   }
 
   /// Longest library path first, so a nested package wins.
   final List<({String name, String root, String lib})> packages;
+
+  /// The pub cache root recorded in the package config, if any.
+  final String? pubCache;
 
   late final Map<String, String> _libs = {for (final package in packages) package.name: package.lib};
 

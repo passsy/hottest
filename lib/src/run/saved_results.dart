@@ -50,24 +50,23 @@ class SavedResults {
     List<String> testFiles,
     Map<String, String>? testConfig,
   ) {
-    final root = sdk.flutterRoot;
-    final configs = {for (final file in testFiles) file: sdk.isFlutter ? configOf(file) : null};
-    final packageConfig = jsonDecode(File(packageConfigPath).readAsStringSync()) as Map<String, dynamic>;
-    bool isPinned(String path) => isPinnedPath(path, sdk);
-    final graph = File('${File(packageConfigPath).parent.path}/package_graph.json');
-    final below = unpinnedBelow(packages, graph, isPinned, project: Directory.current);
+    final Map<String, String?> configs = {
+      for (final String file in testFiles) file: sdk.isFlutter ? configOf(file) : null,
+    };
+    final Map<String, dynamic> packageConfig =
+        jsonDecode(File(packageConfigPath).readAsStringSync()) as Map<String, dynamic>;
+    bool isPinned(String path) => isPinnedPath(path, sdk, pubCache: packages.pubCache);
+    final File graph = File('${File(packageConfigPath).parent.path}/package_graph.json');
+    final Map<String, List<String>> below = unpinnedBelow(packages, graph, isPinned, project: Directory.current);
     // Without the time when pub wrote it.
-    final packagesHash = stableHash([Directory.current.path, jsonEncode(packageConfig['packages'])]);
+    final String packagesHash = stableHash([Directory.current.path, jsonEncode(packageConfig['packages'])]);
     return SavedResults(
         File('$outDir/results.json'),
         stableHash([
           _hottest,
           jsonEncode(testConfig),
           ...compileFlags(sdk, options),
-          fileStamp(File(sdk.dart)),
-          // A new Flutter can come with the same Dart.
-          if (root != null)
-            for (final file in ['version', 'bin/cache/flutter.version.json']) '${digestOfFile('$root/$file')}',
+          ...sdkKey(sdk),
           options.isolation.name,
           '${options.seed}',
           '${options.isolateFonts} ${options.allowNetwork} ${options.dartFlags}',
@@ -76,13 +75,13 @@ class SavedResults {
           ...options.excludeTags,
           Platform.environment['PATH'] ?? '',
           packagesHash,
-          for (final path in ['pubspec.yaml', ?nativeAssetsFile?.path]) '${digestOfFile(realPath(path))}',
+          for (final String path in ['pubspec.yaml', ?nativeAssetsFile?.path]) '${digestOfFile(realPath(path))}',
           // A build hook writes a new library to the same path.
-          for (final path in _nativeLibraries()) '${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
+          for (final String path in _nativeLibraries()) '${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
         ]),
         stableHash([packagesHash, jsonEncode(below)]),
         sources: SourceHashes(packages, isPinned, below: below),
-        roots: _readRoots(sdk, packages),
+        roots: _readRoots(packages, isPinned),
         configs: configs,
       )
       ..refreshAssets()
@@ -205,9 +204,11 @@ class SavedResults {
 
   /// Keeps the results of a run that started at [runStart], where the tests
   /// were declared from [declareStart] on: the [results] of the tests [names],
-  /// by their index. A flaky one counts as failed, it runs again. Nothing is
-  /// kept of the [uncertain] files, which did not load or failed as a whole. A
-  /// run that [isStopped] says nothing about files without a result.
+  /// by their index. [files] are the loaded test files that ran, so ones with
+  /// no selected tests (e.g. excluded by tags) are recorded too. A flaky one
+  /// counts as failed, it runs again. Nothing is kept of the [uncertain] files,
+  /// which did not load or failed as a whole. A run that [isStopped] says
+  /// nothing about files without a result.
   void record({
     required List<String> names,
     required Map<int, TestResult> results,
@@ -215,24 +216,34 @@ class SavedResults {
     required FileReads reads,
     required DateTime runStart,
     required DateTime declareStart,
+    Iterable<String> files = const [],
     bool isStopped = false,
   }) {
     if (!sources.isSettled) {
       // The tests ran with other sources than the hashes tell.
       return;
     }
-    final outcomes = {for (final MapEntry(:key, :value) in results.entries) names[key]: value.outcome};
-    final seen = <String>{};
-    final now = _ReadHashes(roots, notAfter: runStart.subtract(fileTimeLag));
-    final lock = _lock();
+    final Map<String, TestOutcome> outcomes = {
+      for (final MapEntry(:key, :value) in results.entries) names[key]: value.outcome,
+    };
+    final Set<String> seen = <String>{};
+    final _ReadHashes now = _ReadHashes(roots, notAfter: runStart.subtract(fileTimeLag));
+    final RandomAccessFile? lock = _lock();
     try {
+      final Map<String, Set<String>> declared = {for (final String file in files) file: <String>{}};
+      for (final String name in names) {
+        (declared[splitTestName(name).$1] ??= <String>{}).add(name);
+      }
+      if (isStopped) {
+        declared.removeWhere((_, Set<String> tests) => !tests.any(outcomes.containsKey));
+      }
       _record(
-        declared: _testsByFile(names)..removeWhere((_, tests) => isStopped && !tests.any(outcomes.containsKey)),
+        declared: declared,
         results: outcomes,
         uncertain: {
           ...uncertain,
           // Of two tests with the same name, only one result would count.
-          for (final name in names)
+          for (final String name in names)
             if (!seen.add(name)) splitTestName(name).$1,
         },
         reads: reads,
@@ -274,8 +285,8 @@ class SavedResults {
         forget(file);
         continue;
       }
-      final runs = _runs[file] ??= [];
-      if (ran.isEmpty && runs.any((it) => it.fingerprint == fingerprint)) {
+      final List<_Run> runs = _runs[file] ??= [];
+      if (ran.isEmpty && runs.any((it) => _isCurrent(it, fingerprint, before))) {
         // None of its tests ran.
         continue;
       }
@@ -308,8 +319,8 @@ class SavedResults {
             failed.add(name);
         }
       }
-      final others = runs.where((it) {
-        if (it.ran.isEmpty) {
+      final Iterable<_Run> others = runs.where((it) {
+        if (it.ran.isEmpty && it.tests.isNotEmpty) {
           return false;
         }
         if (!_isCurrent(it, fingerprint, before)) {
@@ -447,12 +458,38 @@ final _hostedPackage = RegExp(r'[/\\]hosted[/\\][^/\\]+[/\\][^/\\]+-\d+\.\d+\.\d
 
 String _absolute(String path) => File(path).absolute.uri.toFilePath();
 
+/// What identifies the SDK version in the run key.
+List<String> sdkKey(Sdk sdk) {
+  final String? root = sdk.flutterRoot;
+  return [
+    fileStamp(File(sdk.dart)),
+    // A new Flutter can come with the same Dart.
+    if (root != null)
+      for (final String file in ['version', 'bin/cache/flutter.version.json'])
+        '${digestOfFile(realPath('$root/$file'))}',
+  ];
+}
+
 /// Whether [path] never changes: in the pub cache or the Flutter SDK.
-bool isPinnedPath(String path, Sdk sdk) {
-  // Also when that is a package of the Flutter SDK.
-  final isInProject = path.startsWith(withSeparator(Directory.current.path));
-  return !isInProject &&
-      (path.contains(_hostedPackage) || (sdk.flutterRoot != null && path.startsWith(withSeparator(sdk.flutterRoot!))));
+bool isPinnedPath(String path, Sdk sdk, {String? project, String? pubCache}) {
+  final String projectRoot = withSeparator(project ?? Directory.current.path);
+  final String? flutterRoot = sdk.flutterRoot == null ? null : withSeparator(sdk.flutterRoot!);
+  final bool isInProject = path.startsWith(projectRoot);
+  if (flutterRoot != null && path.startsWith(flutterRoot)) {
+    // Also inside the project (like .flutter), unless running tests of a
+    // package inside the SDK itself.
+    return !isInProject || (flutterRoot.startsWith(projectRoot) && flutterRoot != projectRoot);
+  }
+  if (!isInProject) {
+    return path.contains(_hostedPackage);
+  }
+  if (pubCache != null) {
+    final String cacheRoot = withSeparator(pubCache);
+    if (cacheRoot.startsWith(projectRoot) && cacheRoot != projectRoot && path.startsWith(cacheRoot)) {
+      return _hostedPackage.matchAsPrefix(path, cacheRoot.length - 1) != null;
+    }
+  }
+  return false;
 }
 
 /// The `lib/` of the packages that can change, by the `lib/` of each pinned
@@ -524,11 +561,11 @@ Map<String, List<String>> unpinnedBelow(
 
 /// The project and its path dependencies, where the files that tests read
 /// count, also by their paths without symlinks.
-List<String> _readRoots(Sdk sdk, PackageConfig packages) => {
-  for (final root in [
+List<String> _readRoots(PackageConfig packages, bool Function(String path) isPinned) => {
+  for (final String root in [
     Directory.current.path,
     for (final package in packages.packages)
-      if (!isPinnedPath(withSeparator(package.root), sdk)) package.root,
+      if (!isPinned(withSeparator(package.root))) package.root,
   ]) ...[root, realPath(root)],
 }.toList();
 
@@ -716,15 +753,6 @@ class _ReadHashes {
     }
     return stableHash(entries..sort());
   }
-}
-
-/// The tests of each file, by the [names] of all tests.
-Map<String, Set<String>> _testsByFile(Iterable<String> names) {
-  final byFile = <String, Set<String>>{};
-  for (final name in names) {
-    (byFile[splitTestName(name).$1] ??= {}).add(name);
-  }
-  return byFile;
 }
 
 /// A Dart file: when it was read, the hash of its path and content, what it
@@ -934,14 +962,15 @@ class SourceHashes {
             continue;
           }
           path = realPath(path);
-          // Like the plugins of a Flutter project and .fvm/flutter_sdk.
-          if (_isPinned(isDirectory ? withSeparator(path) : path) || File('$path/bin/flutter').existsSync()) {
+          if (_isSkipped(path, isDirectory: isDirectory)) {
             continue;
           }
           if (!_isIn(_roots, path)) {
             return null;
           }
           files.add('${entity.path} -> $path');
+        } else if (_isSkipped(path, isDirectory: isDirectory)) {
+          continue;
         }
         if (isDirectory) {
           if (visited.add(path)) {
@@ -953,6 +982,22 @@ class SourceHashes {
       }
     }
     return files;
+  }
+
+  /// Whether [path] stays out of the fallback scan for started programs: pinned
+  /// packages, Flutter or Dart SDKs, and linked git worktrees that hold neither
+  /// the project nor a path dependency.
+  bool _isSkipped(String path, {required bool isDirectory}) {
+    if (_isPinned(isDirectory ? withSeparator(path) : path)) {
+      return true;
+    }
+    if (!isDirectory) {
+      return false;
+    }
+    if (_isSdk(path)) {
+      return true;
+    }
+    return _isLinkedWorktree(path) && !_roots.any((String root) => _isIn([realPath(path)], root));
   }
 
   _Source _read(String path) {
@@ -989,7 +1034,7 @@ class SourceHashes {
       stamp: stamp,
       hash: _hash(bytes, _hash(utf8.encode(path))),
       imports: _importsOf(path, text),
-      namedTests: {for (final it in _testName.allMatches(text)) it[0]!}.toList(),
+      namedTests: namedTestsIn(text),
       startsProgram: startsDartProgram(text),
       isUnknown: _startsIsolate.hasMatch(text),
       isRecent: isRecent,
@@ -1007,8 +1052,6 @@ class SourceHashes {
 
   /// Consumes only the first quote, an apostrophe in a comment hides nothing.
   static final _string = RegExp(r'''(['"])(?=([^'"\n]+)\1)''');
-
-  static final _testName = RegExp(r'[\w.-]+_test\.dart\b');
 
   List<String> _importsOf(String path, String source) {
     final base = File(path).uri;
@@ -1091,4 +1134,38 @@ int _hash(List<int> bytes, [int seed = 0x14650fb0739d0383]) {
 /// Whether [path] is one of [roots] or below it.
 bool _isIn(Iterable<String> roots, String path) => roots.any((it) => path == it || path.startsWith(withSeparator(it)));
 
-final _startsIsolate = RegExp(r'\bIsolate\s*\.\s*run\b|\bcompute\s*[<(]');
+final RegExp _startsIsolate = RegExp(r'\bIsolate\s*\.\s*run\b|\bcompute\s*[<(]');
+
+final RegExp _testName = RegExp(r'(?<![\w.-])[\w.-]+_test\.dart\b');
+
+/// Test file names mentioned in [text], like `foo_test.dart`.
+List<String> namedTestsIn(String text) {
+  if (!text.contains('_test.dart')) {
+    return const [];
+  }
+  return {for (final RegExpMatch match in _testName.allMatches(text)) match[0]!}.toList();
+}
+
+bool _isSdk(String directory) => File('$directory/bin/flutter').existsSync() || isDartSdk(directory);
+
+final RegExp _worktreeGitDir = RegExp(r'(?:^|[/\\])worktrees[/\\][^/\\]+[/\\]?$');
+final RegExp _moduleGitDir = RegExp(r'(?:^|[/\\])modules[/\\]');
+
+/// Whether [directory] is a linked git worktree, whose `.git` file points into
+/// a `worktrees/` directory. Submodules point into `modules/` instead.
+bool _isLinkedWorktree(String directory) {
+  final File git = File('$directory/.git');
+  if (git.statSync().type != FileSystemEntityType.file) {
+    return false;
+  }
+  try {
+    final String content = git.readAsStringSync().trim();
+    if (!content.startsWith('gitdir:')) {
+      return false;
+    }
+    final String target = content.substring('gitdir:'.length).trim();
+    return _worktreeGitDir.hasMatch(target) && !_moduleGitDir.hasMatch(target);
+  } on FileSystemException {
+    return false;
+  }
+}

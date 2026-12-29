@@ -10,6 +10,7 @@ import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/saved_results.dart';
+import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:test/test.dart';
 
@@ -118,12 +119,333 @@ class TestProcess {
     expect(project.check().files, isEmpty);
   }, testOn: '!windows');
 
-  test('only a package in the pub cache never changes', () {
-    final sdk = Sdk.dart(dartSdkOfHottest());
+  test('a started program skips real Flutter and Dart SDK directories inside the project', () {
+    final _Project project = _project(_startsProgram);
+    project
+      ..write('.flutter/bin/flutter', '')
+      ..write('.flutter/packages/flutter/lib/material.dart', '1')
+      ..write('dart-sdk/version', '3.12.0')
+      ..write('dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot', '')
+      ..write('dart-sdk/lib/core/core.dart', '1')
+      ..record(project.load(), {0: _pass});
+    expect(project.check().files, [_file]);
+    project
+      ..write('.flutter/packages/flutter/lib/material.dart', '2')
+      ..write('dart-sdk/lib/core/core.dart', '2');
+    expect(project.check().files, [_file]);
+  });
+
+  test(
+    'a started program ignores linked git worktrees unless they hold a root, but keeps vendored repos and imports',
+    () {
+      final _Project project = _project(_startsProgram);
+      project
+        ..write('.claude/worktrees/w1/.git', 'gitdir: /repo/.git/worktrees/w1\n')
+        ..write('.claude/worktrees/w1/lib/other.dart', '1')
+        ..write('.claude/worktrees/dep-wt/.git', 'gitdir: /repo/.git/worktrees/dep-wt\n')
+        ..write('.claude/worktrees/dep-wt/pkg/lib/dep.dart', '1')
+        ..write('vendor/repo/.git/HEAD', 'ref: refs/heads/main\n')
+        ..write('vendor/repo/lib/v.dart', '1')
+        ..write('sub/.git', 'gitdir: ../.git/modules/sub\n')
+        ..write('sub/lib/s.dart', '1');
+      final PackageConfig packages = PackageConfig([
+        (
+          name: 'dep',
+          root: project.path('.claude/worktrees/dep-wt/pkg'),
+          lib: withSeparator(project.path('.claude/worktrees/dep-wt/pkg/lib')),
+        ),
+        (name: 'app', root: project.root.path, lib: project.path('lib/')),
+      ]);
+      SavedResults load() {
+        final SourceHashes sources = SourceHashes(packages, (_) => false, project: project.root);
+        final SavedResults saved = SavedResults(
+          project.results,
+          'key',
+          'packages',
+          sources: sources,
+          roots: [project.root.path],
+          configs: const {},
+        )..refresh([project.file(_file).absolute.path]);
+        saved.sources.settle();
+        return saved;
+      }
+
+      project.record(load(), {0: _pass});
+      expect(load().check([_file], null).files, [_file]);
+
+      // Unrelated linked worktree does not invalidate.
+      project.write('.claude/worktrees/w1/lib/other.dart', '2');
+      expect(load().check([_file], null).files, [_file]);
+
+      // Path dependency inside a linked worktree invalidates.
+      project.write('.claude/worktrees/dep-wt/pkg/lib/dep.dart', '2');
+      expect(load().check([_file], null).files, isEmpty);
+      project.record(load(), {0: _pass});
+
+      // Vendored repo (.git directory) invalidates.
+      project.write('vendor/repo/lib/v.dart', '2');
+      expect(load().check([_file], null).files, isEmpty);
+      project.record(load(), {0: _pass});
+
+      // Git submodule (.git file pointing to modules/) invalidates.
+      project.write('sub/lib/s.dart', '2');
+      expect(load().check([_file], null).files, isEmpty);
+      project.record(load(), {0: _pass});
+
+      // Explicit import into a linked worktree is still followed.
+      project
+        ..write(_file, "import '.claude/worktrees/w1/lib/other.dart';\n$_startsProgram")
+        ..record(load(), {0: _pass});
+      expect(load().check([_file], null).files, [_file]);
+      project.write('.claude/worktrees/w1/lib/other.dart', '3');
+      expect(load().check([_file], null).files, isEmpty);
+    },
+  );
+
+  test('a project that is itself a linked git worktree still scans its own sources', () {
+    final _Project project = _project(_startsProgram);
+    project
+      ..write('.git', 'gitdir: /repo/.git/worktrees/current\n')
+      ..write('bin/tool.dart', '1')
+      ..write('.claude/worktrees/other/.git', 'gitdir: /repo/.git/worktrees/other\n')
+      ..write('.claude/worktrees/other/bin/tool.dart', '1')
+      ..record(project.load(), {0: _pass});
+    expect(project.check().files, [_file]);
+    project.write('.claude/worktrees/other/bin/tool.dart', '2');
+    expect(project.check().files, [_file]);
+    project.write('bin/tool.dart', '2');
+    expect(project.check().files, isEmpty);
+  });
+
+  test('only a package in the pub cache or active Flutter SDK never changes', () {
+    final Sdk dartSdk = Sdk.dart(dartSdkOfHottest());
     String path(String it) => File(it).absolute.uri.toFilePath();
-    expect(isPinnedPath(path('../hosted/pub.dev/it-1.2.0/lib/it.dart'), sdk), isTrue);
-    expect(isPinnedPath(path('lib/hosted/pub.dev/it-1.2.0/it.dart'), sdk), isFalse);
-    expect(isPinnedPath(path('../dep/lib/hosted/pub.dev/it.dart'), sdk), isFalse);
+    expect(isPinnedPath(path('../hosted/pub.dev/it-1.2.0/lib/it.dart'), dartSdk), isTrue);
+    expect(isPinnedPath(path('lib/hosted/pub.dev/it-1.2.0/it.dart'), dartSdk), isFalse);
+    expect(isPinnedPath(path('../dep/lib/hosted/pub.dev/it.dart'), dartSdk), isFalse);
+
+    final _Project project = _project();
+    // Active Flutter SDK inside the project is pinned, while project sources stay editable.
+    final Sdk localFlutter = Sdk.flutter(project.path('.flutter'));
+    expect(
+      isPinnedPath(
+        project.path('.flutter/packages/flutter/lib/material.dart'),
+        localFlutter,
+        project: project.root.path,
+      ),
+      isTrue,
+    );
+    expect(isPinnedPath(project.path('lib/app.dart'), localFlutter, project: project.root.path), isFalse);
+
+    // A project inside a Flutter SDK keeps its own sources editable, while sibling SDK packages stay pinned.
+    final Sdk parentFlutter = Sdk.flutter(project.root.path);
+    final String sdkPackage = project.path('packages/flutter');
+    expect(
+      isPinnedPath(project.path('packages/flutter/lib/material.dart'), parentFlutter, project: sdkPackage),
+      isFalse,
+    );
+    expect(
+      isPinnedPath(project.path('packages/flutter_test/lib/flutter_test.dart'), parentFlutter, project: sdkPackage),
+      isTrue,
+    );
+
+    // A configured project-local pub cache pins its hosted packages, without blanket .pub-cache exclusion.
+    final String cache = project.path('.pub-cache');
+    expect(
+      isPinnedPath(
+        project.path('.pub-cache/hosted/pub.dev/path-1.9.0/lib/path.dart'),
+        dartSdk,
+        project: project.root.path,
+        pubCache: cache,
+      ),
+      isTrue,
+    );
+    expect(
+      isPinnedPath(
+        project.path('.pub-cache/hosted/pub.dev/path-1.9.0/lib/path.dart'),
+        dartSdk,
+        project: project.root.path,
+      ),
+      isFalse,
+    );
+    expect(
+      isPinnedPath(
+        project.path('lib/hosted/pub.dev/it-1.2.0/it.dart'),
+        dartSdk,
+        project: project.root.path,
+        pubCache: cache,
+      ),
+      isFalse,
+    );
+  });
+
+  test('a changed project-local Flutter SDK version invalidates saved results', () {
+    final _Project project = _project("import 'package:flutter/material.dart';");
+    project
+      ..write('.flutter/bin/flutter', '')
+      ..write('.flutter/version', '3.29.0')
+      ..write('.flutter/bin/cache/flutter.version.json', '{"frameworkVersion":"3.29.0"}')
+      ..write('.flutter/bin/cache/dart-sdk/bin/dart${Platform.isWindows ? '.exe' : ''}', 'dart')
+      ..write('.flutter/packages/flutter/lib/material.dart', 'const v = 1;');
+    final Sdk sdk = Sdk.flutter(project.path('.flutter'));
+    final PackageConfig packages = PackageConfig([
+      (
+        name: 'flutter',
+        root: project.path('.flutter/packages/flutter'),
+        lib: withSeparator(project.path('.flutter/packages/flutter/lib')),
+      ),
+      (name: 'app', root: project.root.path, lib: project.path('lib/')),
+    ]);
+    SavedResults load() {
+      bool isPinned(String path) => isPinnedPath(path, sdk, project: project.root.path);
+      final SourceHashes sources = SourceHashes(packages, isPinned, project: project.root);
+      final SavedResults saved = SavedResults(
+        project.results,
+        sdkKey(sdk).join('|'),
+        'packages',
+        sources: sources,
+        roots: [project.root.path],
+        configs: const {},
+      )..refresh([project.file(_file).absolute.path]);
+      saved.sources.settle();
+      return saved;
+    }
+
+    project.record(load(), {0: _pass});
+    expect(load().check([_file], null).files, [_file]);
+
+    // Pinned SDK source edits are ignored while the SDK version stays the same.
+    project.write('.flutter/packages/flutter/lib/material.dart', 'const v = 2;');
+    expect(load().check([_file], null).files, [_file]);
+
+    // Updating the Flutter SDK version invalidates the saved result.
+    project.write('.flutter/version', '3.30.0');
+    expect(load().check([_file], null).files, isEmpty);
+  });
+
+  test('a started program skips hosted packages in the configured project-local pub cache', () {
+    final _Project project = _project(_startsProgram);
+    project
+      ..write('.pub-cache/hosted/pub.dev/path-1.9.0/lib/path.dart', '1')
+      ..write('other_cache/hosted/pub.dev/path-1.9.0/lib/path.dart', '1');
+    final Sdk sdk = Sdk.dart(dartSdkOfHottest());
+    final String cache = project.path('.pub-cache');
+    SavedResults load() {
+      bool isPinned(String path) => isPinnedPath(path, sdk, project: project.root.path, pubCache: cache);
+      final SourceHashes sources = SourceHashes(PackageConfig([]), isPinned, project: project.root);
+      final SavedResults saved = SavedResults(
+        project.results,
+        'key',
+        'packages',
+        sources: sources,
+        roots: [project.root.path],
+        configs: const {},
+      )..refresh([project.file(_file).absolute.path]);
+      saved.sources.settle();
+      return saved;
+    }
+
+    project.record(load(), {0: _pass});
+    expect(load().check([_file], null).files, [_file]);
+    project.write('.pub-cache/hosted/pub.dev/path-1.9.0/lib/path.dart', '2');
+    expect(load().check([_file], null).files, [_file]);
+    project.write('other_cache/hosted/pub.dev/path-1.9.0/lib/path.dart', '2');
+    expect(load().check([_file], null).files, isEmpty);
+  });
+
+  test('namedTestsIn finds test file names with paths, dots, hyphens, and underscores', () {
+    expect(namedTestsIn('no test files here'), isEmpty);
+    expect(namedTestsIn("'_test.dart' and foo_test.dartx"), isEmpty);
+    expect(namedTestsIn("run('test/a_test.dart', 'my-pkg.v2_test.dart', \"sub/a_test.dart\", b.1-c_test.dart)"), [
+      'a_test.dart',
+      'my-pkg.v2_test.dart',
+      'b.1-c_test.dart',
+    ]);
+  });
+
+  test('a file loaded with no selected tests is saved, unless failed, stopped, or unrun', () {
+    final _Project project = _project();
+    SavedResults loadWithKey(String key) {
+      final SavedResults saved = SavedResults(
+        project.results,
+        key,
+        'packages',
+        sources: project.sources,
+        roots: [project.root.path],
+        configs: const {},
+      )..refresh([project.file(_file).absolute.path]);
+      saved.sources.settle();
+      return saved;
+    }
+
+    // A failed declaration (uncertain) is never saved as an empty success.
+    final DateTime now = DateTime.now();
+    loadWithKey('excluded').record(
+      names: const [],
+      results: const {},
+      uncertain: const {_file},
+      reads: FileReads([project.root.path]),
+      runStart: now,
+      declareStart: now,
+      files: const [_file],
+    );
+    expect(loadWithKey('excluded').check([_file], null).files, isEmpty);
+
+    // A stopped run never saves a file with no results.
+    loadWithKey('excluded').record(
+      names: const [],
+      results: const {},
+      uncertain: const {},
+      reads: FileReads([project.root.path]),
+      runStart: now,
+      declareStart: now,
+      files: const [_file],
+      isStopped: true,
+    );
+    expect(loadWithKey('excluded').check([_file], null).files, isEmpty);
+
+    // A file that did not run (omitted from files) is not saved.
+    loadWithKey('excluded').record(
+      names: const [],
+      results: const {},
+      uncertain: const {},
+      reads: FileReads([project.root.path]),
+      runStart: now,
+      declareStart: now,
+    );
+    expect(loadWithKey('excluded').check([_file], null).files, isEmpty);
+
+    // Loaded with zero tests (e.g. all excluded by --exclude-tags): second run skips it.
+    loadWithKey('excluded').record(
+      names: const [],
+      results: const {},
+      uncertain: const {},
+      reads: FileReads([project.root.path]),
+      runStart: now,
+      declareStart: now,
+      files: const [_file],
+    );
+    expect(loadWithKey('excluded').check([_file], null).files, [_file]);
+
+    // Without the exclusion (different key), the file runs.
+    expect(loadWithKey('all').check([_file], null).files, isEmpty);
+
+    // A later declaration failure forgets the earlier empty pass.
+    loadWithKey('excluded').record(
+      names: const [],
+      results: const {},
+      uncertain: const {_file},
+      reads: FileReads([project.root.path]),
+      runStart: now,
+      declareStart: now,
+    );
+    expect(loadWithKey('excluded').check([_file], null).files, isEmpty);
+  });
+
+  test('a changed dependency-override lib directory has a non-empty name', () {
+    final String libPath = withSeparator('/tmp/pinned/lib');
+    expect(baseName(withoutSlash(libPath)), 'lib');
+    expect(formatChangedNames([libPath].map((String path) => baseName(withoutSlash(path)))), 'lib');
   });
 
   test('two tests of the same name have no result', () {

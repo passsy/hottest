@@ -271,6 +271,10 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       reads: reads!,
       runStart: runStart,
       declareStart: runStart,
+      files: [
+        for (final String file in testFiles)
+          if (!broken.containsKey(file)) file,
+      ],
       isStopped: isStopping,
     );
   }
@@ -491,9 +495,12 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     }
   }
   if (options.skipUnchanged) {
-    final changed = saved!.sources.changed();
+    final Set<String> changed = saved!.sources.changed();
     if (changed.isNotEmpty) {
-      stdout.writeln('${formatChangedNames(changed.map(baseName))} changed during the run, run again to test it.');
+      stdout.writeln(
+        '${formatChangedNames(changed.map((String path) => baseName(withoutSlash(path))))} '
+        'changed during the run, run again to test it.',
+      );
     }
   }
   return failed == 0 ? 0 : 1;
