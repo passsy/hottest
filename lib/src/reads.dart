@@ -56,12 +56,21 @@ final class ReadRecorder extends IOOverrides {
     : _isWindows = isWindows ?? Platform.isWindows,
       _windowsRoots = (isWindows ?? Platform.isWindows)
           ? [for (final root in _roots) root.replaceAll('/', r'\').toLowerCase()]
-          : const [] {
+          : const [],
+      _id = (_isolate, _nextId++) {
+    _recorders[_id] = WeakReference<ReadRecorder>(this);
+    _finalizer.attach(this, _id);
     _getDirectory = directories?.getCurrentDirectory ?? super.getCurrentDirectory;
     _setDirectory = directories?.setCurrentDirectory ?? super.setCurrentDirectory;
     resetDirectory();
   }
 
+  static final int _isolate = identityHashCode(_recorders);
+  static int _nextId = 0;
+  static final Map<(int, int), WeakReference<ReadRecorder>> _recorders = {};
+  static final Finalizer<(int, int)> _finalizer = Finalizer<(int, int)>(_recorders.remove);
+
+  final (int, int) _id;
   final List<String> _roots;
   late final Directory Function() _getDirectory;
   late final void Function(String) _setDirectory;
@@ -193,14 +202,19 @@ final class ReadRecorder extends IOOverrides {
   /// What was read since the last call, as absolute paths. When that is too
   /// much to tell, only what [isVisibleBelow] leaves out.
   ({List<(ReadKind, String)> reads, bool isComplete}) take() {
-    final inScope = {
-      for (final (kind, path, directory) in _reads)
-        for (final it in {
-          _normalized(directory ?? _workingDirectory, path),
-          _behindSymlink(directory ?? _workingDirectory, path),
-        })
-          if (it != null && isReadInScope(it, _roots)) (kind, it),
-    };
+    final Set<(ReadKind, String)> inScope = {};
+    for (final (ReadKind kind, String path, String? directory) in _reads) {
+      final String base = directory ?? _workingDirectory;
+      final String? normalized = _normalized(base, path);
+      if (normalized != null && isReadInScope(normalized, _roots)) {
+        inScope.add((kind, normalized));
+      }
+      for (final (ReadKind readKind, String resolved) in _behindSymlink(kind, base, path, normalized)) {
+        if (isReadInScope(resolved, _roots)) {
+          inScope.add((readKind, resolved));
+        }
+      }
+    }
     // Changed below other overrides, nobody knows which reads came after it.
     final directory = _currentDirectory();
     _incomplete |= directory != null && directory != _workingDirectory;
@@ -232,24 +246,77 @@ final class ReadRecorder extends IOOverrides {
     return hasSlash ? normalized.substring(0, normalized.length - 1) : normalized;
   }
 
-  /// Where [path] leads when a symlink is before a `..` in it. The OS follows
-  /// that symlink first, except on Windows, while [_normalized] drops it.
-  String? _behindSymlink(String directory, String path) {
-    final up = Platform.isWindows ? null : _upToLastParent.stringMatch(path);
+  /// Where [path] leads when a symlink is before a `..` in it, plus the
+  /// directories before `..` whose symlink target can change where it leads.
+  /// The OS follows that symlink first, except on Windows, while [_normalized]
+  /// drops it.
+  Iterable<(ReadKind, String)> _behindSymlink(ReadKind kind, String directory, String path, String? normalized) {
+    final String? up = Platform.isWindows ? null : _upToLastParent.stringMatch(path);
     if (up == null) {
-      return null;
+      return const [];
     }
+    final String full = up.startsWith('/') ? up : '$directory/$up';
+    final String parent;
     try {
-      final parent = super.createDirectory(up.startsWith('/') ? up : '$directory/$up').resolveSymbolicLinksSync();
-      return _normalized(directory, '$parent${path.substring(up.length)}');
+      parent = super.createDirectory(full).resolveSymbolicLinksSync();
     } on FileSystemException {
-      return null;
+      return const [];
     }
+    final String? target = _normalized(directory, '$parent${path.substring(up.length)}');
+    final List<(ReadKind, String)> result = [if (target != null) (kind, target)];
+    // Compare resolved parents so a symlink above the project (like /tmp) does
+    // not look like a symlink before `..` in a plain path such as `test/../x`.
+    final String? normalizedUp = _normalized(directory, up);
+    String? resolvedNormalized;
+    if (normalizedUp != null) {
+      try {
+        resolvedNormalized = super.createDirectory(normalizedUp).resolveSymbolicLinksSync();
+      } on FileSystemException {
+        resolvedNormalized = null;
+      }
+    }
+    if (target == null || target == normalized || parent == resolvedNormalized) {
+      // A symlink to a sibling directory resolves `dir/..` to the same parent
+      // as normalized, yet retargeting it later changes where `dir/..` leads.
+      if (full.endsWith('/..') && full.length > 3) {
+        final String before = full.substring(0, full.length - 3);
+        if (super.fseGetTypeSync(before, false) == FileSystemEntityType.link) {
+          result.add((ReadKind.path, before));
+        }
+      }
+      return result;
+    }
+    final List<String> segments = full.split('/');
+    String current = '';
+    bool hasSegment = false;
+    for (int i = 0; i < segments.length; i++) {
+      final String segment = segments[i];
+      if (segment.isEmpty || segment == '.') {
+        continue;
+      }
+      if (segment == '..') {
+        if (hasSegment) {
+          result.add((ReadKind.path, current));
+        }
+        if (i + 1 < segments.length) {
+          try {
+            current = super.createDirectory('$current/..').resolveSymbolicLinksSync();
+          } on FileSystemException {
+            break;
+          }
+          hasSegment = false;
+        }
+      } else {
+        current = '$current/$segment';
+        hasSegment = true;
+      }
+    }
+    return result;
   }
 
   static final _upToLastParent = RegExp(r'^(.*/)?\.\.(?=/|$)');
 
-  Directory _recording(Directory directory) => _RecordedDirectory(directory, this);
+  Directory _recording(Directory directory) => _RecordedDirectory(directory, _id);
 
   @override
   Directory createDirectory(String path) => _recording(super.createDirectory(path));
@@ -319,17 +386,38 @@ final class ReadRecorder extends IOOverrides {
     return super.statSync(path);
   }
 
+  bool _isInScope(String path) {
+    if (_isOutside(path)) {
+      return false;
+    }
+    final String? normalized = _normalized(_workingDirectory, path);
+    if (normalized != null && isReadInScope(normalized, _roots, isWindows: _isWindows)) {
+      return true;
+    }
+    for (final (_, String resolved) in _behindSymlink(ReadKind.path, _workingDirectory, path, normalized)) {
+      if (isReadInScope(resolved, _roots, isWindows: _isWindows)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _noteIdentical(String path1, String path2) {
+    // Content hashes can't tell whether two paths refer to the same file.
+    if (_isInScope(path1) || _isInScope(path2)) {
+      _incomplete = true;
+    }
+  }
+
   @override
   Future<bool> fseIdentical(String path1, String path2) {
-    note(ReadKind.path, path1);
-    note(ReadKind.path, path2);
+    _noteIdentical(path1, path2);
     return super.fseIdentical(path1, path2);
   }
 
   @override
   bool fseIdenticalSync(String path1, String path2) {
-    note(ReadKind.path, path1);
-    note(ReadKind.path, path2);
+    _noteIdentical(path1, path2);
     return super.fseIdenticalSync(path1, path2);
   }
 
@@ -347,18 +435,26 @@ final class ReadRecorder extends IOOverrides {
 }
 
 class _RecordedDirectory implements Directory {
-  _RecordedDirectory(this._directory, this._recorder);
+  _RecordedDirectory(this._directory, this._recorderId);
 
   final Directory _directory;
-  final ReadRecorder _recorder;
+  final (int, int) _recorderId;
 
-  void _noteList(bool recursive) => _recorder.note(recursive ? ReadKind.tree : ReadKind.list, path);
+  /// Looked up in this isolate so sending the directory to another isolate does
+  /// not carry the recorder (and its unsendable ports) with it.
+  ReadRecorder? get _recorder => ReadRecorder._recorders[_recorderId]?.target;
+
+  void _noteList(bool recursive) => _recorder?.note(recursive ? ReadKind.tree : ReadKind.list, path);
 
   FileSystemEntity _recording(FileSystemEntity entity) {
-    if (entity is Directory) {
-      return _recorder._recording(entity);
+    final ReadRecorder? recorder = _recorder;
+    if (recorder == null) {
+      return entity;
     }
-    _recorder._keepRelative(entity);
+    if (entity is Directory) {
+      return recorder._recording(entity);
+    }
+    recorder._keepRelative(entity);
     return entity;
   }
 
@@ -378,13 +474,13 @@ class _RecordedDirectory implements Directory {
 
   @override
   Future<bool> exists() {
-    _recorder.note(ReadKind.path, path);
+    _recorder?.note(ReadKind.path, path);
     return _directory.exists();
   }
 
   @override
   bool existsSync() {
-    _recorder.note(ReadKind.path, path);
+    _recorder?.note(ReadKind.path, path);
     return _directory.existsSync();
   }
 
@@ -441,13 +537,13 @@ class _RecordedDirectory implements Directory {
 
   @override
   Future<String> resolveSymbolicLinks() {
-    _recorder.note(ReadKind.path, path);
+    _recorder?.note(ReadKind.path, path);
     return _directory.resolveSymbolicLinks();
   }
 
   @override
   String resolveSymbolicLinksSync() {
-    _recorder.note(ReadKind.path, path);
+    _recorder?.note(ReadKind.path, path);
     return _directory.resolveSymbolicLinksSync();
   }
 

@@ -778,6 +778,45 @@ void main() => test('it', () {
     expect(next.tests, {'it': failed}, reason: next.combined);
   });
 
+  test('a plain run can send Directory.current and Directory to Isolate.run', () async {
+    final Fixture fixture = await _fixture();
+    fixture.write('test/isolate_dir_test.dart', '''
+import 'dart:io';
+import 'dart:isolate';
+import 'package:test/test.dart';
+
+final class _Holder {
+  _Holder(this.directory);
+  final Directory directory;
+}
+
+void main() {
+  test('sends directories across isolates', () async {
+    final Directory current = Directory.current;
+    final Directory sub = Directory('sub_for_isolate');
+    final _Holder holder = _Holder(current);
+    expect(await Isolate.run(() => current.existsSync()), isTrue);
+    final bool ok = await Isolate.run(() async {
+      final Directory created = await sub.create();
+      final Directory renamed = await created.rename('sub_moved');
+      final List<FileSystemEntity> entries = current.listSync();
+      final List<FileSystemEntity> streamed = await current.list().toList();
+      final bool hasParent = current.parent.path.isNotEmpty;
+      final bool hasAbsolute = current.absolute.path.isNotEmpty;
+      final bool holderExists = holder.directory.existsSync();
+      renamed.deleteSync();
+      return entries.isNotEmpty && streamed.isNotEmpty && hasParent && hasAbsolute && holderExists;
+    });
+    expect(ok, isTrue);
+  });
+}
+''');
+    // Drop CI so the plain run installs ReadRecorder just like a local run.
+    final RunOutcome run = await fixture.run(['--workers=1', 'test/isolate_dir_test.dart'], withoutCI: true);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests, {'sends directories across isolates': passed});
+  });
+
   test('a source that changed or is gone since the compile started is not compiled', () {
     final directory = Directory.systemTemp.createTempSync('hottest_compiled_');
     addTearDown(() => directory.deleteSync(recursive: true));

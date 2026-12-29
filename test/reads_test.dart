@@ -2,32 +2,124 @@
 library;
 
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('notes where the OS finds a path with .. behind a symlink', () {
-    final root = _tempDirectory();
+  test('notes where the OS finds a path with .. behind a symlink and the symlink itself', () {
+    final String root = _tempDirectory();
     Directory('$root/data/nested').createSync(recursive: true);
-    Directory('$root/fixtures').createSync();
+    Directory('$root/fixtures/plain').createSync(recursive: true);
+    Directory('$root/fixtures/child').createSync();
     Link('$root/fixtures/link').createSync('../data/nested');
-    final reads = _readsOf(root, () => File('$root/fixtures/link/../missing.json').existsSync());
+    Link('$root/fixtures/same_parent').createSync('child');
+
+    final List<(ReadKind, String)> reads = _readsOf(root, () {
+      File('$root/fixtures/link/../missing.json').existsSync();
+    });
     expect(reads, contains((ReadKind.path, '$root/data/missing.json')));
+    expect(reads, contains((ReadKind.path, '$root/fixtures/link')));
+
+    // A symlink to a child in the same directory resolves to the same parent,
+    // but retargeting it later still changes where `..` leads.
+    final List<(ReadKind, String)> sameParent = _readsOf(root, () {
+      File('$root/fixtures/same_parent/../missing.json').existsSync();
+    });
+    expect(sameParent, contains((ReadKind.path, '$root/fixtures/same_parent')));
+
+    // Plain directories before `..` must not be noted, even behind a symlinked root.
+    final String alias = _tempDirectory();
+    Link('$alias/proj').createSync(root);
+    final ReadRecorder aliasRecorder = ReadRecorder(['$alias/proj', root]);
+    IOOverrides.runWithIOOverrides(() {
+      File('$alias/proj/fixtures/plain/../missing.json').existsSync();
+    }, aliasRecorder);
+    final List<(ReadKind, String)> plainReads = aliasRecorder.take().reads;
+    expect(plainReads, isNot(contains((ReadKind.path, '$alias/proj/fixtures/plain'))));
+    expect(plainReads, isNot(contains((ReadKind.path, '$root/fixtures/plain'))));
   });
 
-  test('notes both paths compared by identical and identicalSync', () async {
-    final root = _tempDirectory();
-    final a = File('$root/a')..createSync();
-    final b = File('$root/b')..createSync();
-    final recorder = ReadRecorder([root]);
-    final expected = [(ReadKind.path, a.path), (ReadKind.path, b.path)];
+  test('marks reads incomplete for identical and identicalSync in scope, not outside', () async {
+    final String root = _tempDirectory();
+    final String outside = _tempDirectory();
+    final File a = File('$root/a')..createSync();
+    final File b = File('$root/b')..createSync();
+    final File extA = File('$outside/a')..createSync();
+    final File extB = File('$outside/b')..createSync();
+    final ReadRecorder recorder = ReadRecorder([root]);
     await IOOverrides.runWithIOOverrides(() async {
       expect(await FileSystemEntity.identical(a.path, b.path), isFalse);
-      expect(recorder.take().reads, expected);
+      final ({List<(ReadKind, String)> reads, bool isComplete}) bothAsync = recorder.take();
+      expect(bothAsync.isComplete, isFalse);
+      expect(bothAsync.reads, isEmpty);
+
       expect(FileSystemEntity.identicalSync(a.path, b.path), isFalse);
-      expect(recorder.take().reads, expected);
+      final ({List<(ReadKind, String)> reads, bool isComplete}) bothSync = recorder.take();
+      expect(bothSync.isComplete, isFalse);
+      expect(bothSync.reads, isEmpty);
+
+      expect(await FileSystemEntity.identical(a.path, extA.path), isFalse);
+      expect(recorder.take().isComplete, isFalse);
+      expect(FileSystemEntity.identicalSync(extA.path, b.path), isFalse);
+      expect(recorder.take().isComplete, isFalse);
+
+      expect(await FileSystemEntity.identical(extA.path, extB.path), isFalse);
+      expect(recorder.take().isComplete, isTrue);
+      expect(FileSystemEntity.identicalSync(extA.path, extB.path), isFalse);
+      expect(recorder.take().isComplete, isTrue);
+    }, recorder);
+  });
+
+  test('sends recorded directories to another isolate without carrying the recorder', () async {
+    final String root = _tempDirectory();
+    File('$root/item.txt').writeAsStringSync('ok');
+    final ReadRecorder recorder = _recorderWithPort(root);
+    final ReadRecorder otherRecorder = ReadRecorder([root]);
+
+    await IOOverrides.runWithIOOverrides(() async {
+      final Directory current = Directory.current;
+      final Directory dir = Directory(root);
+      final Directory toCreate = Directory('$root/created');
+      final _DirectoryBox box = _DirectoryBox(dir);
+
+      expect(await _existsInIsolate(current), isTrue);
+
+      final ({
+        bool exists,
+        int syncCount,
+        int asyncCount,
+        String parentPath,
+        String absolutePath,
+        bool renamedExists,
+        bool boxExists,
+      })
+      result = await _exerciseDirectoryInIsolate(dir, toCreate, '$root/moved', box);
+      expect(result.exists, isTrue);
+      expect(result.syncCount, greaterThanOrEqualTo(1));
+      expect(result.asyncCount, greaterThanOrEqualTo(1));
+      expect(result.parentPath, Directory(root).parent.path);
+      expect(result.absolutePath, Directory(root).absolute.path);
+      expect(result.renamedExists, isTrue);
+      expect(result.boxExists, isTrue);
+
+      // Nothing ran in this isolate yet, so nothing was recorded from the other isolate.
+      expect(recorder.take().reads, isEmpty);
+
+      // Recording in this isolate stays the same, including below zone IOOverrides.
+      IOOverrides.runZoned(() {
+        expect(dir.existsSync(), isTrue);
+      });
+      expect(recorder.take().reads, contains((ReadKind.path, root)));
+      expect(otherRecorder.take().reads, isEmpty);
+
+      // A second recorder in the same isolate records independently.
+      final Directory otherDir = otherRecorder.createDirectory(root);
+      expect(otherDir.existsSync(), isTrue);
+      expect(otherRecorder.take().reads, contains((ReadKind.path, root)));
+      expect(recorder.take().reads, isEmpty);
     }, recorder);
   });
 
@@ -342,6 +434,55 @@ final class _Directories extends IOOverrides {
     }
     _current = directory;
   }
+}
+
+ReadRecorder _recorderWithPort(String root) {
+  final ReceivePort port = ReceivePort();
+  addTearDown(port.close);
+  return ReadRecorder([root])
+    ..onFile = (String path) {
+      // Keep the unsendable ReceivePort captured in onFile, as worker.dart does.
+      port.sendPort;
+      return true;
+    };
+}
+
+Future<bool> _existsInIsolate(Directory directory) => Isolate.run(() => directory.existsSync());
+
+Future<
+  ({
+    bool exists,
+    int syncCount,
+    int asyncCount,
+    String parentPath,
+    String absolutePath,
+    bool renamedExists,
+    bool boxExists,
+  })
+>
+_exerciseDirectoryInIsolate(Directory dir, Directory toCreate, String movedPath, _DirectoryBox box) {
+  return Isolate.run(() async {
+    final bool exists = dir.existsSync();
+    final List<FileSystemEntity> syncEntries = dir.listSync();
+    final List<FileSystemEntity> asyncEntries = await dir.list().toList();
+    final Directory created = await toCreate.create();
+    final Directory renamed = await created.rename(movedPath);
+    return (
+      exists: exists,
+      syncCount: syncEntries.length,
+      asyncCount: asyncEntries.length,
+      parentPath: dir.parent.path,
+      absolutePath: dir.absolute.path,
+      renamedExists: renamed.existsSync(),
+      boxExists: box.directory.existsSync(),
+    );
+  });
+}
+
+final class _DirectoryBox {
+  _DirectoryBox(this.directory);
+
+  final Directory directory;
 }
 
 String _tempDirectory() {

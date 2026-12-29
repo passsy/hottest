@@ -308,13 +308,22 @@ void main() => test('none', () {
 
   /// Runs hottest once with a JSON file reporter and parses every test
   /// outcome by name.
-  Future<RunOutcome> run(List<String> args, {Map<String, String> extraEnvironment = const {}}) async {
+  Future<RunOutcome> run(
+    List<String> args, {
+    Map<String, String> extraEnvironment = const {},
+    bool withoutCI = false,
+  }) async {
     final report = File('$root/report_${DateTime.now().microsecondsSinceEpoch}.json');
+    final Map<String, String> env = {...environment, ...extraEnvironment};
+    if (withoutCI) {
+      env.remove('CI');
+    }
     final result = await Process.run(
       Platform.resolvedExecutable,
       _command(['--file-reporter=json:${report.path}', ...args]),
       workingDirectory: root,
-      environment: {...environment, ...extraEnvironment},
+      environment: env,
+      includeParentEnvironment: !withoutCI,
       // hottest prints UTF-8, like ⚠, which the code page of Windows garbles.
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
