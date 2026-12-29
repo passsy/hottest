@@ -4,7 +4,6 @@ import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
-import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 
@@ -37,10 +36,10 @@ class FailureLogs {
     _deleteLogs((_) => true);
   }
 
-  /// Removes any failure and recheck logs for the test [fullName], the one at
+  /// Removes any failure and recheck logs for the test [test], the one at
   /// [occurrence] of those with that name, see [nameOccurrences].
-  void clearTest(String fullName, {int occurrence = 0}) {
-    final base = _testBaseName(fullName, occurrence);
+  void clearTest(Declaration test, {int occurrence = 0}) {
+    final base = _testBaseName(test, occurrence);
     _deleteQuietly(File('$directory/$base.log'));
     _deleteQuietly(File('$directory/$base.recheck.log'));
   }
@@ -56,13 +55,13 @@ class FailureLogs {
   }
 
   /// Deletes log files that do not belong to any currently declared test in
-  /// [names] (e.g. after a test was renamed or removed in `--watch`).
-  void retainTests(List<String> names, {List<Declaration>? declarations}) {
+  /// [declarations] (e.g. after a test was renamed or removed in `--watch`).
+  void retainTests(List<Declaration> declarations) {
     final keep = <String>{};
-    final occurrences = nameOccurrences(names);
-    for (final (index, fullName) in names.indexed) {
-      final base = _testBaseName(fullName, occurrences[index]);
-      final tearDownBase = _tearDownBaseName(declarations?[index].file ?? splitTestName(fullName).$1);
+    final occurrences = nameOccurrences([for (final test in declarations) test.name]);
+    for (final (index, test) in declarations.indexed) {
+      final base = _testBaseName(test, occurrences[index]);
+      final tearDownBase = _tearDownBaseName(test.file);
       keep
         ..add('$base.log')
         ..add('$base.recheck.log')
@@ -88,22 +87,19 @@ class FailureLogs {
     }
   }
 
-  /// Writes the primary failure log for [fullName] and removes any stale
+  /// Writes the primary failure log for [test] and removes any stale
   /// recheck log from an earlier run. Returns the display path (e.g.
   /// `build/hottest/failures/...log`), or null when it could not be written
   /// and was printed instead.
   String? writeFailure({
-    required String fullName,
-    String? testFile,
+    required Declaration test,
     int occurrence = 0,
     required TestResult result,
     required Isolation isolation,
     required bool flutter,
   }) {
-    final (file, name) = testFile == null
-        ? splitTestName(fullName)
-        : (testFile, fullName.substring(testFile.length + 1));
-    final base = _testBaseName(fullName, occurrence);
+    final (file, name) = (test.file, test.testName);
+    final base = _testBaseName(test, occurrence);
     _deleteQuietly(File('$directory/$base.recheck.log'));
     final logFile = File('$directory/$base.log');
     final unit = flutter ? 'engine' : 'isolate';
@@ -128,12 +124,11 @@ class FailureLogs {
     return _write(logFile, buffer.toString());
   }
 
-  /// Writes the separate recheck log for [fullName] after an `Isolation.file`
+  /// Writes the separate recheck log for [test] after an `Isolation.file`
   /// replay in a fresh engine/isolate. Returns the display path, or
   /// null when it could not be written and was printed instead.
   String? writeRecheck({
-    required String fullName,
-    String? testFile,
+    required Declaration test,
     int occurrence = 0,
     required TestResult retry,
     required bool flutter,
@@ -142,10 +137,8 @@ class FailureLogs {
     String? diagnosis,
     List<String> differingSettings = const [],
   }) {
-    final (file, name) = testFile == null
-        ? splitTestName(fullName)
-        : (testFile, fullName.substring(testFile.length + 1));
-    final base = _testBaseName(fullName, occurrence);
+    final (file, name) = (test.file, test.testName);
+    final base = _testBaseName(test, occurrence);
     final original = File('$directory/$base.log');
     final logFile = File('$directory/$base.recheck.log');
     final unit = flutter ? 'engine' : 'isolate';
@@ -227,12 +220,11 @@ class FailureLogs {
     return _write(logFile, buffer.toString());
   }
 
-  String _testBaseName(String fullName, int occurrence) {
-    final (file, name) = splitTestName(fullName);
-    final filePart = _fileSlug(file, maxLength: 40);
-    final slug = _slug(name);
+  String _testBaseName(Declaration test, int occurrence) {
+    final filePart = _fileSlug(test.file, maxLength: 40);
+    final slug = _slug(test.testName);
     final namePart = slug.length <= 50 ? slug : slug.substring(0, 50);
-    final hash = stableHash([fullName, if (occurrence > 0) '$occurrence']);
+    final hash = stableHash([test.name, if (occurrence > 0) '$occurrence']);
     return namePart.isEmpty ? '${filePart}_$hash' : '${filePart}__${namePart}_$hash';
   }
 

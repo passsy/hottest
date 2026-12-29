@@ -41,7 +41,6 @@ class ReadReruns {
   final bool isMacOS;
 
   final DateTime _sessionStart;
-
   DateTime _runStart;
 
   /// Null until the first run ended.

@@ -8,15 +8,15 @@ class PackageConfig {
   PackageConfig(this.packages, {this.pubCache});
 
   factory PackageConfig.load() {
-    final File file = File(packageConfigPath);
-    final Map<dynamic, dynamic> json = jsonDecode(file.readAsStringSync()) as Map<dynamic, dynamic>;
-    final List<({String name, String root, String lib})> packages = [
-      for (final Map<dynamic, dynamic> package in (json['packages'] as List).cast<Map<dynamic, dynamic>>())
+    final file = File(packageConfigPath);
+    final json = jsonDecode(file.readAsStringSync()) as Map;
+    final packages = [
+      for (final package in (json['packages'] as List).cast<Map>())
         () {
           // A root URI without a trailing slash would lose its last segment
           // when resolving the library path against it.
-          final Uri root = file.absolute.uri.resolve(withSlash(package['rootUri'] as String));
-          final Uri lib = root.resolve(package['packageUri'] as String? ?? 'lib/');
+          final root = file.absolute.uri.resolve(withSlash(package['rootUri'] as String));
+          final lib = root.resolve(package['packageUri'] as String? ?? 'lib/');
           return (
             name: package['name'] as String,
             root: withoutSlash(root.toFilePath()),

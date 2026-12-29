@@ -257,7 +257,11 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     try {
       await pool.updateGraph(graph, changed: const {}, packages: packages).timeout(const Duration(seconds: 3));
       return graph.isComplete ? graph : null;
-    } on Object {
+    } on Object catch (error, stackTrace) {
+      if (options.verbose) {
+        stderr.writeln('Could not narrow the compiler inputs to individual tests: $error');
+        stderr.writeln(stackTrace);
+      }
       return null;
     }
   }
@@ -398,7 +402,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       skipped: skipped + unchanged.skipped,
       flaky: flaky,
       tearDowns: tearDownFailures.length,
-      hasFilter: options.name != null,
+      noMatch: options.name != null,
       unloaded: broken.length,
     );
     stdout.writeln('$summary$reused$state');

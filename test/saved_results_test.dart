@@ -11,6 +11,8 @@ import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/saved_results.dart';
 import 'package:test/test.dart';
 
+import 'src/project.dart';
+
 void main() {
   test('an unattributed compiler input counts for every file', () {
     final graph = ImportGraph(entry: 'entry', configs: {'a': 'config', 'b': null})
@@ -170,7 +172,7 @@ void _test(String description, void Function(_Run run) body) {
           ..writeAsStringSync('initial');
       }
       body(_Run());
-    }, _Project(temp));
+    }, Project(temp));
   });
 }
 
@@ -204,19 +206,4 @@ class _Run {
       reused: const UnchangedFiles(),
     );
   }
-}
-
-// Directory.current is shared with the other test isolates.
-final class _Project extends IOOverrides {
-  _Project(this.root);
-  final Directory root;
-
-  @override
-  Directory getCurrentDirectory() => root;
-
-  @override
-  File createFile(String path) => super.createFile(root.uri.resolveUri(Uri.file(path)).toFilePath());
-
-  @override
-  Directory createDirectory(String path) => super.createDirectory(root.uri.resolveUri(Uri.file(path)).toFilePath());
 }

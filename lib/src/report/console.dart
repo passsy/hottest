@@ -71,12 +71,12 @@ String overallStateText({
   int flaky = 0,
   int unloaded = 0,
   int tearDowns = 0,
-  bool hasFilter = false,
+  bool noMatch = false,
 }) {
   final total = passed + failed + skipped + flaky;
   final String state;
   if (total == 0) {
-    state = hasFilter ? 'no matching tests' : 'no tests';
+    state = noMatch ? 'no matching tests' : 'no tests';
   } else if (skipped > 0 || flaky > 0) {
     state = [
       if (passed > 0) '$passed passed',

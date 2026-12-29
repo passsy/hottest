@@ -7,6 +7,8 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:test/test.dart';
 
+import 'src/project.dart';
+
 void main() {
   _assetTest('finds the sources of bundled assets in the project and its path packages', (packages) {
     for (final name in ['images/a.png', 'images/2.0x/a.png', 'fonts/a.ttf', 'shaders/a.frag', 'lib/a.txt']) {
@@ -185,24 +187,8 @@ void _assetTest(String description, FutureOr<void> Function(AssetPackages) body)
         _write(path);
       }
       return body(_packages());
-    }, _Project(app));
+    }, Project(app));
   });
-}
-
-// Setting Directory.current would also move tests running in other isolates.
-final class _Project extends IOOverrides {
-  _Project(this.app);
-
-  final Directory app;
-
-  @override
-  Directory getCurrentDirectory() => app;
-
-  @override
-  File createFile(String path) => super.createFile(app.uri.resolveUri(Uri.file(path)).toFilePath());
-
-  @override
-  Directory createDirectory(String path) => super.createDirectory(app.uri.resolveUri(Uri.file(path)).toFilePath());
 }
 
 AssetPackages _packages() {

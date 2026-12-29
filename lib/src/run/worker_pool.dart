@@ -691,8 +691,7 @@ class WorkerPool {
               seq: prev.seq,
             );
             final logPath = failureLogs?.writeFailure(
-              fullName: names[lastIdx],
-              testFile: declarations[lastIdx].file,
+              test: declarations[lastIdx],
               occurrence: occurrences[lastIdx],
               result: timedOut,
               isolation: isolation,
@@ -983,15 +982,14 @@ class WorkerPool {
               String? failureLog;
               if (result.outcome == TestOutcome.failed) {
                 failureLog = failureLogs?.writeFailure(
-                  fullName: names[index],
-                  testFile: declarations[index].file,
+                  test: declarations[index],
                   occurrence: occurrences[index],
                   result: result,
                   isolation: isolation,
                   flutter: _sdk.isFlutter,
                 );
               } else {
-                failureLogs?.clearTest(names[index], occurrence: occurrences[index]);
+                failureLogs?.clearTest(declarations[index], occurrence: occurrences[index]);
               }
               progress.finished(
                 worker.id,
@@ -1264,8 +1262,7 @@ class WorkerPool {
           List<String> differingSettings = const [],
         }) {
           final failureLog = failureLogs?.writeRecheck(
-            fullName: names[index],
-            testFile: declarations[index].file,
+            test: declarations[index],
             occurrence: occurrences[index],
             retry: retry,
             flutter: _sdk.isFlutter,

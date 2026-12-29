@@ -327,10 +327,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // The compiled content of the project's files, path dependencies
   // included, to see what a change does to variables hot reload keeps.
   // The pub cache and the SDK would cost too much memory.
-  final project = '${Directory.current.path}${Platform.pathSeparator}';
-  final hosted = '${Platform.pathSeparator}hosted${Platform.pathSeparator}';
-  bool isPinned(String path) =>
-      path.contains(hosted) || (sdk.flutterRoot != null && path.startsWith(withSeparator(sdk.flutterRoot!)));
+  final isPinned = saved?.isPinned ?? pinnedPaths(sdk, pubCache: packages.pubCache);
   final compiled = <String, String>{};
   // Those that start another Dart program.
   final starters = <String>{};
@@ -363,8 +360,7 @@ Future<({String? filter, bool restart})> _watchSession(
     compiled.removeWhere((path, _) => !sources.contains(path));
     starters.removeWhere((path) => !sources.contains(path));
     for (final path in sources.difference(compiled.keys.toSet())) {
-      final isOwn = path.startsWith(project) || !isPinned(path);
-      if (isOwn && !path.startsWith(generatedDirectory)) {
+      if (!isPinned(path) && !path.startsWith(generatedDirectory)) {
         if (_contentOf(path) case final source?) {
           remember(path, source);
         }
@@ -378,7 +374,7 @@ Future<({String? filter, bool restart})> _watchSession(
         [
           Directory.current.path,
           for (final package in packages.packages)
-            if (!isPinned(withSeparator(package.root))) package.root,
+            if (!isPinned(package.lib)) package.root,
         ],
   );
 
@@ -871,7 +867,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (files != null && !isInterrupted) {
       final matching = {
         for (final (index, name) in names.indexed)
-          if (filter == null || name.contains(filter!)) keys[index],
+          if (matchesName(name, filter)) keys[index],
       };
       final matchingFiles = {for (final id in matching) id.file};
       final notRun = [
@@ -934,7 +930,7 @@ Future<({String? filter, bool restart})> _watchSession(
   /// Forgets the results of tests that are gone.
   void forgetUndeclared() {
     final declared = testIds(pool.declarations).toSet();
-    failureLogs.retainTests(names, declarations: pool.declarations);
+    failureLogs.retainTests(pool.declarations);
     knownFailures.retainTests(pool.declarations, unloaded: {...broken.keys, ...pool.undeclarable.keys});
     testOutcomes.removeWhere((name, _) => !declared.contains(name));
   }
@@ -1480,14 +1476,15 @@ Future<({String? filter, bool restart})> _watchSession(
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');
-    if (saved != null &&
-        isEntryIntact &&
-        broken.isEmpty &&
-        pool.undeclarable.isEmpty &&
-        !changedWhileCompiling(compiler.sourcePaths, compileStart) &&
-        (!sdk.isFlutter || assetsUpToDate(assets)) &&
-        saved.settled) {
-      if (candidates.matches(pool.declarations, filter)) {
+    if (saved != null) {
+      final isCompiledAsOnDisk =
+          isEntryIntact &&
+          broken.isEmpty &&
+          pool.undeclarable.isEmpty &&
+          !changedWhileCompiling(compiler.sourcePaths, compileStart) &&
+          (!sdk.isFlutter || assetsUpToDate(assets)) &&
+          saved.settled;
+      if (isCompiledAsOnDisk && candidates.matches(pool.declarations, filter)) {
         reused = candidates;
         reused.restoreReads(reads);
         testOutcomes.addAll(reused.outcomes(pool.declarations, filter));
@@ -1588,7 +1585,7 @@ String formatWatchOverallState({
     flaky: flaky,
     unloaded: unloadedFiles,
     tearDowns: tearDowns,
-    hasFilter: tests.isNotEmpty,
+    noMatch: tests.isNotEmpty,
   );
 }
 

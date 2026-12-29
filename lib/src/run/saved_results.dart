@@ -24,25 +24,23 @@ import 'package:hottest/src/test_report.dart';
 /// an interruption, a retry or a narrower selection can never revive it.
 class SavedResults {
   SavedResults(this.sdk, this.options, this.packages, this.filter)
-    : isPinned = pinnedPaths(sdk, pubCache: packages.pubCache) {
-    _key = _runKey();
-  }
+    : isPinned = pinnedPaths(sdk, pubCache: packages.pubCache),
+      _key = _runKey(sdk, options, filter);
 
   final Sdk sdk;
   final Options options;
   final PackageConfig packages;
   final String? filter;
   final bool Function(String) isPinned;
-  late final String? _key;
+  final String? _key;
   final _ticket = '$pid-${DateTime.now().microsecondsSinceEpoch}';
   final _passes = <String, _Pass>{};
   final _compiled = <String, String>{};
   final _starters = <String>{};
   final _alwaysRun = <String>{};
   final _configs = <String, String?>{};
-  late final DateTime _started;
+  DateTime? _started;
 
-  static File get _file => File('$outDir/results.json');
   static final _version = stableHash(['10', hottestVersion, ...embeddedSources.values]);
 
   Iterable<String> get roots => [
@@ -50,31 +48,6 @@ class SavedResults {
     for (final package in packages.packages)
       if (!isPinned(package.lib)) package.root,
   ];
-
-  String? _runKey() {
-    final assets = sdk.isFlutter ? bundledFingerprint() : '';
-    if (sdk.isFlutter && assets.isEmpty) {
-      return null;
-    }
-    return stableHash([
-      Directory.current.path,
-      assets,
-      fileStamp(File(sdk.dart)),
-      File('${sdk.dartSdk}/version').readAsStringSync(),
-      ...compileFlags(sdk, options),
-      options.isolation.name,
-      '${options.isolateFonts} ${options.allowNetwork} ${options.dartFlags}',
-      jsonEncode([filter, options.tags, options.excludeTags, testConfigEnvironment]),
-      for (final path in [
-        packageConfigPath,
-        'pubspec.yaml',
-        lockfilePath,
-        ?nativeAssetsFile?.path,
-        ..._nativeLibraries(),
-      ])
-        '${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
-    ]);
-  }
 
   /// Plain runs leave the test process alone. Forget previous passes, even
   /// for a run that is killed before it can report a failure.
@@ -85,17 +58,6 @@ class SavedResults {
           _file.deleteSync();
         }
       });
-    }
-  }
-
-  static void _locked(void Function() body) {
-    _file.parent.createSync(recursive: true);
-    final lock = File('${_file.path}.lock').openSync(mode: FileMode.append);
-    try {
-      lock.lockSync(FileLock.blockingExclusive);
-      body();
-    } finally {
-      lock.closeSync();
     }
   }
 
@@ -167,7 +129,7 @@ class SavedResults {
 
   bool get settled =>
       _key != null &&
-      _key == _runKey() &&
+      _key == _runKey(sdk, options, filter) &&
       _compiled.entries.every((it) => it.value != 'missing' && fileStamp(File(it.key)) == it.value);
 
   /// Positions are local to the file. A missing result, a failed retry or
@@ -237,11 +199,12 @@ class SavedResults {
   }
 
   Map<String, String>? _readsOf(FileReads reads, Set<String> sources) {
-    if (!reads.canReuse(sources)) {
+    final started = _started;
+    if (started == null || !reads.canReuse(sources)) {
       return null;
     }
     final inputs = <String, String>{};
-    final cutoff = _started.subtract(fileTimeLag);
+    final cutoff = started.subtract(fileTimeLag);
     for (final read in reads.readsOf(sources)) {
       final path = read.path;
       final digest = _readDigest(path);
@@ -256,6 +219,44 @@ class SavedResults {
     }
     return inputs;
   }
+}
+
+File get _file => File('$outDir/results.json');
+
+void _locked(void Function() body) {
+  _file.parent.createSync(recursive: true);
+  final lock = File('${_file.path}.lock').openSync(mode: FileMode.append);
+  try {
+    lock.lockSync(FileLock.blockingExclusive);
+    body();
+  } finally {
+    lock.closeSync();
+  }
+}
+
+String? _runKey(Sdk sdk, Options options, String? filter) {
+  final assets = sdk.isFlutter ? bundledFingerprint() : '';
+  if (sdk.isFlutter && assets.isEmpty) {
+    return null;
+  }
+  return stableHash([
+    Directory.current.path,
+    assets,
+    fileStamp(File(sdk.dart)),
+    File('${sdk.dartSdk}/version').readAsStringSync(),
+    ...compileFlags(sdk, options),
+    options.isolation.name,
+    '${options.isolateFonts} ${options.allowNetwork} ${options.dartFlags}',
+    jsonEncode([filter, options.tags, options.excludeTags, testConfigEnvironment]),
+    for (final path in [
+      packageConfigPath,
+      'pubspec.yaml',
+      lockfilePath,
+      ?nativeAssetsFile?.path,
+      ..._nativeLibraries(),
+    ])
+      '${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
+  ]);
 }
 
 /// The libraries that the build hooks built, see `buildNativeAssets`.
@@ -324,6 +325,7 @@ class _Pass {
   };
 }
 
+/// Saved passes that still match the selected files and their inputs.
 class UnchangedFiles {
   const UnchangedFiles() : this._(const {});
   const UnchangedFiles._(this._files);
