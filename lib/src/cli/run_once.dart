@@ -107,11 +107,15 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     saved = null;
   }
   final unchanged = options.skipUnchanged ? saved!.check(testFiles, options.name) : const UnchangedFiles();
-  if (unchanged.skipped.length == testFiles.length) {
+  if (unchanged.files.length == testFiles.length) {
     status.clear();
     await assetsRebuilt;
     writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
-    final state = overallStateText(tests: unchanged.tests, failing: 0, unloaded: 0);
+    final state = overallStateText(
+      passed: unchanged.passed,
+      skipped: unchanged.skipped,
+      hasFilter: options.name != null,
+    );
     stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
     return 0;
   }
@@ -119,7 +123,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     status.clear();
     stdout.writeln(unchanged.describeRunning());
   }
-  testFiles = testFiles.where((it) => !unchanged.skipped.containsKey(it)).toList();
+  testFiles = testFiles.where((it) => !unchanged.files.contains(it)).toList();
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
@@ -411,9 +415,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
   final isInteractive = isInteractiveTerminal();
+  final passed = results.length + broken.length + tearDownFailures.length - failed - flaky - skipped;
   final summary = summaryLine(
-    // A broken file counts as one failed test, not as one of the results.
-    passed: results.length + broken.length + tearDownFailures.length - failed - flaky - skipped,
+    passed: passed,
     failed: failed,
     skipped: skipped,
     flaky: flaky,
@@ -422,14 +426,17 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     color: isInteractive,
   );
   if (options.skipUnchanged) {
-    final skipped = unchanged.skipped.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
+    final reused = unchanged.files.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
     final state = overallStateText(
-      // A failed tearDownAll counts as a test, as in the summary.
-      tests: results.length + tearDownFailures.length + unchanged.tests,
-      failing: failed - broken.length,
+      passed: passed + unchanged.passed,
+      failed: failed - broken.length - tearDownFailures.length,
+      skipped: skipped + unchanged.skipped,
+      flaky: flaky,
+      tearDowns: tearDownFailures.length,
+      hasFilter: options.name != null,
       unloaded: broken.length,
     );
-    stdout.writeln('$summary$skipped$state');
+    stdout.writeln('$summary$reused$state');
   } else {
     stdout.writeln(summary);
   }

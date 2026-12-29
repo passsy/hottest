@@ -34,7 +34,7 @@ import 'package:vm_service/vm_service.dart' as vm;
 List<int> selectTests(List<String> names, String? filter, {required Set<String>? files, required Options options}) {
   final selected = [
     for (final (i, name) in names.indexed)
-      if (filter == null || name.contains(filter))
+      if (matchesName(name, filter))
         if (files == null || files.contains(splitTestName(name).$1)) i,
   ];
   return [for (var i = options.shardIndex; i < selected.length; i += options.totalShards) selected[i]];
@@ -137,9 +137,7 @@ class WorkerPool {
 
   /// What the current run got done, for one that is stopped.
   String describeStopped() {
-    final failed = _results.values.where((it) => it.outcome == TestOutcome.failed).length;
-    return 'stopped: ${_results.length - failed} of $_total tests passed'
-        '${failed == 0 ? '' : ', $failed failed'}, ${_total - _results.length} did not run to the end';
+    return stoppedText(_total, _results.values.map((it) => it.outcome));
   }
 
   List<String> get _names => [for (final it in declarations) it.name];

@@ -4,9 +4,11 @@ import 'dart:io';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/reads.dart';
+import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/saved_results.dart';
+import 'package:hottest/src/test_report.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -15,9 +17,9 @@ void main() {
     project.write('bin/tool.dart', "import 'package:dep/value.dart';");
     project.write('../dep/lib/value.dart', 'const value = 1;');
     project.record(project.load(), {0: _pass});
-    expect(project.check().skipped, contains(_file));
+    expect(project.check().files, contains(_file));
     project.write('../dep/lib/value.dart', 'const value = 2;');
-    expect(project.check().skipped, isEmpty);
+    expect(project.check().files, isEmpty);
   });
 
   test('a source edit during a failed program run invalidates the earlier pass', () {
@@ -28,17 +30,20 @@ void main() {
     project.write('bin/tool.dart', 'void main() => print(1);');
     project.record(run, {0: _failure});
     project.write('bin/tool.dart', 'void main() {}');
-    expect(project.check().skipped, isEmpty);
+    expect(project.check().files, isEmpty);
   });
 
-  for (final call in ['Isolate.run(() => read())', 'compute<String, int>(read, path)']) {
+  for (final call in ["Isolate.run(() => read('data.txt'))", "compute<String, String>(read, 'data.txt')"]) {
     test('a read inside $call cannot be reused', () {
       final project = _project("import 'helper.dart';");
-      project.write('helper.dart', 'void run() => $call;');
+      project.write('helper.dart', '''
+String read(String path) => File(path).readAsStringSync();
+Future<String> run() => $call;
+''');
       project.write('data.txt', 'ok');
       project.record(project.load(), {0: _pass});
       project.write('data.txt', 'bad');
-      expect(project.check().skipped, isEmpty);
+      expect(project.check().files, isEmpty);
     });
   }
 
@@ -54,7 +59,49 @@ void main() {
     project.results.writeAsStringSync(jsonEncode(json));
     project.record(project.load(), {0: _pass});
     project.write('used.dart', 'const value = 2;');
-    expect(project.check().skipped, isEmpty);
+    expect(project.check().files, isEmpty);
+  });
+
+  test('a filtered pass survives undo, without covering a missing or failed test', () {
+    final project = _project('first');
+    const names = ['$_file one', '$_file two'];
+    project.record(project.load(), {0: _pass}, names: names);
+    project.write(_file, 'second');
+    project.record(project.load(), {0: _pass, 1: _pass}, names: names);
+    project.write(_file, 'first');
+    expect(project.check('one').files, [_file]);
+    expect(project.check('two').files, isEmpty);
+    expect(project.check().files, isEmpty);
+    project.record(project.load(), {0: _failure}, names: names);
+    project.record(project.load(), {1: _pass}, names: names);
+    expect(project.check('one').reasons, {RunReason.failed: 1});
+    expect(project.check('two').files, [_file]);
+    expect(project.check().files, isEmpty);
+    project.write(_file, 'second');
+    project.record(project.load(), {1: _pass}, names: names);
+    project.write(_file, 'first');
+    expect(project.check('one').files, isEmpty);
+  });
+
+  test('a skipped test stays skipped in the saved results and in watch', () {
+    final project = _project();
+    const names = ['$_file one', '$_file two'];
+    project.record(project.load(), {0: _pass, 1: TestResult(0, [], null, skipped: true)}, names: names);
+    final saved = project.load();
+    final both = saved.check([_file], null);
+    final one = saved.check([_file], 'two');
+    expect(one.passed, 0);
+    expect(one.skipped, 1);
+    expect(both.outcomes, {names.first: TestOutcome.passed, names.last: TestOutcome.skipped});
+    expect(both.describeSkipped(), 'skipped 1 unchanged test file with 1 passed test and 1 skipped test');
+    expect(overallStateText(passed: both.passed, skipped: both.skipped, flaky: 1), '  => 1 passed, 1 skipped, 1 flaky');
+  });
+
+  test('a stopped run counts only passes as passed', () {
+    expect(
+      stoppedText(5, TestOutcome.values),
+      'stopped: 1 of 5 tests passed, 1 failed, 1 skipped, 1 flaky, 1 did not run to the end',
+    );
   });
 
   test('a flaky test runs again even after a pass', () {
@@ -90,7 +137,7 @@ void main() {
     link.updateSync('../b');
     final start = project.directory('via').statSync().changed.add(fileTimeLag);
     project.record(run, {0: _pass}, reads: reads, start: start);
-    expect(project.check().skipped, isEmpty);
+    expect(project.check().files, isEmpty);
   }, testOn: '!windows');
 
   group('the hash of a test file', () {

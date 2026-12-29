@@ -115,9 +115,6 @@ class SavedResults {
   /// one first.
   Map<String, List<_Run>> _runs = {};
 
-  /// The run of each unchanged file that shows it, see [check].
-  final _unchanged = <String, _Run>{};
-
   void _load() {
     // Also when another hottest deleted or damaged them.
     _runs = {};
@@ -158,44 +155,41 @@ class SavedResults {
   ];
 
   /// Which of [testFiles] can be left out, as their tests that match [filter]
-  /// all passed and would run with the same again, and why the others run.
+  /// passed or were skipped, and why the others run.
   UnchangedFiles check(Iterable<String> testFiles, String? filter) {
     final reads = _ReadHashes(roots);
-    final skipped = <String, int>{};
+    final matched = <String, _Run>{};
     final reasons = <RunReason, int>{};
+    int passed = 0;
+    int skipped = 0;
     for (final file in testFiles) {
       final runs = _runs[file] ?? const [];
-      final current = runs.where((it) => _isCurrent(it, fingerprintOf(file), reads)).firstOrNull;
-      bool isSelected(String name) => filter == null || name.contains(filter);
-      final selected = current?.tests.where(isSelected).toSet();
-      if (current != null && current.passed.containsAll(selected!)) {
-        _unchanged[file] = current;
-        skipped[file] = selected.length;
-        continue;
+      final fingerprint = runs.isEmpty ? null : fingerprintOf(file);
+      final current = runs.where((it) => _isCurrent(it, fingerprint, reads)).firstOrNull;
+      final RunReason reason;
+      if (current == null) {
+        reason = runs.isEmpty ? RunReason.isNew : RunReason.changed;
+      } else {
+        final selected = current.tests.where((name) => matchesName(name, filter)).toList();
+        if (selected.any(current.failed.contains)) {
+          reason = RunReason.failed;
+        } else if (selected.every((name) => current.passed.contains(name) || current.skipped.contains(name))) {
+          matched[file] = current;
+          final skippedHere = selected.where(current.skipped.contains).length;
+          passed += selected.length - skippedHere;
+          skipped += skippedHere;
+          continue;
+        } else {
+          reason = RunReason.isNew;
+        }
       }
-      final reason = switch (current) {
-        null => runs.isEmpty ? RunReason.isNew : RunReason.changed,
-        _ => current.failed.any(selected!.contains) ? RunReason.failed : RunReason.isNew,
-      };
       reasons.update(reason, (it) => it + 1, ifAbsent: () => 1);
     }
-    return UnchangedFiles(skipped, reasons);
+    return UnchangedFiles._(matched, reasons, passed, skipped);
   }
 
   /// Whether [testFile] ever loaded, also with other sources.
   bool hasLoaded(String testFile) => _runs[testFile]?.isNotEmpty ?? false;
-
-  /// The names of the tests of [testFile] that passed, when it is unchanged.
-  Iterable<String> passedOf(String testFile) => _unchanged[testFile]?.passed ?? const [];
-
-  /// Tells [into] what the tests of the unchanged [testFiles] read when they ran.
-  void restoreReads(Iterable<String> testFiles, FileReads into) {
-    for (final file in testFiles) {
-      for (final read in _unchanged[file]?.reads ?? const <_Read>[]) {
-        into.restore(read.kind, read.path, source: read.source, isDeclaring: read.isDeclaring);
-      }
-    }
-  }
 
   /// Keeps the results of a run that started at [runStart], where the tests
   /// were declared from [declareStart] on: the [results] of the tests [names],
@@ -261,10 +255,6 @@ class SavedResults {
         continue;
       }
       final ran = tests.where(results.containsKey).toSet();
-      final passedNow = {
-        for (final it in ran)
-          if (results[it] case TestOutcome.passed || TestOutcome.skipped) it,
-      };
       final fingerprint = fingerprintOf(file);
       if (fingerprint == null || (hasChanged && this.sources.startsProgram(_rootsOf(file)))) {
         // The program compiled its sources later than the tests.
@@ -292,13 +282,30 @@ class SavedResults {
         hashed.add((kind: kind, path: path, source: source, isDeclaring: isDeclaring, hash: hash));
       }
       final same = runs.where((it) => _isCurrent(it, fingerprint, before)).toList();
-      final others = runs.where((it) => !same.contains(it) && it.passed.containsAll(it.tests));
+      final others = runs.where(
+        (it) => !same.contains(it) && it.failed.isEmpty && (it.passed.isNotEmpty || it.skipped.isNotEmpty),
+      );
+      final passed = <String>{};
+      final skipped = <String>{};
+      final failed = <String>{};
+      for (final name in ran) {
+        switch (results[name]!) {
+          case TestOutcome.passed:
+            passed.add(name);
+          case TestOutcome.skipped:
+            skipped.add(name);
+          case TestOutcome.failed:
+          case TestOutcome.flaky:
+            failed.add(name);
+        }
+      }
       _runs[file] = [
         _Run(
           fingerprint: fingerprint,
           tests: tests,
-          passed: {for (final it in same) ...it.passed.difference(ran), ...passedNow},
-          failed: {for (final it in same) ...it.failed.difference(ran), ...ran.difference(passedNow)},
+          passed: {for (final it in same) ...it.passed.difference(ran), ...passed},
+          skipped: {for (final it in same) ...it.skipped.difference(ran), ...skipped},
+          failed: {for (final it in same) ...it.failed.difference(ran), ...failed},
           reads: {for (final it in same) ...it.reads, ...hashed},
         ),
         ...others.take(_maxRuns - 1),
@@ -362,19 +369,41 @@ enum RunReason {
   final String label;
 }
 
-/// What [SavedResults.check] found: the [skipped] files with how many tests
-/// each, and how many files run for each of the [reasons].
+/// The matching runs and why the other files need to run.
 class UnchangedFiles {
-  const UnchangedFiles([this.skipped = const {}, this.reasons = const {}]);
+  const UnchangedFiles() : this._(const {}, const {}, 0, 0);
+  const UnchangedFiles._(this._runs, this.reasons, this.passed, this.skipped);
 
-  final Map<String, int> skipped;
+  final Map<String, _Run> _runs;
   final Map<RunReason, int> reasons;
+  final int passed;
+  final int skipped;
 
-  int get tests => skipped.values.fold(0, (sum, it) => sum + it);
+  Iterable<String> get files => _runs.keys;
+
+  Map<String, TestOutcome> get outcomes => {
+    for (final run in _runs.values) ...{
+      for (final name in run.passed) name: TestOutcome.passed,
+      for (final name in run.skipped) name: TestOutcome.skipped,
+    },
+  };
+
+  void restoreReads(FileReads into) {
+    for (final run in _runs.values) {
+      for (final read in run.reads) {
+        into.restore(read.kind, read.path, source: read.source, isDeclaring: read.isDeclaring);
+      }
+    }
+  }
 
   /// `skipped 27 unchanged test files with 180 passed tests`.
-  String describeSkipped() =>
-      'skipped ${_count(skipped.length, 'unchanged test file')} with ${_count(tests, 'passed test')}';
+  String describeSkipped() {
+    final results = [
+      if (passed > 0 || skipped == 0) _count(passed, 'passed test'),
+      if (skipped > 0) _count(skipped, 'skipped test'),
+    ];
+    return 'skipped ${_count(files.length, 'unchanged test file')} with ${results.join(' and ')}';
+  }
 
   /// `running 30 test files: 28 changed, 2 failed before`.
   String describeRunning() {
@@ -431,6 +460,7 @@ class _Run {
     required this.fingerprint,
     required this.tests,
     required this.passed,
+    required this.skipped,
     required this.failed,
     required this.reads,
   });
@@ -439,6 +469,7 @@ class _Run {
     fingerprint: json['fingerprint'] as String,
     tests: (json['tests'] as List).cast<String>().toSet(),
     passed: (json['passed'] as List).cast<String>().toSet(),
+    skipped: (json['skipped'] as List).cast<String>().toSet(),
     failed: (json['failed'] as List).cast<String>().toSet(),
     reads: {
       for (final [kind, path, source, isDeclaring, hash] in (json['reads'] as List).cast<List<dynamic>>())
@@ -457,6 +488,7 @@ class _Run {
   /// All tests that the file declares, also those that did not run.
   final Set<String> tests;
   final Set<String> passed;
+  final Set<String> skipped;
   final Set<String> failed;
   final Set<_Read> reads;
 
@@ -464,6 +496,7 @@ class _Run {
     'fingerprint': fingerprint,
     'tests': [...tests],
     'passed': [...passed],
+    'skipped': [...skipped],
     'failed': [...failed],
     'reads': [
       for (final it in reads) [it.kind.name, it.path, it.source, it.isDeclaring, it.hash],

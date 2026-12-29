@@ -66,11 +66,18 @@ void main() {
 
   test('--name only counts what it selects, other options run anew', () async {
     final fixture = await _fixture();
+    fixture.write('test/skipped_test.dart', '''
+import 'package:test/test.dart';
+
+void main() => test('alone two skipped', () => fail('skipped'), skip: true);
+''');
     final one = await _run(fixture, ['--skip-unchanged', '--name=alone two']);
     expect(one.exitCode, 0, reason: one.combined);
+    expect(one.stdout, contains('=> 1 passed, 1 skipped'));
     expect(fixture.runCounts().keys, ['alone two']);
     final same = await _run(fixture, ['--skip-unchanged', '--name=alone two']);
     expect(same.stdout, contains('nothing to run'), reason: same.combined);
+    expect(same.stdout, contains('=> 1 passed, 1 skipped'));
 
     // Its other test has no result yet.
     final file = await _run(fixture, ['--skip-unchanged', 'test/alone_test.dart']);
@@ -87,7 +94,7 @@ void main() {
     fixture.write('test/never_test.dart', 'void main() => missing();');
     final first = await _run(fixture, ['--skip-unchanged']);
     expect(first.exitCode, 1, reason: first.combined);
-    expect(first.stdout, contains('=> 1 test file does not load, all 4 other tests pass'));
+    expect(first.stdout, contains('=> all 4 tests pass, 1 test file does not load'));
     expect(first.stdout.indexOf('never_test.dart does not compile'), lessThan(first.stdout.indexOf('passed')));
     fixture
       ..runCounts()

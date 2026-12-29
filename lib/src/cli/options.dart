@@ -5,6 +5,9 @@ import 'package:hottest/src/arguments.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/project/sdk.dart';
 
+/// The full name includes the test file and groups.
+bool matchesName(String name, String? filter) => filter == null || name.contains(filter);
+
 /// Leave room for compiler and GC threads on larger machines. On two
 /// CPUs, rounding down to one worker would serialize file declaration.
 int initialWorkerCount(int processors) => processors == 2 ? 2 : max(1, processors * 3 ~/ 4);

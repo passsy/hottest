@@ -62,15 +62,51 @@ void reportFailures(List<String> names, Map<int, TestResult> results, {bool flut
 
 /// The state of all tests, also of those that did not run just now, for the end
 /// of a run.
-String overallStateText({required int tests, required int failing, required int unloaded}) {
+String overallStateText({
+  required int passed,
+  int failed = 0,
+  int skipped = 0,
+  int flaky = 0,
+  int unloaded = 0,
+  int tearDowns = 0,
+  bool hasFilter = false,
+}) {
+  final total = passed + failed + skipped + flaky;
+  final String state;
+  if (total == 0) {
+    state = hasFilter ? 'no matching tests' : 'no tests';
+  } else if (skipped > 0 || flaky > 0) {
+    state = [
+      if (passed > 0) '$passed passed',
+      if (failed > 0) '$failed failed',
+      if (skipped > 0) '$skipped skipped',
+      if (flaky > 0) '$flaky flaky',
+    ].join(', ');
+  } else if (failed == 0) {
+    state = total == 1 ? '1 test passes' : 'all $total tests pass';
+  } else {
+    state = total == 1 ? '1 test fails' : '$failed of $total tests fail';
+  }
   final parts = [
+    if (total > 0 || unloaded == 0) state,
+    if (tearDowns > 0) '$tearDowns tearDownAll failed',
     if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
-    if (failing > 0)
-      '$failing of $tests${unloaded > 0 ? ' other' : ''} tests fail'
-    else
-      'all $tests${unloaded > 0 ? ' other' : ''} tests pass',
   ];
   return '  => ${parts.join(', ')}';
+}
+
+/// What finished before the run stopped, including tests still awaiting a retry.
+String stoppedText(int total, Iterable<TestOutcome> outcomes) {
+  final counts = {for (final outcome in TestOutcome.values) outcome: 0};
+  for (final outcome in outcomes) {
+    counts[outcome] = counts[outcome]! + 1;
+  }
+  return [
+    'stopped: ${counts[TestOutcome.passed]} of $total tests passed',
+    for (final outcome in [TestOutcome.failed, TestOutcome.skipped, TestOutcome.flaky])
+      if (counts[outcome]! > 0) '${counts[outcome]} ${outcome.name}',
+    '${total - outcomes.length} did not run to the end',
+  ].join(', ');
 }
 
 /// Prints why the [broken] test files don't compile, or for those of

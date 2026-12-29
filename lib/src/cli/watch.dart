@@ -50,6 +50,7 @@ Future<void> runWatch(Options options) async {
             },
           )
         ..pause();
+  _StopRun? stopRun;
   var filter = options.name;
   final dill = watchDill();
   var isQuitting = false;
@@ -65,7 +66,7 @@ Future<void> runWatch(Options options) async {
       final String? stopped;
       try {
         // Before the workers are gone, which looks like a crash of their tests.
-        stopped = _stopRun?.call();
+        stopped = stopRun?.call();
       } finally {
         // Before the others, which can fail.
         await Worker.killAll();
@@ -107,7 +108,7 @@ Future<void> runWatch(Options options) async {
     while (true) {
       ({String? filter, bool restart}) session;
       try {
-        session = await watchSession(options, input, filter, dill);
+        session = await _runWatchSession(options, input, filter, dill, (stop) => stopRun = stop);
       } on CompileError catch (error) {
         // Without an input nobody can press Enter.
         if (!isRestart || isQuitting || inputClosed.isCompleted) {
@@ -144,8 +145,8 @@ Future<void> runWatch(Options options) async {
   await quitNow(0);
 }
 
-/// Saves what the current run got done and describes it, null between runs.
-String Function()? _stopRun;
+/// Saves what the current run got done and describes it.
+typedef _StopRun = String Function();
 
 /// Deletes the kernels of this process, unless the next session starts from
 /// them, see [watchDill].
@@ -251,16 +252,17 @@ bool isWatchRunning() {
   }
 }
 
-Future<({String? filter, bool restart})> watchSession(
+Future<({String? filter, bool restart})> _runWatchSession(
   Options options,
   StreamSubscription<String> input,
   String? initialFilter,
   File dill,
+  void Function(_StopRun?) setStopRun,
 ) async {
   // Until the first test runs, which can take a while on a cold start.
   final status = StatusLine(stdout);
   try {
-    return await _watchSession(options, input, initialFilter, dill, status);
+    return await _watchSession(options, input, initialFilter, dill, status, setStopRun);
   } finally {
     // An error that ends the session gets a line of its own, and the line's
     // timer no longer keeps the process alive.
@@ -274,6 +276,7 @@ Future<({String? filter, bool restart})> _watchSession(
   String? initialFilter,
   File dill,
   StatusLine status,
+  void Function(_StopRun?) setStopRun,
 ) async {
   // The session compiles its kernel anew, with every change so far.
   hotReloads.clear();
@@ -365,7 +368,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   readNewSources();
   final reads = fileReads = FileReads(saved.roots);
-  saved.restoreReads(unchanged.skipped.keys, reads);
+  unchanged.restoreReads(reads);
 
   phase = Stopwatch()..start();
   status.show('starting workers');
@@ -491,10 +494,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final failedTearDowns = <String>{};
   // Latest outcome of each test that has run, also before this session, by its
   // testKey. A file with several tests of one name is never skipped.
-  final testOutcomes = {
-    for (final file in unchanged.skipped.keys)
-      for (final name in saved.passedOf(file)) name: TestOutcome.passed,
-  };
+  final testOutcomes = unchanged.outcomes;
 
   // Set once the initial run completes, from when on the prompt is shown.
   bool isWatching = false;
@@ -707,7 +707,7 @@ Future<({String? filter, bool restart})> _watchSession(
     final cancellation = RunCancellation();
     activeRun = cancellation;
     isInterruptible = interruptStreaks.canInterrupt(expectedCounts.keys);
-    _stopRun = () {
+    setStopRun(() {
       isStopped = true;
       saveResults(pool.finishedResults, {
         ...takeTearDownFailures().keys,
@@ -716,7 +716,7 @@ Future<({String? filter, bool restart})> _watchSession(
         ...cancellation.killedFiles,
       });
       return pool.describeStopped();
-    };
+    });
     if (queued > 1) {
       // Another change waits already, this run would be of the code before it.
       if (softCancelReason() ?? (requests > 0 ? 'rerun requested' : null) case final reason?) {
@@ -738,7 +738,7 @@ Future<({String? filter, bool restart})> _watchSession(
               )
               .whenComplete(monitor.stop);
         } finally {
-          _stopRun = null;
+          setStopRun(null);
           stopwatch.stop();
           if (identical(activeRun, cancellation)) {
             activeRun = null;
@@ -878,7 +878,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (files != null && !isInterrupted) {
       final matching = {
         for (final (index, name) in names.indexed)
-          if (filter == null || name.contains(filter!)) keys[index],
+          if (matchesName(name, filter)) keys[index],
       };
       final matchingFiles = {for (final name in matching) splitTestName(name).$1};
       final notRun = [
@@ -970,8 +970,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// Runs the tests of [files], or all, for a change.
   Future<void> runAffected(Set<String>? files) async {
-    bool isSelected(String name) =>
-        (filter == null || name.contains(filter!)) && files!.contains(splitTestName(name).$1);
+    bool isSelected(String name) => matchesName(name, filter) && files!.contains(splitTestName(name).$1);
     if (files == null || files.length == testFiles.length) {
       final (:incompleteFiles, :cancelled) = await runSelected();
       if (cancelled && incompleteFiles.isNotEmpty) {
@@ -1493,14 +1492,13 @@ Future<({String? filter, bool restart})> _watchSession(
     if (options.skipUnchanged && unchanged.reasons.isNotEmpty) {
       prompt.log(unchanged.describeRunning());
     }
-    if (unchanged.skipped.isEmpty) {
+    if (unchanged.files.isEmpty) {
       await runAndUpdateGraph();
     } else {
-      bool isLeft(String name) =>
-          (filter == null || name.contains(filter!)) && !unchanged.skipped.containsKey(splitTestName(name).$1);
+      bool isLeft(String name) => matchesName(name, filter) && !unchanged.files.contains(splitTestName(name).$1);
       prompt.log(unchanged.describeSkipped());
       if (names.any(isLeft)) {
-        await runAffected(testFiles.where((it) => !unchanged.skipped.containsKey(it)).toSet());
+        await runAffected(testFiles.where((it) => !unchanged.files.contains(it)).toSet());
       } else {
         logNoRun('nothing to run  (filter: ${filter ?? 'all'})${overallState()}');
         readReruns.catchUp(watchReads: watchReads, onChange: onMissedChange);
@@ -1548,25 +1546,16 @@ String formatWatchOverallState({
   final keys = testKeys(names);
   final matching = {
     for (final (index, name) in names.indexed)
-      if (filter == null || name.contains(filter)) keys[index],
+      if (matchesName(name, filter)) keys[index],
   };
-  final unloadedNote = unloadedFiles > 0
-      ? '$unloadedFiles ${unloadedFiles == 1 ? 'test file does' : 'test files do'} not load'
-      : null;
-  if (matching.isEmpty) {
-    if (unloadedNote != null) {
-      return '  => $unloadedNote';
-    }
-    return names.isEmpty ? '  => no tests' : '  => no matching tests';
-  }
   // Some never ran, like those of another shard.
   if (!matching.every(outcomes.containsKey)) {
     return '';
   }
-  var passed = 0;
-  var failed = 0;
-  var skipped = 0;
-  var flaky = 0;
+  int passed = 0;
+  int failed = 0;
+  int skipped = 0;
+  int flaky = 0;
   for (final name in matching) {
     switch (outcomes[name]!) {
       case TestOutcome.passed:
@@ -1581,20 +1570,15 @@ String formatWatchOverallState({
   }
   final files = {for (final name in matching) splitTestName(name).$1};
   final tearDowns = failedTearDowns.intersection(files).length;
-  final String state;
-  if (skipped > 0 || flaky > 0) {
-    state = [
-      if (passed > 0) '$passed passed',
-      if (failed > 0) '$failed failed',
-      if (skipped > 0) '$skipped skipped',
-      if (flaky > 0) '$flaky flaky',
-    ].join(', ');
-  } else if (failed == 0) {
-    state = matching.length == 1 ? '1 test passes' : 'all ${matching.length} tests pass';
-  } else {
-    state = matching.length == 1 ? '1 test fails' : '$failed of ${matching.length} tests fail';
-  }
-  return ['  => $state', if (tearDowns > 0) '$tearDowns tearDownAll failed', ?unloadedNote].join(', ');
+  return overallStateText(
+    passed: passed,
+    failed: failed,
+    skipped: skipped,
+    flaky: flaky,
+    unloaded: unloadedFiles,
+    tearDowns: tearDowns,
+    hasFilter: names.isNotEmpty,
+  );
 }
 
 /// Like `12:16:42`.
