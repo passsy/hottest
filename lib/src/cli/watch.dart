@@ -333,6 +333,10 @@ Future<({String? filter, bool restart})> _watchSession(
   }
   final assetFiles = {for (final path in assetSources(assets)) File(path).absolute.path};
   final assetDirectories = assetFiles.map((it) => File(it).parent.path).toSet();
+  final dartAssetDirectories = {
+    for (final path in assetFiles)
+      if (path.endsWith('.dart')) File(path).parent.path,
+  };
   final neighbors = assetDirectories.expand(assetNeighbors).toSet();
 
   var phase = Stopwatch()..start();
@@ -1049,6 +1053,21 @@ Future<({String? filter, bool restart})> _watchSession(
     },
   );
 
+  bool changesAssets(String path, {required bool isDart}) {
+    if (assetFiles.contains(path)) {
+      return true;
+    }
+    // Keep hot reload for Dart sources. A new one may be a sample if its
+    // directory already bundles Dart files.
+    if (neighbors.contains(path)) {
+      return !isDart;
+    }
+    final directories = isDart ? dartAssetDirectories : assetDirectories;
+    return directories.contains(File(path).parent.path) &&
+        canBeNewAsset(path) &&
+        FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound;
+  }
+
   void onAssetChange(String path) {
     final directory = File(path).parent.path;
     if (!readReruns.isOfRun(path)) {
@@ -1114,12 +1133,8 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     // Workers and the asset bundle cache assets, a restart rebundles them.
-    // Ignore temporary files already gone, but keep deletions of known files.
-    if (assetFiles.contains(path) ||
-        neighbors.contains(path) ||
-        canBeNewAsset(path) &&
-            assetDirectories.contains(File(path).parent.path) &&
-            FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) {
+    final isDart = path.endsWith('.dart');
+    if (changesAssets(path, isDart: isDart)) {
       onAssetChange(path);
       return;
     }
@@ -1136,7 +1151,6 @@ Future<({String? filter, bool restart})> _watchSession(
     final directory = withSeparator(File(path).absolute.path);
     final isTestDirectory = knownTests.any((it) => it.startsWith(directory));
     final canBeRead = readReruns.add(path, isStructural: isStructural, isDirectory: isDirectory, eventAt: eventAt);
-    final isDart = path.endsWith('.dart');
     if (isDart || isTestDirectory) {
       final file = File(path).absolute.path;
       if (readReruns.isOfRun(path) && !(changed.contains(file) && !changedInRun.contains(file))) {

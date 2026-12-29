@@ -57,7 +57,7 @@ class AssetPackages {
 
   /// The bundle does not say which of several matching files Flutter used.
   Iterable<String> projectAssets(String bundled) sync* {
-    final path = bundled.replaceAll(r'\', '/');
+    final path = _decodeAssetPath(bundled.replaceAll(r'\', '/'));
     final match = _packageAsset.firstMatch(path);
     if ((match == null || _hasLocalPackages) && File(path).existsSync()) {
       yield path.replaceAll('/', Platform.pathSeparator);
@@ -76,6 +76,15 @@ class AssetPackages {
   }
 }
 
+// Flutter writes URI-encoded names, but other files may be in the bundle.
+String _decodeAssetPath(String path) {
+  try {
+    return Uri.decodeFull(path);
+  } on Object {
+    return path;
+  }
+}
+
 /// The files that can change under the last bundle.
 List<String> assetSources(AssetPackages packages) {
   final bundle = Directory(testAssetsDirectory);
@@ -91,7 +100,7 @@ List<String> assetSources(AssetPackages packages) {
 }
 
 // Editors save Dart sources through temporary files in the same directory.
-final _dartSave = RegExp(r'\.dart(?:___jb_(?:tmp|old)___|\.sw[a-z]|\.tmp|~)?$');
+final _dartSave = RegExp(r'\.dart(?:___jb_(?:tmp|old)___|\.sw[a-z]|\.tmp(?:\.[\w.-]+)?|~)$');
 
 bool canBeNewAsset(String path) => !_dartSave.hasMatch(path);
 

@@ -37,18 +37,46 @@ void main() {
     expect(assetSources(packages), isNot(contains(packages.pubspecs.single)));
   });
 
+  _assetTest('tracks URI-encoded assets in the project and path packages', (packages) {
+    const name = 'Grüße #1 100%.txt';
+    final encoded = Uri.encodeComponent(name);
+    for (final (source, bundled) in [
+      ('assets/$name', 'assets/$encoded'),
+      ('../kit/images/$name', 'packages/kit/images/$encoded'),
+    ]) {
+      final file = File(source)..createSync(recursive: true);
+      File('$testAssetsDirectory/$bundled').createSync(recursive: true);
+      expect(packages.projectAssets(bundled.replaceAll('/', r'\')), isNotEmpty);
+      final before = assetFingerprint(packages);
+      file.writeAsStringSync('changed');
+      expect(assetFingerprint(packages), isNot(before));
+    }
+    for (final path in ['assets/100%.txt', 'assets/%FF.txt']) {
+      File(path).createSync();
+      expect(packages.projectAssets(path), [path.replaceAll('/', Platform.pathSeparator)]);
+    }
+  });
+
+  test('only temporary Dart saves are excluded from new assets', () {
+    expect(canBeNewAsset('foo.dart.tmp.123.456'), isFalse);
+    expect(canBeNewAsset('foo.dart.tmpl'), isTrue);
+    expect(canBeNewAsset('foo.dart'), isTrue);
+  });
+
   _assetTest('a Dart save next to an asset leaves the bundle current, a new asset does not', (packages) {
     _write('$testAssetsDirectory/packages/kit/data.txt');
     _write('../kit/lib/data.txt');
     final source = _write('../kit/lib/kit.dart');
     final before = assetFingerprint(packages);
+    File(source).writeAsStringSync('changed');
+    expect(assetFingerprint(packages), before);
     final temporary = _write('../kit/lib/kit.dart___jb_tmp___');
     _write('../kit/lib/.kit.dart.swp');
     expect(assetFingerprint(packages), before);
     File(temporary).renameSync(source);
     expect(assetFingerprint(packages), before);
 
-    final added = _write('../kit/lib/new.txt');
+    final added = _write('../kit/lib/new.dart');
     final after = assetFingerprint(packages);
     expect(after, isNot(before));
     final renamed = File(added).renameSync('$added.renamed');

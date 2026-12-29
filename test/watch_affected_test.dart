@@ -262,6 +262,7 @@ void main() {
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 1);
     await watch.next('Watching ');
+    fixture.write('lib/new.dart', '');
     fixture.write('lib/.a.dart.swp', '');
     fixture.write('lib/a.dart.tmp', 'int a() => 2;\n');
     File('${fixture.root}/lib/a.dart.tmp').renameSync('${fixture.root}/lib/a.dart');
@@ -269,6 +270,24 @@ void main() {
     expect(watch.log, isNot(contains('restarting.')));
     File('${fixture.root}/lib/data.txt').deleteSync();
     await watch.next('data.txt changed, restarting.');
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('restarts for new Dart samples next to a bundled one', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('lib/sample.dart', '')
+      ..write('build/unit_test_assets/lib/sample.dart', '')
+      ..write('lib/a.dart', 'int a() => 1;\n')
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart'], body: 'expect(a(), 1);'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.write('lib/a.dart', 'int a() => 2;\n');
+    await watch.nextSummary(passed: 0, failed: 1);
+    expect(watch.log, isNot(contains('restarting.')));
+    fixture.write('lib/new.dart', '');
+    await watch.next('new.dart changed, restarting.');
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
