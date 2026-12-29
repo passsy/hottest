@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/project/package_config.dart';
+import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/run/file_reads.dart';
@@ -19,6 +20,50 @@ void main() {
     project.record(project.load(), {0: _pass});
     expect(project.check().files, contains(_file));
     project.write('../dep/lib/value.dart', 'const value = 2;');
+    expect(project.check().files, isEmpty);
+  });
+
+  test('a started program needs a source in lib/build', () {
+    final project = _project('''
+import 'process.dart';
+void main() => TestProcess.start('dart', ['bin/tool.dart']);
+''');
+    project
+      // Like the one of package:test_process.
+      ..write('process.dart', '''
+class TestProcess {
+  static Future<Process> start(String executable, List<String> args) => Process.start(executable, args);
+}
+''')
+      ..write('bin/tool.dart', "import '../lib/build/it.dart';")
+      ..write('lib/build/it.dart', 'const it = 1;')
+      ..record(project.load(), {0: _pass});
+    expect(project.check().files, contains(_file));
+    project.write('lib/build/it.dart', 'const it = 2;');
+    expect(project.check().files, isEmpty);
+  });
+
+  test('a started program can need what is in an unreadable directory', () {
+    final project = _project(_startsProgram);
+    final data = project.directory('data')..createSync();
+    addTearDown(() => Process.runSync('chmod', ['755', data.path]));
+    project.write('bin/tool.dart', 'void main() {}');
+    Process.runSync('chmod', ['000', data.path]);
+    project.record(project.load(), {0: _pass});
+    expect(project.check().files, isEmpty);
+  }, testOn: '!windows');
+
+  test('only a package in the pub cache never changes', () {
+    final sdk = Sdk.dart(dartSdkOfHottest());
+    String path(String it) => File(it).absolute.uri.toFilePath();
+    expect(isPinnedPath(path('../hosted/pub.dev/it-1.2.0/lib/it.dart'), sdk), isTrue);
+    expect(isPinnedPath(path('lib/hosted/pub.dev/it-1.2.0/it.dart'), sdk), isFalse);
+    expect(isPinnedPath(path('../dep/lib/hosted/pub.dev/it.dart'), sdk), isFalse);
+  });
+
+  test('two tests of the same name have no result', () {
+    final project = _project();
+    project.record(project.load(), {0: _failure, 1: _pass}, names: ['$_file same', '$_file same']);
     expect(project.check().files, isEmpty);
   });
 
@@ -102,6 +147,7 @@ Future<String> run() => $call;
       stoppedText(5, TestOutcome.values),
       'stopped: 1 of 5 tests passed, 1 failed, 1 skipped, 1 flaky, 1 did not run to the end',
     );
+    expect(stoppedText(2, [TestOutcome.passed, TestOutcome.failed]), 'stopped: 1 of 2 tests passed, 1 failed');
   });
 
   test('a flaky test runs again even after a pass', () {
@@ -122,6 +168,67 @@ Future<String> run() => $call;
     expect(project.results.existsSync(), isFalse);
   });
 
+  test('a listed symlink leads to another directory', () async {
+    final project = _project();
+    project
+      ..write('data/a/it.txt', '1')
+      ..write('data/b/it.txt', '2');
+    final link = Link(project.path('data/link'))..createSync('a');
+    await project.settle();
+    project.record(project.load(), {0: _pass}, reads: project.reads(ReadKind.tree, 'data'));
+    expect(project.check().files, [_file]);
+    link.updateSync('b');
+    expect(project.check().files, isEmpty);
+  }, testOn: '!windows');
+
+  test('a listed directory has a symlink out of the project', () async {
+    final project = _project();
+    project.directory('../outside').createSync();
+    project.directory('data').createSync();
+    Link(project.path('data/link')).createSync(project.directory('../outside').path);
+    await project.settle();
+    project.record(project.load(), {0: _pass}, reads: project.reads(ReadKind.tree, 'data'));
+    expect(project.check().files, isEmpty);
+  }, testOn: '!windows');
+
+  for (final (name, file, change) in [
+    // From outside the project, where no read counts.
+    (
+      'moved another file over one it read',
+      'data/a.txt',
+      (_Project project) => project.file('../moved.txt').renameSync(project.path('data/a.txt')),
+    ),
+    (
+      'made a symlink it read lead elsewhere',
+      'data/link',
+      (_Project project) => Link(project.path('data/link')).updateSync('b.txt'),
+    ),
+  ]) {
+    for (final isDuringRun in [false, true]) {
+      test('${isDuringRun ? 'a test' : 'after its run, something'} $name', () async {
+        final project = _project();
+        project
+          ..write('data/a.txt', '1')
+          ..write('data/b.txt', '2')
+          ..write('../moved.txt', '2');
+        Link(project.path('data/link')).createSync('a.txt');
+        await project.settle();
+        final run = project.load();
+        final start = DateTime.now();
+        final reads = project.reads(ReadKind.path, file);
+        if (isDuringRun) {
+          change(project);
+          project.record(run, {0: _pass}, reads: reads, start: start);
+        } else {
+          project.record(run, {0: _pass}, reads: reads, start: start);
+          expect(project.check().files, [_file]);
+          change(project);
+        }
+        expect(project.check().files, isEmpty);
+      }, testOn: '!windows');
+    }
+  }
+
   test('a directory inside a listing was relinked during the test', () async {
     final project = _project();
     for (final name in ['data', 'via', 'a', 'b']) {
@@ -129,11 +236,10 @@ Future<String> run() => $call;
     }
     final link = Link(project.file('via/target').path)..createSync('../a');
     Link(project.file('data/link').path).createSync('../via/target');
-    final reads = FileReads([project.root.path])
-      ..restore(ReadKind.list, project.directory('data').absolute.path, source: _file, isDeclaring: false);
+    final reads = project.reads(ReadKind.list, 'data');
     final run = project.load();
     // Only the intermediate link's parent gets a new time.
-    await Future<void>.delayed(fileTimeLag * 3);
+    await project.settle();
     link.updateSync('../b');
     final start = project.directory('via').statSync().changed.add(fileTimeLag);
     project.record(run, {0: _pass}, reads: reads, start: start);
@@ -147,7 +253,6 @@ Future<String> run() => $call;
       ('a part', 'part "lib/used.dart";'),
       ('a conditional import', "import 'stub.dart'\n    if (dart.library.io) 'lib/used.dart' as it;"),
       ('one after a semicolon in a comment', "import 'stub.dart' // web; or\n if (dart.library.io) 'lib/used.dart';"),
-    expect(stoppedText(2, [TestOutcome.passed, TestOutcome.failed]), 'stopped: 1 of 2 tests passed, 1 failed');
       ('one next to text that is no path', "import '%FF.dart'; import '//host/it.dart'; import 'lib/used.dart';"),
       ('one after a comment', "/* part of what doesn't*.dart' */ import 'package:app/used.dart';"),
       ('one through another file', "import 'between.dart';"),
@@ -211,6 +316,38 @@ Future<String> run() => $call;
       project.write('used.dart', '100');
       sources.settle();
       expect(sources.isSettled, isTrue);
+    });
+
+    test('is not stuck on a file that nothing compiled when that is gone', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('sub/draft.dart', '1');
+      sources
+        ..refresh([project.path('a_test.dart')])
+        ..settle()
+        ..refresh([project.path('sub/draft.dart')]);
+      // One event, which does not name the draft.
+      project.directory('sub').renameSync(project.path('sub2'));
+      sources
+        ..refresh([project.path('a_test.dart')])
+        ..settle();
+      expect(sources.isSettled, isTrue);
+      expect(sources.changed(), isEmpty);
+    });
+
+    test('is not of a draft that changed before the first compile with it', () {
+      final project = _project();
+      final sources = project.sources;
+      project.write('draft.dart', '1');
+      sources
+        ..refresh([project.path('a_test.dart')])
+        ..settle()
+        ..refresh([project.path('draft.dart')]);
+      project.write('a_test.dart', "import 'draft.dart';");
+      sources.refresh([project.path('a_test.dart')]);
+      project.write('draft.dart', '10');
+      sources.settle();
+      expect(sources.isSettled, isFalse);
     });
 
     test('does not trust the time of a file that changed right before it was read', () {
@@ -299,6 +436,14 @@ class _Project {
     return saved;
   }
 
+  /// Until a run that starts now can tell that nothing changed since.
+  Future<void> settle() => Future<void>.delayed(fileTimeLag * 3);
+
+  /// What a test read, [path] itself without its symlinks resolved.
+  FileReads reads(ReadKind kind, String path) {
+    return FileReads([root.path])..restore(kind, this.path(path), source: _file, isDeclaring: false);
+  }
+
   UnchangedFiles check([String? filter]) => load().check([_file], filter);
 
   void record(
@@ -318,36 +463,4 @@ class _Project {
       declareStart: time,
     );
   }
-    test('is not stuck on a file that nothing compiled when that is gone', () {
-      final project = _project();
-      final sources = project.sources;
-      project.write('sub/draft.dart', '1');
-      sources
-        ..refresh([project.path('a_test.dart')])
-        ..settle()
-        ..refresh([project.path('sub/draft.dart')]);
-      // One event, which does not name the draft.
-      project.directory('sub').renameSync(project.path('sub2'));
-      sources
-        ..refresh([project.path('a_test.dart')])
-        ..settle();
-      expect(sources.isSettled, isTrue);
-      expect(sources.changed(), isEmpty);
-    });
-
-    test('is not of a draft that changed before the first compile with it', () {
-      final project = _project();
-      final sources = project.sources;
-      project.write('draft.dart', '1');
-      sources
-        ..refresh([project.path('a_test.dart')])
-        ..settle()
-        ..refresh([project.path('draft.dart')]);
-      project.write('a_test.dart', "import 'draft.dart';");
-      sources.refresh([project.path('a_test.dart')]);
-      project.write('draft.dart', '10');
-      sources.settle();
-      expect(sources.isSettled, isFalse);
-    });
-
 }
