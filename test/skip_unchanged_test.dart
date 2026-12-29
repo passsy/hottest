@@ -589,6 +589,30 @@ void main() => test('slow', () async {
     expect(await after.quit(), 0, reason: after.log);
   });
 
+  test('--watch runs the tests of a source that changed before it watched', () async {
+    final fixture = await _fixture();
+    // The tests are declared after the compile and before the watches.
+    fixture.write('test/saves_test.dart', '''
+import 'dart:io';
+
+void main() {
+  final edit = File('build/edit');
+  if (edit.existsSync()) {
+    edit.renameSync('lib/number.dart');
+  }
+}
+''');
+    final first = await _run(fixture, ['--skip-unchanged']);
+    expect(first.exitCode, 0, reason: first.combined);
+    fixture
+      ..runCounts()
+      ..write('build/edit', 'const number = 2;\n');
+    final watch = await fixture.watch(['--workers=1', '--skip-unchanged']);
+    await watch.nextSummary(passed: 0, failed: 1);
+    expect(fixture.runCounts().keys, ['imports 2'], reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('--watch runs a test without its @Skip once that is removed', () async {
     final fixture = await _fixture();
     String source(String annotation) {

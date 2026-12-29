@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
+import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:hottest/src/processors.dart';
@@ -202,6 +203,10 @@ final assetsChangedByRuns = <String>{};
 /// that did not change them.
 final dependenciesChangedByRuns = <String>{};
 
+/// The sources that restarted a session because they changed while it compiled,
+/// until one compiles without a change. Something can write them each time.
+final sourcesChangedByCompiles = <String>{};
+
 /// Takes the place of stdin once it ended, as with `< /dev/null`.
 ///
 /// Dart closes it then, and the pipe to the next process it starts gets its
@@ -325,19 +330,18 @@ Future<({String? filter, bool restart})> _watchSession(
   if (bundled) {
     stdout.writeln('bundled assets');
   }
-  final assetFiles = assetSources().map((it) => File(it).absolute.path).toSet();
+  final assetStamps = {for (final path in assetSources()) File(path).absolute.path: fileStamp(File(path))};
+  final assetFiles = assetStamps.keys.toSet();
   final assetDirectories = assetFiles.map((it) => File(it).parent.path).toSet();
 
   var phase = Stopwatch()..start();
   final testFiles = selectTestFiles(options);
   final testConfig = testConfigEnvironment();
   final saved = SavedResults.load(sdk, options, packages, testFiles, testConfig);
-  final unchanged = options.skipUnchanged ? saved.check(testFiles, initialFilter) : const UnchangedFiles();
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
   status.show('compiling ${testFiles.length} test files');
   final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
-  saved.sources.settle();
   status.clear();
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
   reportBroken(broken);
@@ -390,8 +394,20 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   readNewSources();
+  // After reading them, so [compiled] is what the program has.
+  saved.sources.settle();
+  final outdated = saved.sources.outdated;
+  if (!sourcesChangedByCompiles.containsAll(outdated)) {
+    // Not reloaded, nobody knows which variables the program has.
+    stdout.writeln('${formatChangedNames(outdated.map(baseName))} changed while the tests compiled, restarting.');
+    sourcesChangedByCompiles.addAll(outdated);
+    await compiler.quit();
+    return (filter: initialFilter, restart: true);
+  }
+  if (outdated.isEmpty) {
+    sourcesChangedByCompiles.clear();
+  }
   final reads = fileReads = FileReads(saved.roots);
-  unchanged.restoreReads(reads);
 
   phase = Stopwatch()..start();
   status.show('starting workers');
@@ -518,7 +534,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final failedTearDowns = <String>{};
   // Latest outcome of each test that has run, also before this session, by its
   // testKey. A file with several tests of one name is never skipped.
-  final testOutcomes = unchanged.outcomes;
+  final testOutcomes = <String, TestOutcome>{};
 
   // Set once the initial run completes, from when on the prompt is shown.
   bool isWatching = false;
@@ -673,15 +689,16 @@ Future<({String? filter, bool restart})> _watchSession(
     needsRestart = true;
   }
 
+  /// Not those written again as they were, or changed shortly before the watch,
+  /// which macOS also reports.
+  List<String> changedDependencies() => [
+    for (final MapEntry(key: path, value: content) in _dependencyContents().entries)
+      if (content != dependenciesBefore[path]) path,
+  ];
+
   /// Restarts when the lockfile or the package config changed.
   void checkDependencies() {
-    final contents = _dependencyContents();
-    // Written again as it was, or changed shortly before the watch, which
-    // macOS also reports.
-    final changed = [
-      for (final MapEntry(key: path, value: content) in contents.entries)
-        if (content != dependenciesBefore[path]) path,
-    ];
+    final changed = changedDependencies();
     if (changed.isEmpty || done.isCompleted) {
       logOwedDone();
       return;
@@ -798,15 +815,14 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     }
     if (!needsRestart) {
-      final contents = _dependencyContents();
-      final isOutdated = contents.entries.any((it) => it.value != dependenciesBefore[it.key]);
-      if (isOutdated && !(dependencyDebounce?.isActive ?? false)) {
+      final changed = changedDependencies();
+      if (changed.isNotEmpty && !(dependencyDebounce?.isActive ?? false)) {
         // The event is still to come, and this run is not done before.
         checkDependenciesSoon();
       }
       if (!cancellation.isCancelled) {
         // No test of this run changes them, so the next change is the user's.
-        dependenciesChangedByRuns.removeWhere((path) => contents[path] == dependenciesBefore[path]);
+        dependenciesChangedByRuns.removeWhere((path) => !changed.contains(path));
       }
     }
     if (options.timelinePath case final path?) {
@@ -1529,6 +1545,31 @@ Future<({String? filter, bool restart})> _watchSession(
   subscriptions
     ..add(File(lockfilePath).absolute.parent.watch().listen(onDependencies))
     ..add(File(packageConfigPath).absolute.parent.watch().listen(onDependencies));
+  // What changed since the compile, before the watches.
+  for (final path in [
+    ...saved.sources.outdated,
+    for (final MapEntry(key: path, value: stamp) in assetStamps.entries)
+      if (fileStamp(File(path)) != stamp) path,
+  ]) {
+    onPathChange(path);
+  }
+  if (changedDependencies().isNotEmpty) {
+    checkDependenciesSoon();
+  }
+  if (!saved.sources.isSettled) {
+    // They compile again, whether or not they look like [compiled].
+    changedInRun.clear();
+  }
+  final UnchangedFiles unchanged;
+  if (options.skipUnchanged && saved.sources.isSettled) {
+    // A program that a test starts has the other sources as they are now.
+    saved.sources = saved.sources.next(const [], compiled: compiler.sourcePaths.toSet());
+    unchanged = saved.check(testFiles, initialFilter);
+  } else {
+    unchanged = const UnchangedFiles();
+  }
+  unchanged.restoreReads(reads);
+  testOutcomes.addAll(unchanged.outcomes);
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');
@@ -1550,8 +1591,6 @@ Future<({String? filter, bool restart})> _watchSession(
         await updateGraph(null, const {});
       }
     }
-    // macOS also reports changes from shortly before the watch.
-    changed.removeWhere((it) => compiled.containsKey(it) && _contentOf(it) == compiled[it]);
   });
   await busy;
   isWatching = true;
