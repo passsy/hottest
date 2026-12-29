@@ -103,7 +103,7 @@ Future<void> main() async {
     test('$signal ends --watch with a blocked worker and what its test started', () async {
       final (watch, pids) = await _watchBlocked();
       expect(await watch.signal(signal), signal == ProcessSignal.sigint ? 130 : 143, reason: watch.log);
-      expect(watch.log, endsWith('  stopped: 0 of 1 tests passed, 1 did not run to the end'));
+      expect(watch.log, endsWith('  stopped'));
       await _expectGone(pids);
     }, testOn: 'posix');
   }

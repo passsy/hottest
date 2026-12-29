@@ -286,22 +286,6 @@ void main() {
   });
 
   group('files that a test reads while it declares its tests', () {
-    test('a test that writes during startup reruns only once even when all tests were skipped', () async {
-      final watch = _Watch(
-        {'setup': (it) {}},
-        declare: (it) {
-          if (it.renewals == 0) {
-            it.read('setup.json', source: 'setup');
-            it.writeUnseen('setup.json', it.unique());
-          } else {
-            it.write('setup.json', it.unique(), source: 'setup');
-          }
-        },
-      );
-      expect(await watch.start({}, skipUnchanged: true), {'setup': 1});
-      expect(watch.skipped, {'setup': 'setup.json'});
-    });
-
     test('need new workers, once and before the tests run', () async {
       final renewalsAtRun = <int>[];
       final watch = _Watch({
@@ -354,15 +338,6 @@ void main() {
       expect(await watch.save('config.json', '2'), {'a': 1, 'b': 1});
       expect(watch.renewals, 1);
     });
-  });
-
-  test('a save after nothing ran at startup is outside the run', () async {
-    final watch = _Watch({'unchanged': (it) {}}, declare: (it) => it.writeUnseen('pubspec.lock', '1'));
-    expect(await watch.start({}, skipUnchanged: true), isEmpty);
-    final String lockfile = watch.pathOf('pubspec.lock');
-    expect(watch.reruns.isOfRun(lockfile), isTrue);
-    watch.writeUnseen('pubspec.lock', '2');
-    expect(watch.reruns.isOfRun(lockfile), isFalse);
   });
 
   test('ignores a save without a change', () async {
@@ -504,8 +479,8 @@ class _Watch extends ReadFiles {
     }
   }
 
-  /// Declares and optionally runs all tests, returns what reran after that.
-  Future<Map<String, int>> start(Map<String, String> files, {bool skipUnchanged = false}) async {
+  /// Declares and runs all tests, returns what reran after that.
+  Future<Map<String, int>> start(Map<String, String> files) async {
     for (final MapEntry(key: path, value: content) in files.entries) {
       writeUnseen(path, content);
     }
@@ -521,11 +496,7 @@ class _Watch extends ReadFiles {
       isMacOS: _isMacOS,
     );
     await _declare();
-    if (skipUnchanged) {
-      reruns.catchUp(watchReads: () => {}, onChange: reruns.add);
-    } else {
-      await _run(_testFiles);
-    }
+    await _run(_testFiles);
     return settle();
   }
 

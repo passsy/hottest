@@ -252,42 +252,17 @@ void main() {
     },
   );
 
-  test('hot reloads an atomic Dart save next to an asset', () async {
+  test('notices a save that renames a temporary file to the source', () async {
     final fixture = await _fixture();
     fixture
-      ..write('lib/data.txt', 'a')
-      ..write('build/unit_test_assets/lib/data.txt', 'a')
       ..write('lib/a.dart', 'int a() => 1;\n')
       ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart'], body: 'expect(a(), 1);'));
     final watch = await fixture.watch(['--workers=1']);
     await watch.nextSummary(passed: 1);
     await watch.next('Watching ');
-    fixture.write('lib/new.dart', '');
-    fixture.write('lib/.a.dart.swp', '');
     fixture.write('lib/a.dart.tmp', 'int a() => 2;\n');
     File('${fixture.root}/lib/a.dart.tmp').renameSync('${fixture.root}/lib/a.dart');
     await watch.nextSummary(passed: 0, failed: 1);
-    expect(watch.log, isNot(contains('restarting.')));
-    File('${fixture.root}/lib/data.txt').deleteSync();
-    await watch.next('data.txt changed, restarting.');
-    expect(await watch.quit(), 0, reason: watch.log);
-  });
-
-  test('restarts for new Dart samples next to a bundled one', () async {
-    final fixture = await _fixture();
-    fixture
-      ..write('lib/sample.dart', '')
-      ..write('build/unit_test_assets/lib/sample.dart', '')
-      ..write('lib/a.dart', 'int a() => 1;\n')
-      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart'], body: 'expect(a(), 1);'));
-    final watch = await fixture.watch(['--workers=1']);
-    await watch.nextSummary(passed: 1);
-    await watch.next('Watching ');
-    fixture.write('lib/a.dart', 'int a() => 2;\n');
-    await watch.nextSummary(passed: 0, failed: 1);
-    expect(watch.log, isNot(contains('restarting.')));
-    fixture.write('lib/new.dart', '');
-    await watch.next('new.dart changed, restarting.');
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
@@ -302,14 +277,12 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
 ''')
       ..write('test/a_test.dart', _test('a', imports: ['package:fixture/a.dart']))
       ..write('test/named_test.dart', _test('named'))
-      // Only the program outside the worker names this test file.
-      ..write('bin/runner.dart', "import '../test/named_test.dart' as named;\nvoid main() => named.main();")
       ..write(
         'test/drive_test.dart',
         _test(
           'drive',
           imports: ['package:fixture/driver.dart'],
-          body: "expect(() => drive('bin/runner.dart'), isA<Function>());",
+          body: "expect(() => drive('test/named_test.dart'), isA<Function>());",
         ),
       );
     final watch = await fixture.watch(['--workers=1']);
@@ -506,42 +479,6 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
-  test(
-    'waits for a fix when a path package breaks asset bundling on restart',
-    () async {
-      final fixture = await Fixture.flutter('hottest_watch_assets_');
-      addTearDown(fixture.dispose);
-      const pubspec = 'name: kit\nenvironment:\n  sdk: ^3.5.0\n';
-      fixture
-        ..write('../kit/pubspec.yaml', pubspec)
-        ..write('lib/runs.dart', Fixture.runsLibrary)
-        ..write('test/a_test.dart', Fixture.quietTest(package: 'flutter_test/flutter_test.dart'));
-      File('${fixture.root}/pubspec.yaml').writeAsStringSync('  kit:\n    path: ../kit\n', mode: FileMode.append);
-      final get = await Process.run(
-        flutterExecutable!,
-        ['pub', 'get', '--offline'],
-        workingDirectory: fixture.root,
-        runInShell: Platform.isWindows,
-      );
-      expect(get.exitCode, 0, reason: '${get.stdout}\n${get.stderr}');
-      final watch = await fixture.watch(['--workers=1']);
-      await watch.nextSummary(passed: 1);
-      await watch.next('Watching ');
-
-      fixture.write('../kit/pubspec.yaml', '${pubspec}flutter:\n  assets:\n    - missing.txt\n');
-      await watch.next('missing.txt');
-      expect(await watch.next('  done: bundling assets failed'), endsWith('fix the error and press Enter.'));
-      fixture.write('../kit/pubspec.yaml', pubspec);
-      watch.send('');
-      await watch.next('bundled assets');
-      await watch.nextSummary(passed: 1);
-      expect(fixture.runCounts(), {'none': 2});
-      expect(await watch.quit(), 0, reason: watch.log);
-    },
-    tags: 'flutter',
-    skip: skipWithoutFlutter,
-  );
-
   test('ends when it restarts with a compile error and nobody can press Enter', () async {
     final fixture = await _fixture();
     fixture
@@ -568,11 +505,9 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     await watch.nextSummary(passed: 1);
     await watch.next('Watching ');
 
-    fixture
-      ..write('dart_test.yaml', 'skip: true\n')
-      ..write('test/b_test.dart', _test('b'));
+    fixture.write('test/b_test.dart', _test('b'));
     await watch.next('Test files were added, removed or fixed, restarting.');
-    expect(await watch.next('  done: '), endsWith('=> 2 skipped'));
+    await watch.nextSummary(passed: 2);
     expect(await watch.signal(ProcessSignal.sigterm), Platform.isWindows ? isNot(0) : 143, reason: watch.log);
   });
 
@@ -595,8 +530,6 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     await watch.nextSummary(passed: 2);
     await watch.next('Watching ');
 
-    final results = File('${fixture.root}/build/hottest/results.json');
-    final before = results.readAsStringSync();
     fixture.write('lib/a.dart', 'int a() => missing;\n');
     await watch.next('  done: compile failed');
     watch.send('runs');
@@ -604,7 +537,6 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
       RegExp(r'  done: ✓ 2 passed .*  \(old code, the last change does not compile\)  \(filter: runs\)$'),
     );
 
-    expect(results.readAsStringSync(), before);
     fixture.write('lib/a.dart', 'int a() => 2;\n');
     expect(await watch.nextSummary(passed: 1, filter: 'runs'), endsWith('  => all 2 tests pass'));
     expect(await watch.quit(), 0, reason: watch.log);

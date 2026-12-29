@@ -4,14 +4,14 @@ import 'package:hottest/src/test_config.dart';
 import 'package:hottest/src/test_on.dart';
 
 /// The project's dart_test.yaml for the workers, see testConfigJson.
-Map<String, String>? testConfigEnvironment() {
+final Map<String, String>? testConfigEnvironment = () {
   final file = File('dart_test.yaml');
   if (!file.existsSync()) {
     return null;
   }
   final json = testConfigJson(file.readAsStringSync());
   return json == null ? null : {'HOTTEST_TEST_CONFIG': json};
-}
+}();
 
 /// The test files to run, relative to the project.
 List<String> selectTestFiles(Options options) {

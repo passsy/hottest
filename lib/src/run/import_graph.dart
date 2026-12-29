@@ -77,9 +77,23 @@ class ImportGraph {
     return files.contains(entry) && files.containsAll(configs.keys) && files.containsAll(configs.values.nonNulls);
   }
 
-  /// The files that need one of [paths], and [paths]. Null when that is every
-  /// test, like for a library that the worker itself imports.
-  Set<String>? dependentsOf(Iterable<String> paths) {
+  /// Use the VM to narrow the compiler's list. A source the VM cannot
+  /// attribute to a test (such as an empty part) counts against every file.
+  Map<String, Set<String>> inputs(Set<String> compiled) {
+    final result = {for (final file in configs.keys) file: <String>{}};
+    final importers = _importers();
+    final tests = configs.keys.toSet();
+    for (final path in compiled) {
+      final affected = _dependentsOf([path], importers)?.intersection(tests);
+      final files = affected == null || affected.isEmpty ? configs.keys : affected;
+      for (final file in files) {
+        result[file]!.add(path);
+      }
+    }
+    return result;
+  }
+
+  Map<String, Set<String>> _importers() {
     final roots = {...configs.keys, ...configs.values.nonNulls};
     final importers = <String, Set<String>>{};
     void addEdge(String from, String to) => (importers[to] ??= {}).add(from);
@@ -97,6 +111,14 @@ class ImportGraph {
         addEdge(test, config);
       }
     }
+    return importers;
+  }
+
+  /// The files that need one of [paths], and [paths]. Null when that is every
+  /// test, like for a library that the worker itself imports.
+  Set<String>? dependentsOf(Iterable<String> paths) => _dependentsOf(paths, _importers());
+
+  Set<String>? _dependentsOf(Iterable<String> paths, Map<String, Set<String>> importers) {
     final dependents = {...paths};
     final open = [...dependents];
     while (open.isNotEmpty) {
@@ -111,11 +133,10 @@ class ImportGraph {
 }
 
 final _startsIsolate = RegExp('spawnHybrid|spawnUri');
-// Also TestProcess of package:test_process.
-final _startsProcess = RegExp(r'\b\w*Process\s*\.\s*(run|start)');
+final _startsProcess = RegExp(r'\bProcess\s*\.\s*(run|start)');
 // Not when a string names the executable. Another file can name one in a
 // variable.
-final _startsUnknownProcess = RegExp(r'''\b\w*Process\s*\.\s*(run|start)(Sync)?\b(?!\s*\(\s*r?('[^'$]*'|"[^"$]*"))''');
+final _startsUnknownProcess = RegExp(r'''\bProcess\s*\.\s*(run|start)(Sync)?\b(?!\s*\(\s*r?('[^'$]*'|"[^"$]*"))''');
 final _dartExecutable = RegExp(
   r'''resolvedExecutable|Platform\s*\.\s*executable|['"/\\](dart|flutter)(\.exe|\.bat)?['"]''',
 );

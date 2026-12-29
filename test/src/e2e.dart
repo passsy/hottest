@@ -182,8 +182,7 @@ dev_dependencies:
     final config = jsonDecode(sourceConfigFile.readAsStringSync()) as Map<String, dynamic>;
     final packages = [
       for (final raw in (config['packages'] as List).cast<Map<String, dynamic>>())
-        // Without a package graph, each package could depend on its sources.
-        if (raw['name'] != 'hottest') {...raw, 'rootUri': sourceConfigDir.resolve(raw['rootUri'] as String).toString()},
+        {...raw, 'rootUri': sourceConfigDir.resolve(raw['rootUri'] as String).toString()},
       {'name': 'fixture', 'rootUri': Directory(root).uri.toString(), 'packageUri': 'lib/', 'languageVersion': '3.5'},
     ];
     // Older than the package config, which hottest otherwise refuses.
@@ -308,22 +307,13 @@ void main() => test('none', () {
 
   /// Runs hottest once with a JSON file reporter and parses every test
   /// outcome by name.
-  Future<RunOutcome> run(
-    List<String> args, {
-    Map<String, String> extraEnvironment = const {},
-    bool withoutCI = false,
-  }) async {
+  Future<RunOutcome> run(List<String> args, {Map<String, String> extraEnvironment = const {}}) async {
     final report = File('$root/report_${DateTime.now().microsecondsSinceEpoch}.json');
-    final Map<String, String> env = {...environment, ...extraEnvironment};
-    if (withoutCI) {
-      env.remove('CI');
-    }
     final result = await Process.run(
       Platform.resolvedExecutable,
       _command(['--file-reporter=json:${report.path}', ...args]),
       workingDirectory: root,
-      environment: env,
-      includeParentEnvironment: !withoutCI,
+      environment: {...environment, ...extraEnvironment},
       // hottest prints UTF-8, like ⚠, which the code page of Windows garbles.
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
@@ -398,17 +388,10 @@ void main() => test('none', () {
   /// Starts `hottest --watch` with [args], killed at the end of the test.
   ///
   /// Windows can't run it [inTerminal].
-  Future<WatchSession> watch(List<String> args, {bool inTerminal = false}) {
-    return start(['--watch', ...args], inTerminal: inTerminal);
-  }
-
-  /// Starts hottest with [args], killed at the end of the test.
-  ///
-  /// Windows can't run it [inTerminal].
-  Future<WatchSession> start(List<String> args, {bool inTerminal = false}) async {
+  Future<WatchSession> watch(List<String> args, {bool inTerminal = false}) async {
     final process = await Process.start(
       inTerminal ? 'python3' : Platform.resolvedExecutable,
-      inTerminal ? _terminalCommand(args) : _command(args),
+      inTerminal ? _terminalCommand(['--watch', ...args]) : _command(['--watch', ...args]),
       workingDirectory: root,
       environment: inTerminal ? _terminalEnvironment : environment,
       includeParentEnvironment: !inTerminal,

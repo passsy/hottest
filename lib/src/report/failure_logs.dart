@@ -57,12 +57,12 @@ class FailureLogs {
 
   /// Deletes log files that do not belong to any currently declared test in
   /// [names] (e.g. after a test was renamed or removed in `--watch`).
-  void retainTests(List<String> names) {
+  void retainTests(List<String> names, {List<Declaration>? declarations}) {
     final keep = <String>{};
     final occurrences = nameOccurrences(names);
     for (final (index, fullName) in names.indexed) {
       final base = _testBaseName(fullName, occurrences[index]);
-      final tearDownBase = _tearDownBaseName(splitTestName(fullName).$1);
+      final tearDownBase = _tearDownBaseName(declarations?[index].file ?? splitTestName(fullName).$1);
       keep
         ..add('$base.log')
         ..add('$base.recheck.log')
@@ -94,18 +94,21 @@ class FailureLogs {
   /// and was printed instead.
   String? writeFailure({
     required String fullName,
+    String? testFile,
     int occurrence = 0,
     required TestResult result,
     required Isolation isolation,
     required bool flutter,
   }) {
-    final (file, name) = splitTestName(fullName);
+    final (file, name) = testFile == null
+        ? splitTestName(fullName)
+        : (testFile, fullName.substring(testFile.length + 1));
     final base = _testBaseName(fullName, occurrence);
     _deleteQuietly(File('$directory/$base.recheck.log'));
     final logFile = File('$directory/$base.log');
     final unit = flutter ? 'engine' : 'isolate';
     final buffer = StringBuffer()
-      ..writeln('Test:      ${testLabel(fullName)}')
+      ..writeln('Test:      $file "$name"')
       ..writeln('File:      $file')
       ..writeln('Status:    FAILED')
       ..writeln('Duration:  ${formatDuration(Duration(milliseconds: result.ms))}')
@@ -130,6 +133,7 @@ class FailureLogs {
   /// null when it could not be written and was printed instead.
   String? writeRecheck({
     required String fullName,
+    String? testFile,
     int occurrence = 0,
     required TestResult retry,
     required bool flutter,
@@ -138,7 +142,9 @@ class FailureLogs {
     String? diagnosis,
     List<String> differingSettings = const [],
   }) {
-    final (file, name) = splitTestName(fullName);
+    final (file, name) = testFile == null
+        ? splitTestName(fullName)
+        : (testFile, fullName.substring(testFile.length + 1));
     final base = _testBaseName(fullName, occurrence);
     final original = File('$directory/$base.log');
     final logFile = File('$directory/$base.recheck.log');
@@ -149,7 +155,7 @@ class FailureLogs {
         ? 'PASSED ALONE (possible state leak)'
         : 'FAILED ON RECHECK';
     final buffer = StringBuffer()
-      ..writeln('Test:      ${testLabel(fullName)}')
+      ..writeln('Test:      $file "$name"')
       ..writeln('File:      $file')
       ..writeln('Status:    $status')
       ..writeln('Duration:  ${formatDuration(Duration(milliseconds: retry.ms))}')
@@ -289,13 +295,6 @@ class FailureLogs {
 List<int> nameOccurrences(List<String> names) {
   final seen = <String, int>{};
   return [for (final name in names) seen.update(name, (count) => count + 1, ifAbsent: () => 0)];
-}
-
-/// The [names], each one unique: those that several tests share get their
-/// [testKey].
-List<String> testKeys(List<String> names) {
-  final occurrences = nameOccurrences(names);
-  return [for (final (index, name) in names.indexed) testKey(name, occurrences[index])];
 }
 
 /// Tells tests with the same [name] apart, see [nameOccurrences]. Not to show.

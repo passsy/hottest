@@ -42,8 +42,6 @@ class ReadReruns {
 
   final DateTime _sessionStart;
 
-  /// When the last run started, or the session before the first one.
-  DateTime get runStart => _runStart;
   DateTime _runStart;
 
   /// Null until the first run ended.

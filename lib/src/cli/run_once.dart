@@ -5,7 +5,6 @@ import 'dart:io';
 
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
-import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
@@ -27,9 +26,8 @@ import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/file_reads.dart';
-import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/saved_results.dart';
-import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -65,6 +63,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     phaseStartNs = nowNs;
   }
 
+  if (!options.skipUnchanged) {
+    SavedResults.invalidate();
+  }
   final hooks = Stopwatch()..start();
   status.show('running build hooks');
   await runBuildHooks(sdk);
@@ -81,62 +82,44 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   // its package directory would race with itself (#18).
   final assetsPhase = Stopwatch()..start();
   final packages = PackageConfig.load();
-  final assetsRebuilt = ensureTestAssets(sdk, AssetPackages(sdk, packages)).whenComplete(assetsPhase.stop);
-  bool assetsFailed = false;
-  // Also join Flutter when another error takes precedence.
-  final assetsDone = assetsRebuilt.then(
-    (_) {},
-    onError: (_) {
-      assetsFailed = true;
-    },
-  );
+  final assets = AssetPackages(sdk, packages);
+  final assetsRebuilt = ensureTestAssets(sdk, assets).whenComplete(assetsPhase.stop);
+  // Not awaited before the tests compile.
+  unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
   List<String> testFiles = selectTestFiles(options);
   if (testFiles.isEmpty) {
     status.clear();
-    await assetsDone;
+    await assetsRebuilt.then((_) {}, onError: (_) {});
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
+  final SavedResults? saved;
+  final UnchangedFiles unchanged;
   if (options.skipUnchanged) {
-    // Which tests are left depends on them. Not part of the scan around it.
     phase.stop();
-    markPhase('scan');
     status.show('bundling assets');
     final bundled = await assetsRebuilt;
     status.clear();
     phases[bundled ? 'assets' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
     markPhase('assets');
     phase.start();
-  }
-  final testConfig = testConfigEnvironment();
-  // CI starts from a fresh checkout, where nothing would read them. A pass in a
-  // shuffled order says nothing about the usual one.
-  final SavedResults? saved;
-  if (options.skipUnchanged || (options.seed == null && !Platform.environment.containsKey('CI'))) {
-    saved = SavedResults.load(sdk, options, packages, testFiles, testConfig);
+    saved = SavedResults(sdk, options, packages, options.name);
+    unchanged = saved.begin(testFiles);
+    testFiles = testFiles.where((it) => !unchanged.files.contains(it)).toList();
+    if (testFiles.isEmpty) {
+      writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
+      final state = overallStateText(passed: unchanged.passed, skipped: unchanged.skipped);
+      stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
+      return 0;
+    }
   } else {
     saved = null;
+    unchanged = const UnchangedFiles();
   }
-  final unchanged = options.skipUnchanged ? saved!.check(testFiles, options.name) : const UnchangedFiles();
-  if (unchanged.files.length == testFiles.length) {
-    status.clear();
-    writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
-    final state = overallStateText(
-      passed: unchanged.passed,
-      skipped: unchanged.skipped,
-      hasFilter: options.name != null,
-    );
-    stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
-    return 0;
-  }
-  if (options.skipUnchanged) {
-    status.clear();
-    stdout.writeln(unchanged.describeRunning());
-  }
-  testFiles = testFiles.where((it) => !unchanged.files.contains(it)).toList();
+  final compileStart = DateTime.now();
   await writeEntry(testFiles, sdk: sdk);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
@@ -166,9 +149,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   var broken = const <String, String>{};
   final kernelCache = KernelCache(sdk, options)..restoreTimings();
   var compileLabel = 'compile (cached)';
-  final onCI = Platform.environment.containsKey('CI');
   Future<void>? cachingPackages;
-  bool isEntryIntact = true;
+  bool canSave = saved != null;
   if (!upToDate) {
     compileLabel = 'compile';
     status.show('compiling ${testFiles.length} test files');
@@ -188,60 +170,36 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
-    final compileStart = DateTime.now();
-    final compiled = await compileTestFiles(sdk, dill, options, testFiles).onError<CompileError>((
-      error,
-      stackTrace,
-    ) async {
-      await assetsDone;
-      Error.throwWithStackTrace(error, stackTrace);
-    });
+    final compiled = await compileTestFiles(sdk, dill, options, testFiles);
     final compiler = compiled.compiler;
     broken = compiled.broken;
-    isEntryIntact = compiled.isEntryIntact;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
-    // Before the checks, which then also see a change right after it.
     final compiledFingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options))!;
-    saved?.sources.settle();
-    final isOutdated =
-        !isEntryIntact || !(saved?.sources.isSettled ?? true) || changedWhileCompiling(sourcesFile, compileStart);
-    // Only the flags make the next run compile again.
-    fingerprintFile.writeAsStringSync(isOutdated ? flags : compiledFingerprint);
+    saved?.compiled(compiler.sourcePaths);
+    final outdated = !compiled.isEntryIntact || changedWhileCompiling(compiler.sourcePaths, compileStart);
+    canSave = canSave && !outdated;
+    fingerprintFile.writeAsStringSync(outdated ? flags : compiledFingerprint);
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
-      if (onCI) {
+      if (Platform.environment.containsKey('CI')) {
         // CI saves its cache right after the tests, a detached process might
         // not be done by then. A job that keeps no cache would compile for
         // nothing, the first one that does has a cache from this run.
-        if (isCachePersisted && !assetsFailed) {
+        if (isCachePersisted) {
           cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
         }
       } else {
-        // Not after a failed bundle, which ends the run.
-        cachingPackages = assetsRebuilt.then((_) => fillPackageKernelsInBackground());
+        await fillPackageKernelsInBackground();
       }
-      // Reported where it is awaited, which can be after the tests.
-      cachingPackages?.ignore();
     }
-  } else {
-    saved?.sources.settle();
   }
-  final dillStamp = fileStamp(dill);
-  if (broken.isNotEmpty) {
-    // Right away, the tests of the others can take minutes.
-    status.clear();
-    reportBroken(broken);
-    if (options.skipUnchanged && broken.keys.any(saved!.hasLoaded)) {
-      // The change is not finished. The others run with the next call. Not for
-      // a file that never compiled, it would keep them from running at all.
-      await cachingPackages;
-      writeFileReports(options, const [], const {}, broken, flutter: sdk.isFlutter);
-      stdout.writeln(
-        '✗ ${broken.length} ${broken.length == 1 ? 'test file does' : 'test files do'} not compile, no test ran',
-      );
-      return 1;
+  if (canSave) {
+    if (upToDate) {
+      saved!.compiled(sourcesFile.readAsLinesSync());
+      canSave = fingerprint == compileFingerprint(sourcesFile, compileFlags(sdk, options));
     }
+    fileReads = FileReads(saved!.roots);
   }
   if (upToDate) {
     // Ends the scan, whose line comes first.
@@ -254,35 +212,16 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   if (!options.skipUnchanged) {
     phase = Stopwatch()..start();
     status.show('bundling assets');
-    final bool bundled;
-    try {
-      bundled = await assetsRebuilt;
-    } on Object {
-      // Leave no compiler behind, whose own error matters less.
-      await cachingPackages?.onError((_, _) {});
-      rethrow;
-    }
-    saved?.refreshAssets(sdk);
+    final bundled = await assetsRebuilt;
     phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
     phases['wait for assets'] = phase.elapsedMilliseconds;
     markPhase(bundled ? 'assets' : 'wait for assets');
   }
-  if (!onCI) {
-    await cachingPackages;
-  }
-
   phase = Stopwatch()..start();
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
   final recordTimeline = resourceDir != null || options.timelinePath != null;
-  final pool = WorkerPool(
-    sdk,
-    dill,
-    options,
-    testFiles,
-    testConfig: testConfig,
-    timelineClock: recordTimeline ? total : null,
-  );
+  final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: recordTimeline ? total : null);
   // Also with --workers, whose workers are recycled by the memory they use.
   final resourceMonitor = ResourceMonitor(
     clock: total,
@@ -290,64 +229,41 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     liveWorkers: () => pool.liveWorkerPids,
     interval: recordTimeline ? const Duration(milliseconds: 250) : const Duration(milliseconds: 500),
   )..start();
-  final reads = fileReads = saved == null ? null : FileReads(saved.roots);
-  final runStart = DateTime.now();
   final names = await pool.start();
   status.clear();
-  reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  // A watch session in this project has its logs there.
-  final failureLogs = isInteractiveTerminal() && !isWatchRunning() ? (FailureLogs()..clearAll()) : null;
-  bool isStopping = false;
-  void save(Map<int, TestResult> results, Set<String> uncertain) {
-    if (!isEntryIntact || fileStamp(dill) != dillStamp) {
-      // Workers can have the program of another hottest in this project.
-      return;
+  final failureLogs = isInteractiveTerminal() ? (FailureLogs()..clearAll()) : null;
+  // The compiler lists sources for the whole program. The VM knows which
+  // test imports which. If it is unavailable, keep the full list.
+  Future<ImportGraph?> imports() async {
+    if (!canSave || testFiles.length == 1) {
+      return null;
     }
-    saved?.record(
-      names: names,
-      results: results,
-      uncertain: {...broken.keys, ...uncertain},
-      reads: reads!,
-      runStart: runStart,
-      declareStart: runStart,
+    String absolute(String path) => File(path).absolute.uri.toFilePath();
+    final graph = ImportGraph(
+      entry: absolute('$outDir/entry.dart'),
+      configs: {
+        for (final file in testFiles)
+          absolute(file): switch (sdk.isFlutter ? configOf(file) : null) {
+            final config? => absolute(config),
+            null => null,
+          },
+      },
     );
+    try {
+      await pool.updateGraph(graph, changed: const {}, packages: packages).timeout(const Duration(seconds: 3));
+      return graph.isComplete ? graph : null;
+    } on Object {
+      return null;
+    }
   }
 
-  final interrupts = [
-    for (final (signal, code) in [(ProcessSignal.sigint, 130), if (!Platform.isWindows) (ProcessSignal.sigterm, 143)])
-      signal.watch().listen((_) async {
-        if (isStopping) {
-          // The failures of tearDownAll are taken, saving again would miss them.
-          return;
-        }
-        isStopping = true;
-        try {
-          clearScreen();
-          stdout.writeln(pool.describeStopped());
-          try {
-            save(pool.finishedResults, {...takeTearDownFailures().keys, ...tearDownCrashes.map((it) => it.file)});
-          } finally {
-            await Worker.killAll();
-          }
-          await stdout.flush();
-        } finally {
-          exit(code);
-        }
-      }),
-  ];
+  final dependencies = await imports();
   final results = await pool.runAll(names, options.name, resourceMonitor: resourceMonitor, failureLogs: failureLogs);
-  for (final it in interrupts) {
-    await it.cancel();
-  }
-  if (isStopping) {
-    // Its results are of killed workers, the exit is on its way.
-    await Completer<void>().future;
-  }
   phases['tests'] = phase.elapsedMilliseconds;
   markPhase('tests');
   final coveragePath = options.coveragePath;
@@ -426,7 +342,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         ]),
       );
   }
-  if (onCI && cachingPackages != null) {
+  if (cachingPackages != null) {
     phase = Stopwatch()..start();
     status.show('caching the package kernels for the next checkout');
     await cachingPackages;
@@ -434,15 +350,22 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
   if (failureLogs == null) {
-    reportFailures(names, results, flutter: sdk.isFlutter);
+    reportFailures(pool.declarations, results, flutter: sdk.isFlutter);
   }
-  for (final file in broken.keys) {
-    stdout.writeln('✗ $file does not load, see its error above');
-  }
+  reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
-  final tearDownCrashed = reportTearDownCrashes(failureLogs: failureLogs);
-  save(results, {...tearDownFailures.keys, ...tearDownCrashed});
+  final crashed = reportTearDownCrashes(failureLogs: failureLogs);
+  if (canSave) {
+    saved!.finish(
+      declarations: pool.declarations,
+      results: results,
+      uncertain: {...broken.keys, ...tearDownFailures.keys, ...crashed},
+      reads: fileReads!,
+      graph: dependencies,
+      reused: unchanged,
+    );
+  }
   writeFileReports(
     options,
     await pool.locatedDeclarations,
@@ -531,15 +454,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     // A hook that runs every time, like for a changed environment variable.
     for (final reason in hookReruns) {
       stdout.writeln('  $reason');
-    }
-  }
-  if (options.skipUnchanged) {
-    final Set<String> changed = saved!.sources.changed();
-    if (changed.isNotEmpty) {
-      stdout.writeln(
-        '${formatChangedNames(changed.map((String path) => baseName(withoutSlash(path))))} '
-        'changed during the run, run again to test it.',
-      );
     }
   }
   return failed == 0 ? 0 : 1;

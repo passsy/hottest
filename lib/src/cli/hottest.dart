@@ -8,7 +8,6 @@ import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
 import 'package:hottest/src/embedded_sources.dart';
 import 'package:hottest/src/progress.dart';
-import 'package:hottest/src/project/build_error.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/windows_resources.dart';
@@ -145,10 +144,6 @@ Future<void> runHottest(List<String> args) async {
   } on UsageException catch (error) {
     stderr.writeln(error.message);
     exit(64);
-  } on BuildError catch (error) {
-    // The stack trace of hottest would only hide it.
-    stderr.writeln('$error\n${error.summary}, no test ran');
-    exit(1);
   }
 }
 

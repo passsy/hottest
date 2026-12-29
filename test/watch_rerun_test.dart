@@ -1,55 +1,13 @@
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
-import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
-import 'package:hottest/src/run/worker_process.dart';
 import 'package:test/test.dart';
 
 void main() {
   group('RunCancellation', () {
-    test('a cancelled batch can report notRun while the previous file still has to tear down', () async {
-      final directory = Directory.systemTemp.createTempSync('hottest_cancel_');
-      addTearDown(() => directory.deleteSync(recursive: true));
-      // Send the two results in order, without racing a real tearDownAll.
-      final script = File('${directory.path}/worker.dart')
-        ..writeAsStringSync('''
-import 'dart:io';
-
-void main() {
-  stdin.readLineSync();
-  print('${protocolPrefix}READY {"tests":[]}');
-  while (true) {
-    final line = stdin.readLineSync();
-    if (line == null || line == 'EXIT') return;
-    if (line == 'RUN pending') continue;
-    print('${protocolPrefix}RESULT {"ms":0,"errors":[],"notRun":\${line == 'RUN cancelled'}}');
-  }
-}
-''');
-      final worker = await Worker.start(const WorkerId(0), Sdk.dart(dartSdkOfHottest()), script, Options.parse([]), {});
-      addTearDown(worker.kill);
-      await worker.ready;
-      worker
-        ..previousFile = 'first'
-        ..lastFile = 'second';
-      final cancelled = await worker.runBatch(['cancelled']).single;
-      expect(cancelled.notRun, isTrue);
-      expect(worker.openFiles, {'first', 'second'});
-      await worker.runBatch(['started']).single;
-      expect(worker.openFiles, {'second'});
-
-      worker
-        ..previousFile = 'second'
-        ..lastFile = 'third';
-      final pending = worker.runBatch(['pending']).single;
-      final cancel = RunCancellation()..cancel();
-      await worker.killForCancellation(cancel);
-      await pending;
-      expect(cancel.killedFiles, {'second', 'third'});
-    });
-
     test('completes once and preserves the first reason', () async {
       final token = RunCancellation();
       expect(token.isCancelled, isFalse);
@@ -105,11 +63,14 @@ void main() {
   });
 
   test('selectTests picks the tests of the shard among those that match', () {
-    const names = ['test/a_test.dart x1', 'test/a_test.dart y', 'test/a_test.dart x2', 'test/b_test.dart x3'];
+    final List<Declaration> names = [
+      for (final (file, name) in [('a b', 'x1'), ('a b', 'y'), ('a b', 'x2'), ('b', 'x3')])
+        (file: file, name: '$file $name', url: null, line: null, column: null, timeoutMs: null),
+    ];
     List<int> select(List<String> arguments, String? filter, {Set<String>? files}) =>
         selectTests(names, filter, files: files, options: Options.parse(arguments));
     expect(select([], null), [0, 1, 2, 3]);
-    expect(select([], 'x', files: {'test/a_test.dart'}), [0, 2]);
+    expect(select([], 'x', files: {'a b'}), [0, 2]);
     expect(select(['--total-shards=2', '--shard-index=0'], 'x'), [0, 3]);
     expect(select(['--total-shards=2', '--shard-index=1'], 'x'), [2]);
   });

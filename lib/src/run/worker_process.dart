@@ -11,6 +11,7 @@ import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
+import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/process_tree.dart';
@@ -121,7 +122,7 @@ class Worker {
     });
   }
 
-  /// Makes workers report what the tests read by path.
+  /// Makes the workers of a watch session report what the tests read by path.
   static Map<String, String>? get _readEnvironment => switch (fileReads) {
     final reads? => {'HOTTEST_READ_ROOTS': jsonEncode(reads.roots)},
     null => null,
@@ -134,7 +135,6 @@ class Worker {
     Options options,
     Set<String>? files, {
     bool locate = false,
-    Map<String, String>? testConfigEnvironment,
   }) async {
     final customProfilePeriod = options.dartFlags?.contains(RegExp('profile[-_]period')) ?? false;
     if (!sdk.isFlutter) {
@@ -228,9 +228,6 @@ class Worker {
   /// `TEARING_DOWN` until `TORN_DOWN`.
   String? _tearingDown;
 
-  /// The files whose tests or tearDownAll still run in it, or did when it ended.
-  Set<String> get openFiles => {?_tearingDown, ?previousFile, ?lastFile};
-
   /// The file whose tearDownAll runs, null when none does.
   String? get tearingDown => _tearingDown;
 
@@ -267,7 +264,7 @@ class Worker {
         await kill();
       },
     );
-    lastFile = previousFile = null;
+    lastFile = null;
     return !timedOut;
   }
 
@@ -341,10 +338,6 @@ class Worker {
   /// The file of the last test sent to this worker.
   String? lastFile;
 
-  /// The file before [lastFile], until its tearDownAll ends or a test of
-  /// [lastFile] runs. A cancelled test can return a result before either.
-  String? previousFile;
-
   /// Where to note when a tearDownAll runs, which can be while the next file
   /// waits for this worker.
   FileRunWindows? windows;
@@ -397,6 +390,7 @@ class Worker {
         final declarations = [
           for (final test in (map['tests'] as List).cast<Map>())
             (
+              file: test['file'] as String,
               name: test['name'] as String,
               url: test['url'] as String?,
               line: test['line'] as int?,
@@ -421,9 +415,6 @@ class Worker {
         }
       case 'RESULT':
         final map = payload as Map;
-        if (map['notRun'] != true) {
-          previousFile = null;
-        }
         if (profileDirectory != null && map['startUs'] is int && map['endUs'] is int) {
           final startNs = (map['startUs']! as int) * 1000;
           final endNs = (map['endUs']! as int) * 1000;
@@ -509,9 +500,6 @@ class Worker {
       case 'TORN_DOWN':
         if (_tearingDown case final file?) {
           windows?.endFile(file);
-        }
-        if (_tearingDown == previousFile) {
-          previousFile = null;
         }
         _tearingDown = null;
       case 'DRAIN_ISOLATE':
@@ -711,16 +699,6 @@ class Worker {
   static Future<void> killAll() {
     _quitting = true;
     return killTrees([for (final worker in _running) worker._process]);
-  }
-
-  /// Before a cancellation kills the worker, remember which results to discard.
-  Future<void> killForCancellation(RunCancellation cancel) {
-    final closing = isRechecking ? null : tearingDown ?? (isClosingEngine ? lastFile : null);
-    if (closing != null) {
-      cancel.incompleteFiles.add(closing);
-    }
-    cancel.killedFiles.addAll([?(closing ?? lastFile), ?previousFile]);
-    return kill(willRunAgain: true);
   }
 
   /// Kills the worker and what its tests started. Completes once it is gone.

@@ -552,25 +552,6 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
-  test('a test can name files after it deleted its working directory', () async {
-    final fixture = await _fixture();
-    fixture.write('test/a_test.dart', '''
-import 'dart:io';
-import 'package:test/test.dart';
-
-void main() => test('a', () {
-  final root = Directory.current.path;
-  Directory.current = Directory('gone')..createSync();
-  Directory('\$root/gone').deleteSync();
-  expect(File('relative.txt').path, 'relative.txt');
-  expect(File('\$root/pubspec.yaml').existsSync(), isTrue);
-});
-''');
-    final watch = await fixture.watch(['--workers=1']);
-    await watch.nextSummary(passed: 1);
-    expect(await watch.quit(), 0, reason: watch.log);
-  }, testOn: '!windows');
-
   test('a test that writes a source in parts is not killed for it', () async {
     final fixture = await _fixture();
     fixture
