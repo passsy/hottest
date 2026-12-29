@@ -1147,10 +1147,11 @@ Future<({String? filter, bool restart})> _watchSession(
       serialize(() async {
         final failedBefore = pending.isNotEmpty;
         // A test that writes the same source in every run would rerun forever.
-        // Not checked before, as it can write it in parts.
+        // Not checked before, as it can write it in parts. A compile for another
+        // change can also have taken this one already.
         changed.removeWhere(
           (it) =>
-              changedInRun.contains(it) &&
+              (changedInRun.contains(it) || saved.sources.isAsRead(it)) &&
               !pending.contains(it) &&
               compiled.containsKey(it) &&
               _contentOf(it) == compiled[it],
@@ -1196,8 +1197,12 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         prompt.hide();
-        final paths = {...pending};
+        // Also those whose state in the program is unknown, no result could be
+        // saved without them.
+        final paths = {...pending, ...saved.sources.outdated.where((it) => isSource(it) && !gone.contains(it))};
         final contents = {for (final path in paths) path: ?_contentOf(path)};
+        // Not those that were only saved again.
+        final named = paths.where((it) => pending.contains(it) || contents[it] != compiled[it]).toSet();
         final retained = <String>[];
         // Files the analyzer can't read, which may hide a changed initializer.
         final unread = <String>[];
@@ -1304,7 +1309,7 @@ Future<({String? filter, bool restart})> _watchSession(
           files?.addAll(taken.files);
           watchNewRoots();
           // One file can have several paths through symlinks.
-          final sources = {for (final path in paths) realPath(path): _relative(path)};
+          final sources = {for (final path in named) realPath(path): _relative(path)};
           final readNames = namesOf(changedReads);
           final changedNames = {...shortNames(sources.values.toSet(), taken: readNames), ...readNames};
           logRun(

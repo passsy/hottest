@@ -197,8 +197,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
         await fillPackageKernelsInBackground();
       }
     }
+  } else {
+    saved?.sources.settle();
   }
-  saved?.sources.settle();
   if (broken.isNotEmpty) {
     // Right away, the tests of the others can take minutes.
     status.clear();

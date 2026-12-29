@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -756,17 +757,15 @@ class SourceHashes {
   /// when some can't be found.
   int? _programs = 0;
 
-  /// Those read since the last [settle].
-  final _unsettled = <String>{};
-
-  /// Those that changed before they were compiled.
+  /// Those that the program can have in another state than the hashes tell.
   final _outdated = <String>{};
 
-  /// Call it after each compile, which can have read a source later than this.
-  void settle() {
-    _outdated.addAll(changed().intersection(_unsettled));
-    _unsettled.clear();
-  }
+  /// Those to compile again before results can be saved.
+  Set<String> get outdated => UnmodifiableSetView(_outdated);
+
+  /// Call it once after each compile, which can have read any source later than
+  /// this: a recompile also reads what imports a change, and its parts.
+  void settle() => _outdated.addAll(changed());
 
   /// Whether the hashes are of the sources that were compiled.
   bool get isSettled => _outdated.isEmpty;
@@ -846,12 +845,14 @@ class SourceHashes {
     while (open.isNotEmpty) {
       final path = open.removeLast();
       if (!_sources.containsKey(path)) {
-        _unsettled.add(path);
         _outdated.remove(path);
         open.addAll((_sources[path] = _read(path)).imports);
       }
     }
   }
+
+  /// Whether [path] is still as it was read, and compiled.
+  bool isAsRead(String path) => !_outdated.contains(path) && _sources[path]?.stamp == fileStamp(File(path));
 
   /// The files that changed since they were read.
   Set<String> changed() => {

@@ -353,11 +353,45 @@ Future<String> run() => $call;
         ..refresh([project.path('used.dart')])
         ..settle();
       expect(sources.isSettled, isTrue);
-      // While the tests run.
-      project.write('used.dart', '100');
-      sources.settle();
-      expect(sources.isSettled, isTrue);
     });
+
+    for (final (kind, file, content) in [
+      ('test that imports the change', _file, "import 'dep.dart'; // fails"),
+      ('part of it', 'part.dart', "part of '$_file'; // fails"),
+    ]) {
+      test('is unknown for a $kind and is saved during the recompile', () {
+        final project = _project("import 'dep.dart'; part 'part.dart';");
+        project
+          ..write('dep.dart', '1')
+          ..write('part.dart', "part of '$_file';");
+        final before = project.file(file).readAsStringSync();
+        final dep = project.path('dep.dart');
+        final path = project.path(file);
+        final saved = project.load();
+        final compiled = {project.path(_file), project.path('part.dart'), dep};
+        project.write('dep.dart', '22');
+        final next = saved.sources.next([dep], compiled: compiled);
+        // The compiler reads it again too, before or after this.
+        project.write(file, content);
+        saved.sources = next..settle();
+        project.record(saved, {0: _pass});
+        project.write(file, before);
+        expect(project.check().files, isEmpty);
+
+        // Neither the time nor a compile without it tells what the program has.
+        saved.sources = saved.sources.next([dep], compiled: compiled)..settle();
+        project.record(saved, {0: _pass});
+        expect(project.check().files, isEmpty);
+        expect(saved.sources.outdated, {path});
+        expect(saved.sources.isAsRead(path), isFalse);
+
+        // Only saved again, without another content.
+        saved.sources = saved.sources.next([dep, ...saved.sources.outdated], compiled: compiled)..settle();
+        expect(saved.sources.isAsRead(path), isTrue);
+        project.record(saved, {0: _pass});
+        expect(project.check().files, [_file]);
+      });
+    }
 
     test('stays that of the program when a compile fails', () {
       final project = _project("import 'used.dart';");
