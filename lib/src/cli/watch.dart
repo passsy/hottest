@@ -633,7 +633,7 @@ Future<({String? filter, bool restart})> _watchSession(
   );
 
   bool isStopped = false;
-  void saveResults(Map<int, TestResult> results, Set<String> uncertain, {Iterable<String> files = const []}) {
+  void saveResults(Map<int, TestResult> results, Set<String> uncertain) {
     // After a failed compile the workers still have the code before.
     if (pending.isNotEmpty) {
       return;
@@ -645,8 +645,6 @@ Future<({String? filter, bool restart})> _watchSession(
       reads: reads,
       runStart: readReruns.runStart,
       declareStart: declareStart,
-      files: files,
-      isStopped: isStopped,
     );
   }
 
@@ -837,16 +835,12 @@ Future<({String? filter, bool restart})> _watchSession(
       }
     }
     if (!isStopped) {
-      saveResults(
-        results,
-        {...tearDownFailures.keys, ...crashedTearDowns, ...cancellation.incompleteFiles, ...cancellation.killedFiles},
-        files: cancellation.isCancelled
-            ? const []
-            : [
-                for (final String file in targets)
-                  if (testPaths.containsKey(file) && !pool.undeclarable.containsKey(file)) file,
-              ],
-      );
+      saveResults(results, {
+        ...tearDownFailures.keys,
+        ...crashedTearDowns,
+        ...cancellation.incompleteFiles,
+        ...cancellation.killedFiles,
+      });
     }
     final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;

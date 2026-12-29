@@ -271,11 +271,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       reads: reads!,
       runStart: runStart,
       declareStart: runStart,
-      files: [
-        for (final String file in testFiles)
-          if (!broken.containsKey(file)) file,
-      ],
-      isStopped: isStopping,
     );
   }
 

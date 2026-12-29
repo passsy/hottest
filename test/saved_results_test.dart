@@ -366,83 +366,15 @@ class TestProcess {
     ]);
   });
 
-  test('a file loaded with no selected tests is saved, unless failed, stopped, or unrun', () {
+  test('only a file that was asked for and ran a test has a result', () {
     final _Project project = _project();
-    SavedResults loadWithKey(String key) {
-      final SavedResults saved = SavedResults(
-        project.results,
-        key,
-        'packages',
-        sources: project.sources,
-        roots: [project.root.path],
-        configs: const {},
-      )..refresh([project.file(_file).absolute.path]);
-      saved.sources.settle();
-      return saved;
-    }
-
-    // A failed declaration (uncertain) is never saved as an empty success.
-    final DateTime now = DateTime.now();
-    loadWithKey('excluded').record(
-      names: const [],
-      results: const {},
-      uncertain: const {_file},
-      reads: FileReads([project.root.path]),
-      runStart: now,
-      declareStart: now,
-      files: const [_file],
-    );
-    expect(loadWithKey('excluded').check([_file], null).files, isEmpty);
-
-    // A stopped run never saves a file with no results.
-    loadWithKey('excluded').record(
-      names: const [],
-      results: const {},
-      uncertain: const {},
-      reads: FileReads([project.root.path]),
-      runStart: now,
-      declareStart: now,
-      files: const [_file],
-      isStopped: true,
-    );
-    expect(loadWithKey('excluded').check([_file], null).files, isEmpty);
-
-    // A file that did not run (omitted from files) is not saved.
-    loadWithKey('excluded').record(
-      names: const [],
-      results: const {},
-      uncertain: const {},
-      reads: FileReads([project.root.path]),
-      runStart: now,
-      declareStart: now,
-    );
-    expect(loadWithKey('excluded').check([_file], null).files, isEmpty);
-
-    // Loaded with zero tests (e.g. all excluded by --exclude-tags): second run skips it.
-    loadWithKey('excluded').record(
-      names: const [],
-      results: const {},
-      uncertain: const {},
-      reads: FileReads([project.root.path]),
-      runStart: now,
-      declareStart: now,
-      files: const [_file],
-    );
-    expect(loadWithKey('excluded').check([_file], null).files, [_file]);
-
-    // Without the exclusion (different key), the file runs.
-    expect(loadWithKey('all').check([_file], null).files, isEmpty);
-
-    // A later declaration failure forgets the earlier empty pass.
-    loadWithKey('excluded').record(
-      names: const [],
-      results: const {},
-      uncertain: const {_file},
-      reads: FileReads([project.root.path]),
-      runStart: now,
-      declareStart: now,
-    );
-    expect(loadWithKey('excluded').check([_file], null).files, isEmpty);
+    // As of another hottest, or with a space in its path.
+    project.record(project.load(), {1: _pass}, names: ['$_file one', 'other_test.dart one', 'my file_test.dart one']);
+    project.record(project.load(), {0: _pass}, names: ['other_test.dart one']);
+    project.record(project.load(), {}, names: []);
+    final json = jsonDecode(project.results.readAsStringSync()) as Map<String, dynamic>;
+    expect(json['files'], isEmpty);
+    expect(project.check().reasons, {RunReason.isNew: 1});
   });
 
   test('a changed dependency-override lib directory has a non-empty name', () {

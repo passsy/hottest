@@ -77,8 +77,10 @@ void main() => test('alone two skipped', () => fail('skipped'), skip: true);
     expect(one.stdout, contains('=> 1 passed, 1 skipped'));
     expect(fixture.runCounts().keys, ['alone two']);
     final same = await _run(fixture, ['--skip-unchanged', '--name=alone two']);
-    expect(same.stdout, contains('nothing to run'), reason: same.combined);
+    // Those without a selected test have no result, only a run of theirs gives one.
+    expect(same.stdout, contains('running 2 test files: 2 without a result\n'), reason: same.combined);
     expect(same.stdout, contains('=> 1 passed, 1 skipped'));
+    expect(fixture.runCounts(), isEmpty);
 
     // Its other test has no result yet.
     final file = await _run(fixture, ['--skip-unchanged', 'test/alone_test.dart']);
@@ -250,6 +252,33 @@ void main() {
         () {},
         firstArgs: ['--test-randomize-ordering-seed=1'],
       );
+    });
+
+    test('for a file that another one read first for both', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('cases.txt', 'one')
+        ..write('lib/cases.dart', "import 'dart:io';\nfinal cases = File('cases.txt').readAsLinesSync();\n");
+      for (final name in ['a', 'b']) {
+        fixture.write('test/${name}_test.dart', '''
+import 'package:fixture/cases.dart';
+import 'package:test/test.dart';
+
+void main() {
+  for (final it in cases) {
+    test('$name \$it', () {});
+  }
+}
+''');
+      }
+      await _pause();
+      const files = ['test/a_test.dart', 'test/b_test.dart'];
+      await _run(fixture, ['--skip-unchanged', ...files]);
+      final same = await _run(fixture, ['--skip-unchanged', ...files]);
+      expect(same.stdout, contains('nothing to run'), reason: same.combined);
+      fixture.write('cases.txt', 'two');
+      final changed = await _run(fixture, ['--skip-unchanged', ...files]);
+      expect(changed.tests.keys, {'a two', 'b two'}, reason: changed.combined);
     });
 
     test('for a symlinked dart_test.yaml', () async {

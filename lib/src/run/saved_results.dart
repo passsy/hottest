@@ -204,11 +204,8 @@ class SavedResults {
 
   /// Keeps the results of a run that started at [runStart], where the tests
   /// were declared from [declareStart] on: the [results] of the tests [names],
-  /// by their index. [files] are the loaded test files that ran, so ones with
-  /// no selected tests (e.g. excluded by tags) are recorded too. A flaky one
-  /// counts as failed, it runs again. Nothing is kept of the [uncertain] files,
-  /// which did not load or failed as a whole. A run that [isStopped] says
-  /// nothing about files without a result.
+  /// by their index. A flaky one counts as failed, it runs again. Nothing is
+  /// kept of the [uncertain] files, which did not load or failed as a whole.
   void record({
     required List<String> names,
     required Map<int, TestResult> results,
@@ -216,8 +213,6 @@ class SavedResults {
     required FileReads reads,
     required DateTime runStart,
     required DateTime declareStart,
-    Iterable<String> files = const [],
-    bool isStopped = false,
   }) {
     if (!sources.isSettled) {
       // The tests ran with other sources than the hashes tell.
@@ -230,12 +225,9 @@ class SavedResults {
     final _ReadHashes now = _ReadHashes(roots, notAfter: runStart.subtract(fileTimeLag));
     final RandomAccessFile? lock = _lock();
     try {
-      final Map<String, Set<String>> declared = {for (final String file in files) file: <String>{}};
+      final Map<String, Set<String>> declared = {};
       for (final String name in names) {
         (declared[splitTestName(name).$1] ??= <String>{}).add(name);
-      }
-      if (isStopped) {
-        declared.removeWhere((_, Set<String> tests) => !tests.any(outcomes.containsKey));
       }
       _record(
         declared: declared,
@@ -275,10 +267,13 @@ class SavedResults {
     }
     files:
     for (final MapEntry(key: file, value: tests) in declared.entries) {
-      if (uncertain.contains(file)) {
+      final ran = tests.where(results.containsKey).toSet();
+      // One that ran no test only declared them in an isolate with other files,
+      // where another one can have read what they share. A file that nobody
+      // asked for has a space in its path or is of another hottest.
+      if (ran.isEmpty || uncertain.contains(file) || !configs.containsKey(file)) {
         continue;
       }
-      final ran = tests.where(results.containsKey).toSet();
       final fingerprint = fingerprintOf(file);
       if (fingerprint == null || (this.sources.startsProgram(_rootsOf(file)) && haveProgramsChanged)) {
         // The program compiled its sources later than the tests.
@@ -286,10 +281,6 @@ class SavedResults {
         continue;
       }
       final List<_Run> runs = _runs[file] ??= [];
-      if (ran.isEmpty && runs.any((it) => _isCurrent(it, fingerprint, before))) {
-        // None of its tests ran.
-        continue;
-      }
       final sources = {file, ?configs[file]};
       if (reads.isUnknown(sources)) {
         forget(file);
@@ -320,9 +311,6 @@ class SavedResults {
         }
       }
       final Iterable<_Run> others = runs.where((it) {
-        if (it.ran.isEmpty && it.tests.isNotEmpty) {
-          return false;
-        }
         if (!_isCurrent(it, fingerprint, before)) {
           return it.failed.isEmpty;
         }
