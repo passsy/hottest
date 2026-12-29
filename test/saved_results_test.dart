@@ -479,6 +479,14 @@ Future<String> run() => $call;
     expect(project.check().reasons, {RunReason.failed: 1});
   });
 
+  test('a skip of all tests is not reused once the skipped one failed alone', () {
+    final project = _project();
+    project.record(project.load(), {0: _pass, 1: TestResult(0, [], null, skipped: true)}, names: _names);
+    expect(project.check().files, [_file]);
+    project.record(project.load(), {1: _failure}, names: _names);
+    expect(project.check().reasons, {RunReason.failed: 1});
+  });
+
   test('passes of parts, as from stopped runs, do not add up', () {
     final project = _project();
     project.record(project.load(), {0: _pass}, names: _names);

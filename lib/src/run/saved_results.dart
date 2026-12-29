@@ -317,8 +317,8 @@ class SavedResults {
         if (!_isCurrent(it, fingerprint, before)) {
           return it.failed.isEmpty;
         }
-        // A test that failed now runs again, whatever it passed with before.
-        return !it.isOf(ran) && !it.passed.any(failed.contains);
+        // A test that failed now runs again, also where it passed or was skipped before.
+        return !it.isOf(ran) && !it.ran.any(failed.contains);
       });
       _runs[file] = [
         _Run(fingerprint: fingerprint, tests: tests, passed: passed, skipped: skipped, failed: failed, reads: hashed),
