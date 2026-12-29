@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -776,8 +775,9 @@ class SourceHashes {
   /// Those that the program can have in another state than the hashes tell.
   final _outdated = <String>{};
 
-  /// Those to compile again before results can be saved.
-  Set<String> get outdated => UnmodifiableSetView(_outdated);
+  /// Those to compile again, else no result can be saved after it. Also those
+  /// that changed since without an event, which [settle] would find.
+  Set<String> get outdated => {..._outdated, ...changed()};
 
   /// Call it once after each compile, which can have read any source later than
   /// this: a recompile also reads what imports a change, and its parts.

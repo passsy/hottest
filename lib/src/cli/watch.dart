@@ -1197,8 +1197,8 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         prompt.hide();
-        // Also those whose state in the program is unknown, no result could be
-        // saved without them.
+        // Also those whose state in the program is unknown, or that were only
+        // saved again. No result could be saved without them.
         final paths = {...pending, ...saved.sources.outdated.where((it) => isSource(it) && !gone.contains(it))};
         final contents = {for (final path in paths) path: ?_contentOf(path)};
         // Not those that were only saved again.

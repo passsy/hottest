@@ -398,10 +398,14 @@ Future<String> run() => $call;
         expect(saved.sources.isAsRead(path), isFalse);
 
         // Only saved again, without another content.
+        project.file(file).setLastModifiedSync(DateTime(2020));
         saved.sources = saved.sources.next([dep, ...saved.sources.outdated], compiled: compiled)..settle();
         expect(saved.sources.isAsRead(path), isTrue);
+        expect(saved.sources.outdated, isEmpty);
         project.record(saved, {0: _pass});
         expect(project.check().files, [_file]);
+        project.file(file).setLastModifiedSync(DateTime(2021));
+        expect(saved.sources.outdated, {path});
       });
     }
 
