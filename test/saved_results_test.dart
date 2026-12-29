@@ -120,37 +120,58 @@ Future<String> run() => $call;
     expect(project.check().files, isEmpty);
   });
 
-  test('a filtered pass survives undo, without covering a missing or failed test', () {
+  test('a filtered pass survives undo', () {
     final project = _project('first');
-    const names = ['$_file one', '$_file two'];
-    project.record(project.load(), {0: _pass}, names: names);
+    project.record(project.load(), {0: _pass}, names: _names);
     project.write(_file, 'second');
-    project.record(project.load(), {0: _pass, 1: _pass}, names: names);
+    project.record(project.load(), {0: _pass, 1: _pass}, names: _names);
     project.write(_file, 'first');
     expect(project.check('one').files, [_file]);
-    expect(project.check('two').files, isEmpty);
-    expect(project.check().files, isEmpty);
-    project.record(project.load(), {0: _failure}, names: names);
-    project.record(project.load(), {1: _pass}, names: names);
-    expect(project.check('one').reasons, {RunReason.failed: 1});
+    expect(project.check().reasons, {RunReason.changed: 1});
+    expect(project.check('none').files, [_file]);
+    project.write(_file, 'third');
+    expect(project.check('one').reasons, {RunReason.changed: 1});
+  });
+
+  test('a pass alone neither covers nor clears the failure of all tests', () {
+    final project = _project();
+    project.record(project.load(), {0: _pass, 1: _failure}, names: _names);
+    expect(project.check('two').reasons, {RunReason.failed: 1});
+    project.record(project.load(), {1: _pass}, names: _names);
     expect(project.check('two').files, [_file]);
-    expect(project.check().files, isEmpty);
-    project.write(_file, 'second');
-    project.record(project.load(), {1: _pass}, names: names);
-    project.write(_file, 'first');
-    expect(project.check('one').files, isEmpty);
+    expect(project.check().reasons, {RunReason.failed: 1});
+    project.record(project.load(), {0: _pass, 1: _pass}, names: _names);
+    expect(project.check().files, [_file]);
+  });
+
+  test('a pass of all tests does not cover one alone, whose failure runs all again', () {
+    final project = _project();
+    project.record(project.load(), {0: _pass, 1: _pass}, names: _names);
+    expect(project.check().files, [_file]);
+    expect(project.check('two').reasons, {RunReason.isNew: 1});
+    project.record(project.load(), {1: _failure}, names: _names);
+    expect(project.check().reasons, {RunReason.failed: 1});
+  });
+
+  test('passes of parts, as from stopped runs, do not add up', () {
+    final project = _project();
+    project.record(project.load(), {0: _pass}, names: _names);
+    project.record(project.load(), {1: _pass}, names: _names);
+    expect(project.check('one').files, [_file]);
+    expect(project.check('two').files, [_file]);
+    expect(project.check().reasons, {RunReason.isNew: 1});
   });
 
   test('a skipped test stays skipped in the saved results and in watch', () {
     final project = _project();
-    const names = ['$_file one', '$_file two'];
-    project.record(project.load(), {0: _pass, 1: TestResult(0, [], null, skipped: true)}, names: names);
-    final saved = project.load();
-    final both = saved.check([_file], null);
-    final one = saved.check([_file], 'two');
+    final skipped = TestResult(0, [], null, skipped: true);
+    project.record(project.load(), {0: _pass, 1: skipped}, names: _names);
+    project.record(project.load(), {1: skipped}, names: _names);
+    final both = project.check();
+    final one = project.check('two');
     expect(one.passed, 0);
     expect(one.skipped, 1);
-    expect(both.outcomes, {names.first: TestOutcome.passed, names.last: TestOutcome.skipped});
+    expect(both.outcomes, {_names.first: TestOutcome.passed, _names.last: TestOutcome.skipped});
     expect(both.describeSkipped(), 'skipped 1 unchanged test file with 1 passed test and 1 skipped test');
     expect(overallStateText(passed: both.passed, skipped: both.skipped, flaky: 1), '  => 1 passed, 1 skipped, 1 flaky');
   });
@@ -566,6 +587,7 @@ Future<String> run() => $call;
 }
 
 const _file = 'a_test.dart';
+const _names = ['$_file one', '$_file two'];
 const _startsProgram = "void run() => Process.run('dart', ['bin/tool.dart']);";
 final _pass = TestResult(1, [], null);
 final _failure = TestResult(1, ['failed'], null);

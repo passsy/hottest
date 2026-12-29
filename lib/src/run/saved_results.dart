@@ -92,10 +92,11 @@ class SavedResults {
       ]);
   }
 
-  static const _version = 5;
+  static const _version = 6;
 
-  /// How many states of its files a test file is kept with, to know it again
-  /// when a change is taken back or another branch checked out.
+  /// How many runs of a test file are kept, each with another state of its files
+  /// or other selected tests, to know it again when a change is taken back or
+  /// another branch checked out.
   static const _maxRuns = 5;
 
   final File _file;
@@ -117,8 +118,8 @@ class SavedResults {
   /// The `flutter_test_config.dart` of each test file.
   final Map<String, String?> configs;
 
-  /// The runs of each test file, each with other sources or reads, the last
-  /// one first.
+  /// The runs of each test file, each with other sources, reads or selected
+  /// tests, the last one first.
   Map<String, List<_Run>> _runs = {};
 
   void _load() {
@@ -160,8 +161,11 @@ class SavedResults {
     for (final it in [testFile, ?configs[testFile]]) _absolute('${sources._project.path}/$it'),
   ];
 
-  /// Which of [testFiles] can be left out, as their tests that match [filter]
-  /// passed or were skipped, and why the others run.
+  /// Which of [testFiles] can be left out, as exactly their tests that match
+  /// [filter] ran together and passed or were skipped, and why the others run.
+  ///
+  /// Tests of a file can depend on each other, so a run of more or fewer of them
+  /// says nothing.
   UnchangedFiles check(Iterable<String> testFiles, String? filter) {
     final reads = _ReadHashes(roots);
     final matched = <String, _Run>{};
@@ -171,22 +175,24 @@ class SavedResults {
     for (final file in testFiles) {
       final runs = _runs[file] ?? const [];
       final fingerprint = runs.isEmpty ? null : fingerprintOf(file);
-      final current = runs.where((it) => _isCurrent(it, fingerprint, reads)).firstOrNull;
+      final current = runs.where((it) => _isCurrent(it, fingerprint, reads)).toList();
       final RunReason reason;
-      if (current == null) {
+      if (current.isEmpty) {
         reason = runs.isEmpty ? RunReason.isNew : RunReason.changed;
       } else {
-        final selected = current.tests.where((name) => matchesName(name, filter)).toList();
-        if (selected.any(current.failed.contains)) {
-          reason = RunReason.failed;
-        } else if (selected.every((name) => current.passed.contains(name) || current.skipped.contains(name))) {
-          matched[file] = current;
-          final skippedHere = selected.where(current.skipped.contains).length;
+        final selected = current.first.tests.where((name) => matchesName(name, filter)).toSet();
+        final run = selected.isEmpty ? current.first : current.where((it) => it.isOf(selected)).firstOrNull;
+        if (run != null && !selected.any(run.failed.contains)) {
+          matched[file] = run;
+          final skippedHere = selected.where(run.skipped.contains).length;
           passed += selected.length - skippedHere;
           skipped += skippedHere;
           continue;
+        }
+        if (current.any((it) => selected.any(it.failed.contains))) {
+          reason = RunReason.failed;
         } else {
-          reason = RunReason.isNew;
+          reason = runs.any((it) => it.isOf(selected)) ? RunReason.changed : RunReason.isNew;
         }
       }
       reasons.update(reason, (it) => it + 1, ifAbsent: () => 1);
@@ -288,10 +294,6 @@ class SavedResults {
         }
         hashed.add((kind: kind, path: path, source: source, isDeclaring: isDeclaring, hash: hash));
       }
-      final same = runs.where((it) => _isCurrent(it, fingerprint, before)).toList();
-      final others = runs.where(
-        (it) => !same.contains(it) && it.failed.isEmpty && (it.passed.isNotEmpty || it.skipped.isNotEmpty),
-      );
       final passed = <String>{};
       final skipped = <String>{};
       final failed = <String>{};
@@ -306,15 +308,18 @@ class SavedResults {
             failed.add(name);
         }
       }
+      final others = runs.where((it) {
+        if (it.ran.isEmpty) {
+          return false;
+        }
+        if (!_isCurrent(it, fingerprint, before)) {
+          return it.failed.isEmpty;
+        }
+        // A test that failed now runs again, whatever it passed with before.
+        return !it.isOf(ran) && !it.passed.any(failed.contains);
+      });
       _runs[file] = [
-        _Run(
-          fingerprint: fingerprint,
-          tests: tests,
-          passed: {for (final it in same) ...it.passed.difference(ran), ...passed},
-          skipped: {for (final it in same) ...it.skipped.difference(ran), ...skipped},
-          failed: {for (final it in same) ...it.failed.difference(ran), ...failed},
-          reads: {for (final it in same) ...it.reads, ...hashed},
-        ),
+        _Run(fingerprint: fingerprint, tests: tests, passed: passed, skipped: skipped, failed: failed, reads: hashed),
         ...others.take(_maxRuns - 1),
       ];
     }
@@ -565,6 +570,11 @@ class _Run {
   final Set<String> skipped;
   final Set<String> failed;
   final Set<_Read> reads;
+
+  Set<String> get ran => {...passed, ...skipped, ...failed};
+
+  /// Whether exactly the tests [names] ran.
+  bool isOf(Set<String> names) => ran.length == names.length && ran.containsAll(names);
 
   Map<String, Object> toJson() => {
     'fingerprint': fingerprint,

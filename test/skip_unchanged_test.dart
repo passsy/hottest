@@ -89,6 +89,26 @@ void main() => test('alone two skipped', () => fail('skipped'), skip: true);
     expect(fixture.runCounts(), {'alone': 1, 'alone two': 1});
   });
 
+  test('a test that passes alone does not clear its failure after another one', () async {
+    final fixture = await _fixture();
+    fixture.write('test/it_test.dart', '''
+import 'package:test/test.dart';
+
+bool isFirst = true;
+void main() {
+  test('one', () => isFirst = false);
+  test('two', () => expect(isFirst, isTrue));
+}
+''');
+    final both = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+    expect(both.exitCode, 1, reason: both.combined);
+    final alone = await _run(fixture, ['--skip-unchanged', '--name=two', 'test/it_test.dart']);
+    expect(alone.exitCode, 0, reason: alone.combined);
+    final again = await _run(fixture, ['--skip-unchanged', 'test/it_test.dart']);
+    expect(again.exitCode, 1, reason: again.combined);
+    expect(again.stdout, contains('running 1 test file: 1 failed before\n'));
+  });
+
   test('stops when a test file no longer compiles, but not for one that never did', () async {
     final fixture = await _fixture();
     fixture.write('test/never_test.dart', 'void main() => missing();');
