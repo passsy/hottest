@@ -20,58 +20,14 @@ import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/test_report.dart';
 
-/// One complete pass per file. Take it off disk before attempting the file:
-/// an interruption, a retry or a narrower selection can never revive it.
-class SavedResults {
-  SavedResults(this.sdk, this.options, this.packages, this.filter)
-    : isPinned = pinnedPaths(sdk, pubCache: packages.pubCache),
-      _key = _runKey(sdk, options, filter);
-
-  final Sdk sdk;
-  final Options options;
-  final PackageConfig packages;
-  final String? filter;
-  final bool Function(String) isPinned;
-  final String? _key;
+/// Take passes off disk before attempting their files. An interrupted run
+/// must leave no pass behind, even if it never reported a failure.
+abstract class _PassStore {
   final _ticket = '$pid-${DateTime.now().microsecondsSinceEpoch}';
   final _passes = <String, _Pass>{};
-  final _compiled = <String, String>{};
-  final _starters = <String>{};
-  final _alwaysRun = <String>{};
-  final _configs = <String, String?>{};
-  DateTime? _started;
-
   static final _version = stableHash(['10', hottestVersion, ...embeddedSources.values]);
 
-  Iterable<String> get roots => [
-    Directory.current.path,
-    for (final package in packages.packages)
-      if (!isPinned(package.lib)) package.root,
-  ];
-
-  /// Plain runs leave the test process alone. Forget previous passes, even
-  /// for a run that is killed before it can report a failure.
-  static void invalidate() {
-    if (_file.existsSync()) {
-      _locked(() {
-        if (_file.existsSync()) {
-          _file.deleteSync();
-        }
-      });
-    }
-  }
-
-  void _write() {
-    final temporary = File('${_file.path}.$pid');
-    temporary
-      ..writeAsStringSync(jsonEncode({'version': _version, 'ticket': _ticket, 'files': _passes}))
-      ..renameSync(_file.path);
-  }
-
-  /// Reserve this run before compiling. Watch declares even the files it
-  /// skips, so it only restores their passes once declaration succeeded.
-  UnchangedFiles begin(List<String> files) {
-    final matches = <String, _Pass>{};
+  void _reserve(void Function() select) {
     _locked(() {
       try {
         final data = jsonDecode(_file.readAsStringSync()) as Map;
@@ -83,6 +39,112 @@ class SavedResults {
       } on Object {
         _passes.clear();
       }
+      select();
+      _write();
+    });
+  }
+
+  void _commit() {
+    _locked(() {
+      // A newer invocation owns the file, including its invalidations.
+      if (_file.existsSync() && (jsonDecode(_file.readAsStringSync()) as Map)['ticket'] == _ticket) {
+        _write();
+      }
+    });
+  }
+
+  void _write() {
+    final temporary = File('${_file.path}.$pid');
+    temporary
+      ..writeAsStringSync(jsonEncode({'version': _version, 'ticket': _ticket, 'files': _passes}))
+      ..renameSync(_file.path);
+  }
+}
+
+/// A plain run can disprove a saved pass, but cannot record a new one.
+class PlainRun extends _PassStore {
+  PlainRun._();
+
+  final _previous = <String, _Pass>{};
+
+  static PlainRun? begin(List<String> files) {
+    if (!_file.existsSync()) {
+      return null;
+    }
+    final run = PlainRun._();
+    run._reserve(() {
+      for (final file in files) {
+        final pass = run._passes.remove(file);
+        if (pass != null) {
+          run._previous[file] = pass;
+        }
+      }
+    });
+    return run._previous.isEmpty ? null : run;
+  }
+
+  void finish({
+    required List<Declaration> declarations,
+    required List<int> selected,
+    required Map<int, TestResult> results,
+    required Set<String> uncertain,
+  }) {
+    for (final i in selected) {
+      final outcome = results[i]?.outcome;
+      if (outcome != TestOutcome.passed && outcome != TestOutcome.skipped) {
+        _previous.remove(declarations[i].file);
+      }
+    }
+    for (final file in uncertain) {
+      _previous.remove(file);
+    }
+    if (_previous.isNotEmpty) {
+      _passes.addAll(_previous);
+      _commit();
+    }
+  }
+}
+
+/// One complete pass per file recorded with --skip-unchanged.
+class SavedResults extends _PassStore {
+  SavedResults(this.sdk, this.options, this.packages, this.filter)
+    : isPinned = pinnedPaths(sdk, pubCache: packages.pubCache),
+      _key = _runKey(sdk, options, filter);
+
+  final Sdk sdk;
+  final Options options;
+  final PackageConfig packages;
+  final String? filter;
+  final bool Function(String) isPinned;
+  final String? _key;
+  final _compiled = <String, String>{};
+  final _starters = <String>{};
+  final _alwaysRun = <String>{};
+  final _configs = <String, String?>{};
+  DateTime? _started;
+
+  Iterable<String> get roots => [
+    Directory.current.path,
+    for (final package in packages.packages)
+      if (!isPinned(package.lib)) package.root,
+  ];
+
+  /// Watch can reload or redeclare any file.
+  static void invalidate() {
+    if (_file.existsSync()) {
+      _locked(() {
+        if (_file.existsSync()) {
+          _file.deleteSync();
+        }
+      });
+    }
+  }
+
+  /// Reserve this run before compiling. Watch declares even the files it
+  /// skips, so it only restores their passes once declaration succeeded.
+  UnchangedFiles begin(List<String> files) {
+    final matches = <String, _Pass>{};
+    _reserve(() {
       final stamps = <String, String>{};
       for (final file in files) {
         _configs[file] = _config(file);
@@ -94,7 +156,6 @@ class SavedResults {
       if (!options.watch) {
         _passes.addAll(matches);
       }
-      _write();
     });
     return UnchangedFiles._(matches);
   }
@@ -190,12 +251,7 @@ class SavedResults {
         },
       );
     }
-    _locked(() {
-      // A newer invocation owns the file, including its invalidations.
-      if (_file.existsSync() && (jsonDecode(_file.readAsStringSync()) as Map)['ticket'] == _ticket) {
-        _write();
-      }
-    });
+    _commit();
   }
 
   Map<String, String>? _readsOf(FileReads reads, Set<String> sources) {

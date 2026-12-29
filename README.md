@@ -465,7 +465,14 @@ This is a best-effort optimization for deterministic tests.
 Hottest keeps one result per file.
 It must cover the same selection, including `--name` and tags, with all selected tests run together and either passed or skipped.
 Failures, tests that passed on retry, incomplete runs and files without a matching test run again.
-A plain run clears saved results and installs no file recorder.
+
+A plain run installs no file recorder and saves no new results.
+Before it runs, hottest removes the saved results of the selected files so an interruption leaves them to run again.
+It puts back each file's original result if all its selected tests passed or were skipped and the file loaded and finished cleanly.
+Even a partial run with a name filter, tags or a shard can keep an earlier complete pass.
+The next `--skip-unchanged` run checks the original inputs again.
+
+`--watch` without `--skip-unchanged` clears all saved results.
 With `--watch --skip-unchanged`, hottest checks the actual declarations at startup and after a restart.
 If the selection is ambiguous, it runs everything selected.
 Enter and hot reload use the usual watch behavior and invalidate saved results.
@@ -477,22 +484,28 @@ Hottest reruns a test file if it finds `spawnUri` or `spawnHybrid` in the file o
 Within those roots, file system operations beyond ordinary file reads, ambiguous paths such as those with `..`, and incomplete recordings prevent reuse.
 A file must exist and be at most 16 MiB for hottest to record its contents.
 
-Hottest can't see the network, environment variables, native code, file timestamps, files outside those roots, or what a child process or a manually spawned isolate reads.
+Hottest can't see the network, environment variables, native code, file timestamps, files outside those roots or what a manually spawned isolate reads.
 Reads that bypass the recorder (for example through custom `IOOverrides`) and build outputs under `build/`, `.dart_tool/` and `.git/` are outside its scope.
 It may miss a file swapped or edited and restored during a run, or replaced with the same size and modification time.
 
-**If you know the input**, read the project file in the test to link it to a CLI that reads it too.
+Hottest can't see the sources of a program the test starts or what that program reads or downloads.
+This includes your project's own Dart programs.
+If only the program or its inputs change, hottest skips the test.
+
+**If you know the inputs**, link them by reading each file in the test.
 You can discard the result.
 A synchronous read or an awaited read works in `main()`, `setUpAll`, `setUp` or the test itself.
 
 ```dart
 test('validates the project config', () async {
+  File('bin/cli.dart').readAsBytesSync();
   File('config.yaml').readAsBytesSync();
-  final result = await Process.run('mycli', ['validate', 'config.yaml']);
+  final result = await Process.run('dart', ['bin/cli.dart', 'validate', 'config.yaml']);
   expect(result.exitCode, 0);
 });
 ```
 
+Reading `bin/cli.dart` links only that file, without the files it imports.
 **If you don't know all the inputs**, add `// hottest: always-run` to the test file.
 Hottest runs it whenever selected.
 

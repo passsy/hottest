@@ -63,9 +63,6 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     phaseStartNs = nowNs;
   }
 
-  if (!options.skipUnchanged) {
-    SavedResults.invalidate();
-  }
   final hooks = Stopwatch()..start();
   status.show('running build hooks');
   await runBuildHooks(sdk);
@@ -96,6 +93,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
+  final plain = options.skipUnchanged ? null : PlainRun.begin(testFiles);
   final SavedResults? saved;
   final UnchangedFiles unchanged;
   if (options.skipUnchanged) {
@@ -360,11 +358,18 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
   final crashed = reportTearDownCrashes(failureLogs: failureLogs);
+  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed};
+  plain?.finish(
+    declarations: pool.declarations,
+    selected: selectTests(pool.declarations, options.name, files: null, options: options),
+    results: results,
+    uncertain: uncertain,
+  );
   if (canSave) {
     saved!.finish(
       declarations: pool.declarations,
       results: results,
-      uncertain: {...broken.keys, ...tearDownFailures.keys, ...crashed},
+      uncertain: uncertain,
       reads: fileReads!,
       graph: dependencies,
       reused: unchanged,

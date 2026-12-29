@@ -221,18 +221,22 @@ import 'package:test/test.dart';
 void main() => test('plain', () async {
   final dir = Directory.current;
   expect(await Isolate.run(() => dir.existsSync()), isTrue);
-  if (Platform.environment['FAIL'] == 'yes') {
+  if (Platform.environment['FAIL'] == 'plain') {
     expect(IOOverrides.current, isNull);
+  }
+  if (Platform.environment.containsKey('FAIL')) {
     fail('plain failure');
   }
 });
 ''');
     expect((await _run(fixture)).exitCode, 0);
     expect((await _run(fixture)).stdout, contains('nothing to run'));
-    final plain = await fixture.run([], extraEnvironment: {'FAIL': 'yes'});
+    final plain = await fixture.run(['--name=plain'], extraEnvironment: {'FAIL': 'plain'});
     expect(plain.exitCode, 1, reason: plain.combined);
     expect(plain.stdout, contains('plain failure'));
-    expect((await _run(fixture)).tests, {'plain': passed});
+    final next = await fixture.run(['--skip-unchanged'], extraEnvironment: {'FAIL': 'again'});
+    expect(next.tests, {'plain': failed}, reason: next.combined);
+    expect(next.stdout, contains('plain failure'));
   });
 
   test('a pass with a filter never clears an order-dependent failure', () async {

@@ -97,9 +97,79 @@ void main() {
     run.finish(old);
     expect(run.check().files, isEmpty);
     final next = run.begin();
-    SavedResults.invalidate();
+    PlainRun.begin([_file]);
     run.finish(next);
     expect(run.check().files, isEmpty);
+  });
+
+  _test('a plain run without saved results creates nothing', (run) {
+    expect(PlainRun.begin([_file]), isNull);
+    expect(Directory('build/hottest').existsSync(), isFalse);
+  });
+
+  _test('a passing plain run keeps the complete pass even after a partial selection', (run) {
+    run.finish(run.begin());
+    for (final selected in [
+      [0, 1],
+      [1],
+    ]) {
+      PlainRun.begin(
+        [_file],
+      )!.finish(declarations: _tests, selected: selected, results: {for (final i in selected) i: _pass}, uncertain: {});
+      expect(run.check().passed, 2);
+    }
+  });
+
+  _test('a plain pass preserves the old inputs and saves no new file', (run) {
+    run.finish(run.begin());
+    run.source.writeAsStringSync('changed');
+    PlainRun.begin(_files)!.finish(declarations: _both, selected: [0, 1], results: {0: _pass, 1: _pass}, uncertain: {});
+    expect(run.checkBoth(), isEmpty);
+  });
+
+  _test('a plain failure, flaky retry or missing result removes only its file', (run) {
+    for (final result in [
+      TestResult(0, ['failure'], null),
+      TestResult(0, [], null, isolationDependent: true),
+      null,
+    ]) {
+      run.saveBoth();
+      PlainRun.begin(_files)!.finish(
+        declarations: _both,
+        selected: [0, 1],
+        results: {if (result != null) 0: result, 1: _pass},
+        uncertain: {},
+      );
+      expect(run.checkBoth(), [_other]);
+    }
+  });
+
+  _test('a failed or crashed tearDownAll in a plain run removes only its file', (run) {
+    run.saveBoth();
+    PlainRun.begin(
+      _files,
+    )!.finish(declarations: _both, selected: [0, 1], results: {0: _pass, 1: _pass}, uncertain: {_file});
+    expect(run.checkBoth(), [_other]);
+  });
+
+  _test('a file that fails to load in a plain run loses its pass without declaring tests', (run) {
+    run.saveBoth();
+    PlainRun.begin(_files)!.finish(declarations: [_otherEntry], selected: [0], results: {0: _pass}, uncertain: {_file});
+    expect(run.checkBoth(), [_other]);
+  });
+
+  _test('an interrupted plain run keeps passes outside the selection', (run) {
+    run.saveBoth();
+    PlainRun.begin([_file]);
+    expect(run.checkBoth(), [_other]);
+  });
+
+  _test('a late plain pass cannot undo a newer invalidation', (run) {
+    run.saveBoth();
+    final old = PlainRun.begin([_file])!;
+    PlainRun.begin([_file]);
+    old.finish(declarations: [_testEntry], selected: [0], results: {0: _pass}, uncertain: {});
+    expect(run.checkBoth(), [_other]);
   });
 
   _test('a missing graph uses all sources including path packages', (run) {
@@ -227,6 +297,17 @@ const _fingerprint = 'build/hottest/assets.fingerprint';
 const _file = 'test/a b_test.dart';
 const Declaration _testEntry = (file: _file, name: '$_file same', url: null, line: null, column: null, timeoutMs: null);
 const _tests = [_testEntry, _testEntry];
+const _other = 'test/other_test.dart';
+const _files = [_file, _other];
+const Declaration _otherEntry = (
+  file: _other,
+  name: '$_other ok',
+  url: null,
+  line: null,
+  column: null,
+  timeoutMs: null,
+);
+const _both = [_testEntry, _otherEntry];
 final _pass = TestResult(1, [], null);
 
 void _test(String description, void Function(_Run run) body, {bool flutter = false}) {
@@ -236,7 +317,7 @@ void _test(String description, void Function(_Run run) body, {bool flutter = fal
     IOOverrides.runWithIOOverrides(() {
       final sdk = flutter ? FakeFlutter('sdk') : Sdk.dart('sdk');
       for (final path in [
-        _file,
+        ..._files,
         '${sdk.dartSdk}/version',
         'pubspec.yaml',
         'pubspec.lock',
@@ -264,6 +345,15 @@ class _Run {
   }
 
   UnchangedFiles check([List<String> args = const []]) => _load(args).begin([_file]);
+
+  void saveBoth() {
+    final saved = _load([])
+      ..begin(_files)
+      ..compiled([for (final file in _files) File(file).path]);
+    finish(saved, declarations: _both);
+  }
+
+  Iterable<String> checkBoth() => _load([]).begin(_files).files;
 
   SavedResults begin([List<String> args = const []]) => _load(args)
     ..begin([_file])
