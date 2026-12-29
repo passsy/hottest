@@ -78,6 +78,33 @@ void main() {
     expect(recycle(0), isTrue);
   });
 
+  test('worker memory is read only where recycling depends on it', () {
+    final scheduler = FileScheduler({}, expectedMs: (_) => 0, workers: 2);
+    var reads = 0;
+    bool recycle({required bool isFlutter, required bool memoryGuard, required int enginesSpawned}) {
+      return isWorkerOversized(
+        _MeasuredWorker(const WorkerId(0))..enginesSpawned = enginesSpawned,
+        concurrency: WorkerConcurrency(scheduler, live: 2),
+        isFlutter: isFlutter,
+        memoryGuard: memoryGuard,
+        totalMemoryBytes: 16 << 30,
+        sample: null,
+        readMemory: (_) {
+          reads++;
+          return 512 << 20;
+        },
+      );
+    }
+
+    expect(recycle(isFlutter: false, memoryGuard: true, enginesSpawned: 3), isFalse);
+    expect(recycle(isFlutter: true, memoryGuard: true, enginesSpawned: 0), isFalse);
+    expect(recycle(isFlutter: true, memoryGuard: false, enginesSpawned: 3), isFalse);
+    expect(recycle(isFlutter: true, memoryGuard: false, enginesSpawned: maxEnginesBeforeRecycle), isTrue);
+    expect(reads, 0);
+    recycle(isFlutter: true, memoryGuard: true, enginesSpawned: 3);
+    expect(reads, 1);
+  });
+
   test('usableMemoryBytes parses /proc/meminfo and honors cgroup memory.max', () {
     const meminfo = '''
 MemTotal:       32768000 kB

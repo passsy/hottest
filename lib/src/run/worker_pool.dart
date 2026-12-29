@@ -1840,11 +1840,12 @@ bool isWorkerOversized(
   required ResourceSample? sample,
   int? Function(int) readMemory = processMemoryBytes,
 }) {
-  // A fast batch can spawn many engines before the next periodic sample,
-  // and the sample includes subprocesses, which a new worker won't free.
-  final pid = worker.samplingPid;
-  final bytes = pid == null ? null : readMemory(pid);
+  int? bytes;
   if (isFlutter && worker.enginesSpawned > 0 && memoryGuard) {
+    // A fast batch can spawn many engines before the next periodic sample,
+    // and the sample includes subprocesses, which a new worker won't free.
+    final pid = worker.samplingPid;
+    bytes = pid == null ? null : readMemory(pid);
     worker.baselineBytes = recordWorkerBaseline(
       currentBaselineBytes: worker.baselineBytes,
       enginesSpawned: worker.enginesSpawned,
