@@ -31,8 +31,8 @@ void main() {
 ''';
     final stats = parsePsOutput(raw);
     expect(stats, hasLength(2));
-    expect(stats[0], (pid: 101, rssBytes: 20480 * 1024, pcpu: 12.5, cpuTimeMs: 1250));
-    expect(stats[1], (pid: 202, rssBytes: 102400 * 1024, pcpu: 140.0, cpuTimeMs: 62500));
+    expect(stats[0], (pid: 101, ownRssBytes: 20480 * 1024, rssBytes: 20480 * 1024, pcpu: 12.5, cpuTimeMs: 1250));
+    expect(stats[1], (pid: 202, ownRssBytes: 102400 * 1024, rssBytes: 102400 * 1024, pcpu: 140.0, cpuTimeMs: 62500));
   });
 
   test('parseProcStatCpu and procStatCpuCoresFromDelta compute active cores', () {
@@ -136,15 +136,15 @@ system_usec 23456789
         childrenOf: childrenOf,
       );
       expect(sample(), [
-        (pid: 10, rssBytes: 100, pcpu: 0.0, cpuTimeMs: 50),
-        (pid: 20, rssBytes: 120 + 250 + 350, pcpu: 0.0, cpuTimeMs: 10 + 200 + 300 + 50 + 400),
-        (pid: 30, rssBytes: 150, pcpu: 0.0, cpuTimeMs: 80),
+        (pid: 10, ownRssBytes: 100, rssBytes: 100, pcpu: 0.0, cpuTimeMs: 50),
+        (pid: 20, ownRssBytes: 120, rssBytes: 120 + 250 + 350, pcpu: 0.0, cpuTimeMs: 10 + 200 + 300 + 50 + 400),
+        (pid: 30, ownRssBytes: 150, rssBytes: 150, pcpu: 0.0, cpuTimeMs: 80),
       ]);
 
       // 22 exits and its CPU time moves to 21.
       processes.remove(22);
       processes[21] = (ppid: 20, ownCpuMs: 310, childCpuMs: 450, rssBytes: 250);
-      expect(sample()[1], (pid: 20, rssBytes: 120 + 250, pcpu: 0.0, cpuTimeMs: 10 + 200 + 310 + 450));
+      expect(sample()[1], (pid: 20, ownRssBytes: 120, rssBytes: 120 + 250, pcpu: 0.0, cpuTimeMs: 10 + 200 + 310 + 450));
     });
 
     test('never counts a child twice that is reaped during the walk', () {
@@ -171,7 +171,7 @@ system_usec 23456789
         read: (pid) => processes[pid],
         childrenOf: (pid) => pid == 30 ? [99] : const [],
       );
-      expect(stats.single, (pid: 30, rssBytes: 150, pcpu: 0.0, cpuTimeMs: 80));
+      expect(stats.single, (pid: 30, ownRssBytes: 150, rssBytes: 150, pcpu: 0.0, cpuTimeMs: 80));
     });
   });
 
@@ -194,10 +194,10 @@ system_usec 23456789
         trees.sample([1], includeDescendantsOf: {1}, parentByPid: parentByPid, read: (pid) => processes[pid]).single;
 
     test('keeps the CPU time of exited children', () {
-      expect(sample(), (pid: 1, rssBytes: 321, pcpu: 0.0, cpuTimeMs: 3300));
+      expect(sample(), (pid: 1, ownRssBytes: 1, rssBytes: 321, pcpu: 0.0, cpuTimeMs: 3300));
       parentByPid.remove(11);
       processes.remove(11);
-      expect(sample(), (pid: 1, rssBytes: 21, pcpu: 0.0, cpuTimeMs: 3300));
+      expect(sample(), (pid: 1, ownRssBytes: 1, rssBytes: 21, pcpu: 0.0, cpuTimeMs: 3300));
     });
 
     test('does not count a process twice after it could not be read', () {
@@ -218,7 +218,7 @@ system_usec 23456789
 
     test('ignores a child older than its parent', () {
       processes[11] = (rssBytes: 300, cpuTimeMs: 3000, createdTicks: 1);
-      expect(sample(), (pid: 1, rssBytes: 21, pcpu: 0.0, cpuTimeMs: 300));
+      expect(sample(), (pid: 1, ownRssBytes: 1, rssBytes: 21, pcpu: 0.0, cpuTimeMs: 300));
     });
   });
 
@@ -354,6 +354,7 @@ system_usec 23456789
       tMs: 1250,
       cpuCores: 3.456,
       rssBytes: 512 * 1024 * 1024,
+      workerOwnRssBytes: 512 * 1024 * 1024,
       coordinatorCpuCores: 0.124,
       coordinatorRssBytes: 64 * 1024 * 1024,
       workers: {0: (cpuCores: 1.729, rssBytes: 256 * 1024 * 1024), 1: (cpuCores: 1.724, rssBytes: 256 * 1024 * 1024)},
@@ -383,6 +384,7 @@ system_usec 23456789
         tMs: 100,
         cpuCores: 0,
         rssBytes: 0,
+        workerOwnRssBytes: 0,
         coordinatorCpuCores: 0,
         coordinatorRssBytes: 0,
         workers: const {},
@@ -395,6 +397,7 @@ system_usec 23456789
       tMs: 500,
       cpuCores: 1.0,
       rssBytes: 1024,
+      workerOwnRssBytes: 1024,
       coordinatorCpuCores: 0.05,
       coordinatorRssBytes: 512,
       workers: {},
@@ -421,6 +424,7 @@ system_usec 23456789
         tMs: 250,
         cpuCores: 2.0,
         rssBytes: 200 << 20,
+        workerOwnRssBytes: 200 << 20,
         coordinatorCpuCores: 0.1,
         coordinatorRssBytes: 50 << 20,
         workers: {0: (cpuCores: 2.0, rssBytes: 200 << 20)},
@@ -433,6 +437,7 @@ system_usec 23456789
         tMs: 500,
         cpuCores: 4.0,
         rssBytes: 400 << 20,
+        workerOwnRssBytes: 400 << 20,
         coordinatorCpuCores: 0.2,
         coordinatorRssBytes: 60 << 20,
         workers: {0: (cpuCores: 2.0, rssBytes: 200 << 20), 1: (cpuCores: 2.0, rssBytes: 200 << 20)},
@@ -445,6 +450,7 @@ system_usec 23456789
         tMs: 750,
         cpuCores: 3.0,
         rssBytes: 300 << 20,
+        workerOwnRssBytes: 300 << 20,
         coordinatorCpuCores: 0.1,
         coordinatorRssBytes: 55 << 20,
         workers: {0: (cpuCores: 3.0, rssBytes: 300 << 20)},
@@ -485,6 +491,7 @@ system_usec 23456789
         tMs: 250,
         cpuCores: 1.5,
         rssBytes: 100 << 20,
+        workerOwnRssBytes: 100 << 20,
         coordinatorCpuCores: 0.05,
         coordinatorRssBytes: 40 << 20,
         workers: {},
@@ -536,7 +543,12 @@ system_usec 23456789
   });
 
   test('ResourceMonitor requests descendants only for workers, not the coordinator', () async {
-    final sampler = _FakeSampler();
+    final sampler = _FakeSampler()
+      ..stats = [
+        (pid: 100, ownRssBytes: 10, rssBytes: 10, pcpu: 0, cpuTimeMs: 0),
+        (pid: 200, ownRssBytes: 20, rssBytes: 200, pcpu: 0, cpuTimeMs: 0),
+        (pid: 300, ownRssBytes: 30, rssBytes: 300, pcpu: 0, cpuTimeMs: 0),
+      ];
     var now = 0;
     final monitor = ResourceMonitor(
       clock: Stopwatch(),
@@ -550,6 +562,8 @@ system_usec 23456789
     await monitor.sampleOnce();
     expect(sampler.lastPids, [100, 200, 300]);
     expect(sampler.lastIncludeDescendantsOf, {200, 300});
+    expect(monitor.samples.single.workerOwnRssBytes, 50);
+    expect(monitor.samples.single.rssBytes, 500);
   });
 
   group('ResourceMonitor CPU of a worker whose counter drops', () {
@@ -572,7 +586,7 @@ system_usec 23456789
       for (final (index, cpuTimeMs) in cpuTimesMs.indexed) {
         beforeSample?.call(index);
         now += 250;
-        sampler.stats = [(pid: 200, cpuTimeMs: cpuTimeMs, pcpu: 0, rssBytes: 0)];
+        sampler.stats = [(pid: 200, cpuTimeMs: cpuTimeMs, pcpu: 0, ownRssBytes: 0, rssBytes: 0)];
         await monitor.sampleOnce();
       }
       return [for (final sample in monitor.samples.skip(1)) sample.workers.values.single.cpuCores];
@@ -759,6 +773,6 @@ class _FakeSampler implements ResourceSampler {
   Future<List<ProcessStat>> processStats(List<int> pids, {Set<int> includeDescendantsOf = const {}}) async {
     lastPids = List.of(pids);
     lastIncludeDescendantsOf = Set.of(includeDescendantsOf);
-    return stats ?? [(pid: pids.first, cpuTimeMs: 0, pcpu: 0, rssBytes: 0)];
+    return stats ?? [(pid: pids.first, cpuTimeMs: 0, pcpu: 0, ownRssBytes: 0, rssBytes: 0)];
   }
 }

@@ -158,12 +158,24 @@ class _SimulatedHost implements ResourceSampler {
     final stats = <ProcessStat>[];
     for (final processId in pids) {
       if (processId == coordinatorPid) {
-        stats.add((pid: coordinatorPid, rssBytes: coordinatorRssBytes, pcpu: 5.0, cpuTimeMs: _coordinatorCpuMs));
+        stats.add((
+          pid: coordinatorPid,
+          ownRssBytes: coordinatorRssBytes,
+          rssBytes: coordinatorRssBytes,
+          pcpu: 5.0,
+          cpuTimeMs: _coordinatorCpuMs,
+        ));
         continue;
       }
       final worker = readyLiveWorkers.where((w) => w.pid == processId).firstOrNull;
       if (worker != null) {
-        stats.add((pid: worker.pid, rssBytes: worker.rssBytes, pcpu: 0.0, cpuTimeMs: worker.cpuTimeMs));
+        stats.add((
+          pid: worker.pid,
+          ownRssBytes: worker.rssBytes,
+          rssBytes: worker.rssBytes,
+          pcpu: 0.0,
+          cpuTimeMs: worker.cpuTimeMs,
+        ));
       }
     }
     return stats;

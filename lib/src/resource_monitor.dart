@@ -10,12 +10,14 @@ import 'package:hottest/src/windows_resources.dart';
 enum MemoryPressure { normal, warn, critical }
 
 /// One point-in-time CPU and RAM sample across the coordinator, all live
-/// worker processes, and (when available) total system CPU.
+/// worker processes, and (when available) total system CPU. Worker figures
+/// include subprocesses. Coordinator figures cover only the coordinator.
 class ResourceSample {
   const ResourceSample({
     required this.tMs,
     required this.cpuCores,
     required this.rssBytes,
+    required this.workerOwnRssBytes,
     required this.coordinatorCpuCores,
     required this.coordinatorRssBytes,
     required this.workers,
@@ -35,6 +37,9 @@ class ResourceSample {
   /// Sum of worker memory in bytes. Use footprint on macOS, the larger
   /// of private commit and working set on Windows, and RSS elsewhere.
   final int rssBytes;
+
+  /// Combined memory of the workers alone, for recycling.
+  final int workerOwnRssBytes;
 
   /// Active CPU cores used by the hottest coordinator process.
   final double coordinatorCpuCores;
@@ -117,7 +122,7 @@ class TestTimelineEntry {
 }
 
 /// Raw OS sample of one process (or a worker and all of its descendant processes).
-typedef ProcessStat = ({int pid, int rssBytes, double pcpu, int cpuTimeMs});
+typedef ProcessStat = ({int pid, int rssBytes, int ownRssBytes, double pcpu, int cpuTimeMs});
 
 /// Raw OS sample of one process within a process tree, separating its own CPU
 /// time from the CPU time rolled up from reaped children. [ppid] is null where
@@ -247,6 +252,7 @@ class ResourceMonitor {
     }
     var totalCpu = 0.0;
     var totalRss = 0;
+    var workerOwnRss = 0;
     var coordinatorCpu = 0.0;
     var coordinatorRss = 0;
     final perWorker = <int, ({double cpuCores, int rssBytes})>{};
@@ -287,6 +293,7 @@ class ResourceMonitor {
       }
       totalCpu += cpuCores;
       totalRss += bytes;
+      workerOwnRss += stat.ownRssBytes;
       perWorker[workerId] = (cpuCores: cpuCores, rssBytes: bytes);
     }
     // Preserve raw system CPU without per-sample max against worker ps deltas
@@ -304,6 +311,7 @@ class ResourceMonitor {
         tMs: tMs,
         cpuCores: totalCpu,
         rssBytes: totalRss,
+        workerOwnRssBytes: workerOwnRss,
         coordinatorCpuCores: coordinatorCpu,
         coordinatorRssBytes: coordinatorRss,
         workers: perWorker,
@@ -1006,7 +1014,13 @@ List<ProcessStat> sampleProcessTrees(
       continue;
     }
     if (!includeDescendantsOf.contains(rootPid)) {
-      stats.add((pid: rootPid, rssBytes: root.rssBytes, pcpu: 0.0, cpuTimeMs: root.ownCpuMs));
+      stats.add((
+        pid: rootPid,
+        ownRssBytes: root.rssBytes,
+        rssBytes: root.rssBytes,
+        pcpu: 0.0,
+        cpuTimeMs: root.ownCpuMs,
+      ));
       continue;
     }
     var cpuTimeMs = root.ownCpuMs + root.childCpuMs;
@@ -1028,7 +1042,7 @@ List<ProcessStat> sampleProcessTrees(
         queue.add(childPid);
       }
     }
-    stats.add((pid: rootPid, rssBytes: rssBytes, pcpu: 0.0, cpuTimeMs: cpuTimeMs));
+    stats.add((pid: rootPid, ownRssBytes: root.rssBytes, rssBytes: rssBytes, pcpu: 0.0, cpuTimeMs: cpuTimeMs));
   }
   return stats;
 }
@@ -1065,7 +1079,13 @@ class WindowsProcessTrees {
         continue;
       }
       if (!includeDescendantsOf.contains(rootPid)) {
-        stats.add((pid: rootPid, rssBytes: root.rssBytes, pcpu: 0.0, cpuTimeMs: root.cpuTimeMs));
+        stats.add((
+          pid: rootPid,
+          ownRssBytes: root.rssBytes,
+          rssBytes: root.rssBytes,
+          pcpu: 0.0,
+          cpuTimeMs: root.cpuTimeMs,
+        ));
         continue;
       }
       var descendantCpuMs = _descendantCpuMs[rootPid] ?? 0;
@@ -1096,7 +1116,13 @@ class WindowsProcessTrees {
         }
       }
       _descendantCpuMs[rootPid] = descendantCpuMs;
-      stats.add((pid: rootPid, rssBytes: rssBytes, pcpu: 0.0, cpuTimeMs: root.cpuTimeMs + descendantCpuMs));
+      stats.add((
+        pid: rootPid,
+        ownRssBytes: root.rssBytes,
+        rssBytes: rssBytes,
+        pcpu: 0.0,
+        cpuTimeMs: root.cpuTimeMs + descendantCpuMs,
+      ));
     }
     return stats;
   }
@@ -1265,7 +1291,7 @@ List<ProcessStat> parsePsOutput(String output) {
     if (processId == null || rssKb == null || pcpu == null || cpuTimeMs == null) {
       continue;
     }
-    stats.add((pid: processId, rssBytes: rssKb * 1024, pcpu: pcpu, cpuTimeMs: cpuTimeMs));
+    stats.add((pid: processId, ownRssBytes: rssKb * 1024, rssBytes: rssKb * 1024, pcpu: pcpu, cpuTimeMs: cpuTimeMs));
   }
   return stats;
 }

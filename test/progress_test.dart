@@ -194,6 +194,7 @@ void main() {
         tMs: 0,
         cpuCores: cores,
         rssBytes: 9200000000,
+        workerOwnRssBytes: 9200000000,
         coordinatorCpuCores: 0.2,
         coordinatorRssBytes: 200000000,
         workers: const {},
@@ -565,6 +566,7 @@ void main() {
         tMs: 200,
         cpuCores: 1.5,
         rssBytes: 300 * 1024 * 1024,
+        workerOwnRssBytes: 300 * 1024 * 1024,
         coordinatorCpuCores: 0.1,
         coordinatorRssBytes: 50 * 1024 * 1024,
         workers: {
@@ -606,6 +608,7 @@ void main() {
           tMs: 200,
           cpuCores: 1.5,
           rssBytes: 300 * 1024 * 1024,
+          workerOwnRssBytes: 300 * 1024 * 1024,
           coordinatorCpuCores: 0.1,
           coordinatorRssBytes: 50 * 1024 * 1024,
           workers: {},
