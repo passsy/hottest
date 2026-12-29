@@ -32,11 +32,13 @@ class ResourceSample {
   /// Milliseconds since the test run started.
   final int tMs;
 
-  /// Sum of active CPU cores across all live workers during this interval.
+  /// Sum of active CPU cores across all live workers and their subprocesses
+  /// during this interval.
   final double cpuCores;
 
-  /// Sum of worker memory in bytes. Use footprint on macOS, the larger
-  /// of private commit and working set on Windows, and RSS elsewhere.
+  /// Sum of worker memory in bytes, including their subprocesses. Use
+  /// footprint on macOS, the larger of private commit and working set on
+  /// Windows, and RSS elsewhere. See [workerOwnRssBytes] for recycling.
   final int rssBytes;
 
   /// Combined memory of the workers alone, for recycling.
@@ -48,7 +50,8 @@ class ResourceSample {
   /// Coordinator memory measured like [rssBytes].
   final int coordinatorRssBytes;
 
-  /// Per-worker CPU cores and memory bytes, keyed by worker id.
+  /// Per-worker CPU cores and memory bytes, including each worker's
+  /// subprocesses, keyed by worker id.
   final Map<int, ({double cpuCores, int rssBytes})> workers;
 
   /// Total active CPU cores across the entire machine (or container cgroup)
