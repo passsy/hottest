@@ -2048,15 +2048,21 @@ final class ReadRecorder extends IOOverrides {
   late final void Function(String) _setDirectory;
   final bool _isWindows;
   final List<String> _windowsRoots;
-  final Set<(ReadKind, String)> _reads = {};
+
+  /// Record the directory with each relative path so [take] resolves it only there.
+  final Set<(ReadKind, String, String?)> _reads = {};
 
   /// The relative paths of the files and links that this test file has. It can
   /// use them later, in another working directory.
-  final Set<String> _relative = {};
+  final Set<String> _kept = {};
 
-  /// The working directories since [resetDirectory] or [take]. A relative path belongs
-  /// to the one at the time of the read, which nothing tells.
-  final Set<String> _workingDirectories = {};
+  /// Path and where it was first noted. A directory listing only notes the directory.
+  final List<(String, String?)> _relative = [];
+  bool _canLeaveDirectory = false;
+  bool _incomplete = false;
+
+  /// How many paths we already sent for each project directory.
+  final Map<String, int> _noted = {};
 
   /// The one of now, also after a test deleted it.
   String _workingDirectory = '';
@@ -2081,18 +2087,24 @@ final class ReadRecorder extends IOOverrides {
   static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
   static final _unnormalized = RegExp(r'(^|[/\\])\.{1,2}($|[/\\])|[/\\]{2}');
 
+  static final _parent = RegExp(r'(^|[/\\])\.\.($|[/\\])');
+  static final _windowsRelative = RegExp(r'^([a-zA-Z]:|[/\\])');
+
   void note(ReadKind kind, String path) {
     // Tests that work in a temp directory can make thousands of those.
     if (!_isOutside(path) && _reads.length <= _rawLimit) {
-      _reads.add((kind, path));
+      final absolute = _isWindows ? _windowsAbsolute.hasMatch(path) : path.startsWith('/');
+      _reads.add((kind, path, absolute ? null : _workingDirectory));
     }
   }
 
-  void _keepRelative(FileSystemEntity entity) {
-    // One more than [note] takes, so too many make the reads incomplete.
-    if (!entity.isAbsolute && _relative.length <= _rawLimit) {
-      _relative.add(entity.path);
+  void _keepRelative(FileSystemEntity entity, {bool noted = false}) {
+    if (entity.isAbsolute || _relative.length > _rawLimit || !_kept.add(entity.path)) {
+      return;
     }
+    final path = entity.path;
+    _relative.add((path, noted ? _workingDirectory : null));
+    _canLeaveDirectory |= _parent.hasMatch(path) || (_isWindows && _windowsRelative.hasMatch(path));
   }
 
   void _announce(String path) {
@@ -2129,7 +2141,11 @@ final class ReadRecorder extends IOOverrides {
   /// Forgets everything that was read before the next test file.
   void startFile() {
     _reads.clear();
+    _kept.clear();
     _relative.clear();
+    _noted.clear();
+    _canLeaveDirectory = false;
+    _incomplete = false;
     resetDirectory();
   }
 
@@ -2137,9 +2153,6 @@ final class ReadRecorder extends IOOverrides {
   void resetDirectory() {
     _looked.clear();
     _workingDirectory = _currentDirectory();
-    _workingDirectories
-      ..clear()
-      ..add(_workingDirectory);
   }
 
   /// The project once the test deleted it. No relative path leads anywhere
@@ -2155,16 +2168,19 @@ final class ReadRecorder extends IOOverrides {
   /// What was read since the last call, as absolute paths. When that is too
   /// much to tell, only what [isVisibleBelow] leaves out.
   ({List<(ReadKind, String)> reads, bool isComplete}) take() {
-    final reads = [..._reads];
-    _reads.clear();
     final inScope = {
-      for (final (kind, path) in reads)
-        for (final directory in _workingDirectories)
-          for (final it in {_normalized(directory, path), _behindSymlink(directory, path)})
-            if (it != null && isReadInScope(it, _roots)) (kind, it),
+      for (final (kind, path, directory) in _reads)
+        for (final it in {
+          _normalized(directory ?? _workingDirectory, path),
+          _behindSymlink(directory ?? _workingDirectory, path),
+        })
+          if (it != null && isReadInScope(it, _roots)) (kind, it),
     };
+    final complete = !_incomplete && _reads.length <= _rawLimit && inScope.length <= _limit;
+    _reads.clear();
+    _incomplete = false;
     resetDirectory();
-    if (reads.length <= _rawLimit && inScope.length <= _limit) {
+    if (complete) {
       return (reads: inScope.toList(), isComplete: true);
     }
     final hidden = inScope.where((it) => !_roots.any((root) => isVisibleBelow(root, it.$2, isDirectory: true)));
@@ -2216,13 +2232,34 @@ final class ReadRecorder extends IOOverrides {
   @override
   void setCurrentDirectory(String path) {
     _setDirectory(path);
-    _looked.clear();
     // '.' works in a deleted directory, though it has no path.
-    _workingDirectories.add(_workingDirectory = _currentDirectory());
-    for (final path in _relative) {
-      note(ReadKind.path, path);
-      _announce(path);
+    resetDirectory();
+    if (_relative.isEmpty) {
+      return;
     }
+    if (_relative.length > _rawLimit) {
+      _incomplete = true;
+      return;
+    }
+
+    // Most tests change into a temporary directory, then back to the project.
+    final directory = _isWindows ? _workingDirectory.replaceAll('/', r'\').toLowerCase() : _workingDirectory;
+    final roots = _isWindows ? _windowsRoots : _roots;
+    final separator = _isWindows ? r'\' : '/';
+    if (!roots.any((root) => directory == root || directory.startsWith('$root$separator'))) {
+      final prefix = directory.endsWith(separator) ? directory : '$directory$separator';
+      _incomplete |= _canLeaveDirectory || roots.any((root) => root.startsWith(prefix));
+      return;
+    }
+
+    for (int i = _noted[_workingDirectory] ?? 0; i < _relative.length; i++) {
+      final (path, notedIn) = _relative[i];
+      if (notedIn != _workingDirectory) {
+        note(ReadKind.path, path);
+        _announce(path);
+      }
+    }
+    _noted[_workingDirectory] = _relative.length;
   }
 
   @override
@@ -2230,7 +2267,7 @@ final class ReadRecorder extends IOOverrides {
     note(ReadKind.path, path);
     _announce(path);
     final file = super.createFile(path);
-    _keepRelative(file);
+    _keepRelative(file, noted: true);
     return file;
   }
 
@@ -2238,7 +2275,7 @@ final class ReadRecorder extends IOOverrides {
   Link createLink(String path) {
     note(ReadKind.path, path);
     final link = super.createLink(path);
-    _keepRelative(link);
+    _keepRelative(link, noted: true);
     return link;
   }
 

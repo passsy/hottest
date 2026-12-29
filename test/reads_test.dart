@@ -88,6 +88,59 @@ void main() {
       expect(named, ['$root/sample.txt']);
     });
 
+    test('only sends new paths on each return to a directory', () {
+      final root = _tempDirectory();
+      final other = Directory('$root/other')..createSync();
+      final temp = _tempDirectory();
+      final named = <String>[];
+      final recorder = ReadRecorder([root], directories: _Directories())
+        ..onFile = (path) {
+          named.add(path);
+          return true;
+        }
+        ..setCurrentDirectory(root)
+        ..createFile('first');
+      expect(recorder.take().reads, [(ReadKind.path, '$root/first')]);
+      recorder
+        ..setCurrentDirectory(temp)
+        ..setCurrentDirectory(root);
+      final back = recorder.take();
+      expect(back.isComplete, isTrue);
+      expect(back.reads, isEmpty);
+      recorder.setCurrentDirectory(other.path);
+      expect(named, ['$root/first', '$root/other/first']);
+      expect(recorder.take().reads, [(ReadKind.path, '$root/other/first')]);
+
+      recorder
+        ..setCurrentDirectory(temp)
+        ..createLink('second')
+        ..setCurrentDirectory(root)
+        ..setCurrentDirectory(other.path);
+      expect(named, ['$root/first', '$root/other/first', '$root/second', '$root/other/second']);
+      expect(recorder.take().reads, [(ReadKind.path, '$root/second'), (ReadKind.path, '$root/other/second')]);
+      recorder
+        ..setCurrentDirectory(root)
+        ..setCurrentDirectory(temp)
+        ..setCurrentDirectory(other.path);
+      final (:reads, :isComplete) = recorder.take();
+      expect(isComplete, isTrue);
+      expect(reads, isEmpty);
+    });
+
+    test('can reach the project from a parent or with .. from a sibling', () {
+      final parent = _tempDirectory();
+      final root = Directory('$parent/project')..createSync();
+      final sibling = Directory('$parent/other')..createSync();
+      final recorder = ReadRecorder([root.path], directories: _Directories())..createFile('project/file');
+      recorder.take();
+      recorder.setCurrentDirectory(parent);
+      expect(recorder.take().isComplete, isFalse);
+      recorder.createFile('../project/file');
+      recorder.take();
+      recorder.setCurrentDirectory(sibling.path);
+      expect(recorder.take().isComplete, isFalse);
+    });
+
     test('is unknown when there are too many, but only once the directory changes', () {
       final root = _tempDirectory();
       final recorder = ReadRecorder([root], directories: _Directories());
