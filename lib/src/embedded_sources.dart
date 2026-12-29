@@ -2300,6 +2300,20 @@ final class ReadRecorder extends IOOverrides {
   }
 
   @override
+  Future<bool> fseIdentical(String path1, String path2) {
+    note(ReadKind.path, path1);
+    note(ReadKind.path, path2);
+    return super.fseIdentical(path1, path2);
+  }
+
+  @override
+  bool fseIdenticalSync(String path1, String path2) {
+    note(ReadKind.path, path1);
+    note(ReadKind.path, path2);
+    return super.fseIdenticalSync(path1, path2);
+  }
+
+  @override
   Future<FileSystemEntityType> fseGetType(String path, bool followLinks) {
     note(ReadKind.path, path);
     return super.fseGetType(path, followLinks);

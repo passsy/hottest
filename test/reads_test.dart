@@ -17,6 +17,20 @@ void main() {
     expect(reads, contains((ReadKind.path, '$root/data/missing.json')));
   });
 
+  test('notes both paths compared by identical and identicalSync', () async {
+    final root = _tempDirectory();
+    final a = File('$root/a')..createSync();
+    final b = File('$root/b')..createSync();
+    final recorder = ReadRecorder([root]);
+    final expected = [(ReadKind.path, a.path), (ReadKind.path, b.path)];
+    await IOOverrides.runWithIOOverrides(() async {
+      expect(await FileSystemEntity.identical(a.path, b.path), isFalse);
+      expect(recorder.take().reads, expected);
+      expect(FileSystemEntity.identicalSync(a.path, b.path), isFalse);
+      expect(recorder.take().reads, expected);
+    }, recorder);
+  });
+
   test('notes a directory whose symlinks are resolved', () async {
     final root = _tempDirectory();
     final recorder = ReadRecorder([root]);
