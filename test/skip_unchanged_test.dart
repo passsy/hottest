@@ -559,6 +559,44 @@ void main() => test('slow', () async {
     expect(await after.quit(), 0, reason: after.log);
   });
 
+  test('--watch saves no result for a test file that it never compiled', () async {
+    final fixture = await Fixture.dart('hottest_skip_unchanged_');
+    addTearDown(fixture.dispose);
+    // Also what WatchSession.settle runs, as another test file would restart
+    // the session.
+    String testThat(String outcome) =>
+        '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() => test('it', () {
+  File('quiet.txt').existsSync();
+  recordRun('none');
+  $outcome;
+});
+''';
+    fixture
+      ..write('lib/runs.dart', Fixture.runsLibrary)
+      ..write('test/it_test.dart', testThat('expect(1, 1)'))
+      // Next to the project, moving it is one event without its file.
+      ..write('../other/it_test.dart', testThat('expect(1, 2)'));
+    await _pause();
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    Directory('${fixture.root}/test').deleteSync(recursive: true);
+    await watch.settle();
+    Directory('${fixture.root}/../other').renameSync('${fixture.root}/test');
+    await watch.settle();
+    // With the program of before.
+    watch.send('');
+    await watch.nextSummary(passed: 1);
+    expect(await watch.quit(), 0, reason: watch.log);
+    final next = await _run(fixture, ['--skip-unchanged']);
+    expect(next.tests, {'it': failed}, reason: next.combined);
+  });
+
   test('a source that changed or is gone since the compile started is not compiled', () {
     final directory = Directory.systemTemp.createTempSync('hottest_compiled_');
     addTearDown(() => directory.deleteSync(recursive: true));

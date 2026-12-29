@@ -318,36 +318,49 @@ Future<String> run() => $call;
       expect(sources.isSettled, isTrue);
     });
 
-    test('is not stuck on a file that nothing compiled when that is gone', () {
-      final project = _project();
-      final sources = project.sources;
-      project.write('sub/draft.dart', '1');
-      sources
-        ..refresh([project.path('a_test.dart')])
-        ..settle()
-        ..refresh([project.path('sub/draft.dart')]);
-      // One event, which does not name the draft.
-      project.directory('sub').renameSync(project.path('sub2'));
-      sources
-        ..refresh([project.path('a_test.dart')])
-        ..settle();
-      expect(sources.isSettled, isTrue);
-      expect(sources.changed(), isEmpty);
+    test('stays that of the program when a compile fails', () {
+      final project = _project("import 'used.dart';");
+      project.write('used.dart', '1');
+      final test = project.path(_file);
+      final used = project.path('used.dart');
+      final sources = project.sources..refresh([test]);
+      final before = sources.hashOf([test]);
+      project
+        ..write(_file, "import 'used.dart'; // fails")
+        ..write('used.dart', 'broken');
+      expect(sources.next([test, used], compiled: {test, used}).hashOf([test]), isNot(before));
+      // The test is gone when the next compile is accepted, and back later.
+      project.write('used.dart', '1');
+      expect(sources.next([used], compiled: {test, used}).hashOf([test]), before);
     });
 
-    test('is not of a draft that changed before the first compile with it', () {
+    test('is not stuck on a file that nothing compiled when that is gone', () {
       final project = _project();
-      final sources = project.sources;
+      final test = project.path(_file);
+      project.write('sub/draft.dart', '1');
+      final edited = (project.sources..refresh([test])).next([project.path('sub/draft.dart')], compiled: {test});
+      // One event, which does not name the draft.
+      project.directory('sub').renameSync(project.path('sub2'));
+      edited.settle();
+      expect(edited.isSettled, isFalse);
+      final next = edited.next([test], compiled: {test})..settle();
+      expect(next.isSettled, isTrue);
+      expect(next.changed(), isEmpty);
+    });
+
+    test('is of a file as it is when it is imported again', () {
+      final project = _project();
+      final test = project.path(_file);
       project.write('draft.dart', '1');
-      sources
-        ..refresh([project.path('a_test.dart')])
-        ..settle()
-        ..refresh([project.path('draft.dart')]);
-      project.write('a_test.dart', "import 'draft.dart';");
-      sources.refresh([project.path('a_test.dart')]);
-      project.write('draft.dart', '10');
-      sources.settle();
-      expect(sources.isSettled, isFalse);
+      final sources = project.sources..refresh([test, project.path('draft.dart')]);
+      project
+        ..write('draft.dart', '10')
+        ..write(_file, "import 'draft.dart';");
+      final next = sources.next([test], compiled: {test});
+      expect(next.hashOf([test]), (project.sources..refresh([test])).hashOf([test]));
+      project.write('draft.dart', '100');
+      next.settle();
+      expect(next.isSettled, isFalse);
     });
 
     test('does not trust the time of a file that changed right before it was read', () {

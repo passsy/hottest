@@ -455,8 +455,9 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
-  /// The files that a change of [paths] can affect, null for all.
-  Set<String>? affectedBy(Set<String> paths) {
+  /// The files that a change of [paths] can affect, null for all. [sources] are
+  /// those with the change.
+  Set<String>? affectedBy(Set<String> paths, {SourceHashes? sources}) {
     final current = graph;
     // A new test can move tests of other files into this shard.
     if (current == null || options.totalShards > 1 || !paths.every(current.knows)) {
@@ -467,7 +468,7 @@ Future<({String? filter, bool restart})> _watchSession(
       return null;
     }
     final areOnlyTests = affected.length == paths.length && paths.every(testPaths.values.contains);
-    if (starters.isEmpty || (areOnlyTests && !paths.any(saved.sources.usedByProgram))) {
+    if (starters.isEmpty || (areOnlyTests && !paths.any((sources ?? saved.sources).usedByProgram))) {
       return affected;
     }
     final startingTests = current.dependentsOf(starters);
@@ -1171,7 +1172,6 @@ Future<({String? filter, bool restart})> _watchSession(
             ..addAll(sourcesOfFile[realPath(path)] ?? const {});
         }
         changed.clear();
-        saved.refresh(pending.where((it) => it.endsWith('.dart')));
         final gone = goneTests();
         findOtherTestFiles(pending, gone);
         // The compiler still has the gone ones, but can't read them again.
@@ -1190,6 +1190,8 @@ Future<({String? filter, bool restart})> _watchSession(
             restartForTestFiles();
             return;
           }
+          // A program that a test starts can need what changed.
+          saved.sources = saved.sources.next(const [], compiled: compiler.sourcePaths.toSet());
           await rerunReaders();
           return;
         }
@@ -1211,8 +1213,9 @@ Future<({String? filter, bool restart})> _watchSession(
           }
         }
         final stopwatch = Stopwatch()..start();
+        final nextSources = saved.sources.next(paths, compiled: compiler.sourcePaths.toSet());
         final delta = await compiler.recompile(entry, [for (final path in paths) ...urisOf(path)]);
-        saved.sources.settle();
+        nextSources.settle();
         if (delta == null) {
           // The program still imports it when it imports a change.
           if (gone.isNotEmpty && hasOtherTestFiles) {
@@ -1253,7 +1256,7 @@ Future<({String? filter, bool restart})> _watchSession(
         // Nothing of the program before needs a new file, and what imports it
         // now changed too.
         final sources = paths.where(isSource).toSet();
-        final affected = affectedBy(sources);
+        final affected = affectedBy(sources, sources: nextSources);
         final before = sources.every((it) => graph?.knows(it) ?? false) ? graph : null;
         // Until it shows the new code, also when something throws before.
         graph = null;
@@ -1270,6 +1273,7 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         final known = compiler.sourcePaths.toSet();
         compiler.accept();
+        saved.sources = nextSources;
         // The VM keeps a library that nothing imports, as it was. One that is
         // imported again can have changed since.
         final imported = compiler.sourcePaths.toSet().difference(known);

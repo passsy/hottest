@@ -100,7 +100,10 @@ class SavedResults {
 
   /// Where the packages are, which the imports of the saved sources depend on.
   final String _packages;
-  final SourceHashes sources;
+
+  /// Those of the program that runs. [SourceHashes.next] takes their place once
+  /// its compile is accepted.
+  SourceHashes sources;
 
   /// The stamps of the assets that the tests run with.
   String _assets = '';
@@ -677,7 +680,7 @@ class SourceHashes {
   final bool Function(String path) _isPinned;
   final _sources = <String, _Source>{};
 
-  /// Those of an earlier run, right as long as the file has the same stamp.
+  /// Those read before, right as long as the file has the same stamp.
   final _saved = <String, _Source>{};
 
   /// The hash of all Dart files of the project, once one starts a program. Null
@@ -722,19 +725,30 @@ class SourceHashes {
         path: [it.stamp, '${it.hash}', it.startsProgram, it.startsIsolate, it.namedTests, ...it.imports],
   };
 
+  /// The hashes once a compile of the changed [paths] is accepted, where the
+  /// program before has the sources [compiled].
+  ///
+  /// Not these themselves, as the program keeps its sources when the compile
+  /// fails. What it does not have is read again too, it can have changed
+  /// without an event, like a draft whose directory was renamed.
+  SourceHashes next(Iterable<String> paths, {required Set<String> compiled}) {
+    final next = SourceHashes(_packages, _isPinned, project: _project);
+    next._sources.addAll(_sources);
+    next._outdated.addAll(_outdated);
+    next._saved.addAll(_saved);
+    // The compiler reads them again, whatever their stamp says.
+    for (final path in paths) {
+      next._saved.remove(path);
+    }
+    return next..refresh({...paths, ..._sources.keys.where((it) => !compiled.contains(it))});
+  }
+
   /// Reads [paths] again, and what they import for the first time.
   void refresh(Iterable<String> paths) {
-    // What no compile followed since can have changed without a call, like a
-    // draft whose directory was renamed. It would count as outdated for good.
-    final again = {
-      ...paths,
-      for (final path in _unsettled)
-        if (fileStamp(File(path)) != _sources[path]?.stamp) path,
-    };
-    for (final path in again) {
+    for (final path in paths) {
       _sources.remove(path);
     }
-    _readAll(again);
+    _readAll(paths);
     if (_sources.values.any((it) => it.startsProgram)) {
       final all = _dartFiles(_project);
       _readAll(all ?? const []);
@@ -790,16 +804,20 @@ class SourceHashes {
     } on FileSystemException {
       return _Source(stamp: stamp, hash: _hash(utf8.encode('$path missing')));
     }
-    final source = utf8.decode(bytes, allowMalformed: true);
-    return _Source(
+    final text = utf8.decode(bytes, allowMalformed: true);
+    final source = _Source(
       stamp: stamp,
       hash: _hash(bytes, _hash(utf8.encode(path))),
-      imports: _importsOf(path, source),
-      namedTests: {for (final it in _testName.allMatches(source)) it[0]!}.toList(),
-      startsProgram: startsDartProgram(source),
-      startsIsolate: _startsIsolate.hasMatch(source),
+      imports: _importsOf(path, text),
+      namedTests: {for (final it in _testName.allMatches(text)) it[0]!}.toList(),
+      startsProgram: startsDartProgram(text),
+      startsIsolate: _startsIsolate.hasMatch(text),
       isRecent: isRecent,
     );
+    if (!isRecent) {
+      _saved[path] = source;
+    }
+    return source;
   }
 
   /// Up to the first semicolon that is not in a comment.
