@@ -2,17 +2,62 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'package:hottest/src/compile/fingerprint.dart';
+import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/run/watch_rerun.dart';
 
 const testAssetsDirectory = 'build/unit_test_assets';
 
-/// The project files bundled into [testAssetsDirectory], from the last bundle.
-///
-/// A bundled file is the project file at the same path. Dependencies'
-/// assets under `packages/` change with the lockfile, the fonts and shaders
-/// of the SDK with the SDK.
-List<String> assetSources() {
+/// Only packages whose assets can change without a new lockfile or SDK.
+class AssetPackages {
+  AssetPackages(Sdk sdk, PackageConfig config) {
+    if (!sdk.isFlutter) {
+      return;
+    }
+    final isPinned = pinnedPaths(sdk, pubCache: config.pubCache);
+    final project = realPath(Directory.current.path);
+    for (final package in config.packages) {
+      if (!isPinned(package.lib)) {
+        _byName[package.name] = (root: package.root, lib: package.lib);
+        if (realPath(package.root) != project) {
+          pubspecs.add('${withSeparator(package.root)}pubspec.yaml');
+        }
+      }
+    }
+    pubspecs.sort();
+  }
+
+  final _byName = <String, ({String root, String lib})>{};
+  final pubspecs = <String>[];
+  late final bool _hasLocalPackages = Directory('packages').existsSync();
+
+  static final _packageAsset = RegExp('^packages/([^/]+)/');
+
+  /// Flutter looks in the project first, even under packages/.
+  String? projectAsset(String bundled) {
+    final path = bundled.replaceAll(r'\', '/');
+    final match = _packageAsset.firstMatch(path);
+    if ((match == null || _hasLocalPackages) && File(path).existsSync()) {
+      return path.replaceAll('/', Platform.pathSeparator);
+    }
+    final package = _byName[match?[1]];
+    if (match == null || package == null) {
+      return null;
+    }
+    // Declared by the package itself, or by another package under packages/.
+    final relative = path.substring(match.end).replaceAll('/', Platform.pathSeparator);
+    for (final base in [withSeparator(package.root), package.lib]) {
+      if (File('$base$relative').existsSync()) {
+        return '$base$relative';
+      }
+    }
+    return null;
+  }
+}
+
+/// The files that can change under the last bundle.
+List<String> assetSources(AssetPackages packages) {
   final bundle = Directory(testAssetsDirectory);
   if (!bundle.existsSync()) {
     return const [];
@@ -20,25 +65,19 @@ List<String> assetSources() {
   return bundle
       .listSync(recursive: true)
       .whereType<File>()
-      .map((file) => projectAsset(file.path.substring(bundle.path.length + 1)))
+      .map((file) => packages.projectAsset(file.path.substring(bundle.path.length + 1)))
       .nonNulls
       .toList()
     ..sort();
 }
 
-String? projectAsset(String bundled) {
-  if (bundled.startsWith('packages/')) {
-    return null;
-  }
-  return File(bundled).existsSync() ? bundled : null;
-}
-
-/// Stamps of everything that goes into the bundle. The directories of the
-/// assets cover files added next to them.
-String assetFingerprint() {
-  final assets = assetSources();
+/// The directories of the assets cover files added next to them.
+String assetFingerprint(AssetPackages packages) {
+  final assets = assetSources(packages);
   return [
-    for (final path in ['pubspec.yaml', lockfilePath, ...assets]) '$path:${fileStamp(File(path))}',
+    for (final path in ['pubspec.yaml', lockfilePath, ...packages.pubspecs])
+      '$path:${digestOfFile(realPath(path)) ?? fileStamp(File(path))}',
+    for (final path in assets) '$path:${fileStamp(File(path))}',
     for (final directory in assets.map((it) => File(it).parent.path).toSet())
       '$directory/:${Directory(directory).statSync().modified.microsecondsSinceEpoch}',
   ].join('\n');
@@ -57,12 +96,12 @@ const _bundledFingerprintPath = '$outDir/assets.fingerprint';
 ///
 /// A trivial `flutter test` run bundles them exactly like for the tests:
 /// shaders for the tester, assets of dev dependencies included.
-Future<bool> ensureTestAssets(Sdk sdk) async {
+Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   if (!sdk.isFlutter) {
     return false;
   }
   final fingerprintFile = File(_bundledFingerprintPath);
-  final isUpToDate = bundledFingerprint() == assetFingerprint();
+  final isUpToDate = bundledFingerprint() == assetFingerprint(packages);
   if (isUpToDate) {
     return false;
   }
@@ -88,7 +127,7 @@ Future<bool> ensureTestAssets(Sdk sdk) async {
     throw ProcessException(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode);
   }
   fingerprintFile.parent.createSync(recursive: true);
-  fingerprintFile.writeAsStringSync(assetFingerprint());
+  fingerprintFile.writeAsStringSync(assetFingerprint(packages));
   return true;
 }
 

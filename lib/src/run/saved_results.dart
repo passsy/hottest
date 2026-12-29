@@ -21,6 +21,8 @@ import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/test_report.dart';
 
+export 'package:hottest/src/project/package_config.dart' show pinnedPaths;
+
 final _hottest = stableHash([hottestVersion, ...embeddedSources.values]);
 
 /// Which tests passed, and with what, kept for `--skip-unchanged` of a later
@@ -439,9 +441,6 @@ List<String> _nativeLibraries() {
   ];
 }
 
-/// A package in the pub cache, like `hosted/pub.dev/path-1.9.0/`.
-final _hostedPackage = RegExp(r'[/\\]hosted[/\\][^/\\]+[/\\][^/\\]+-\d+\.\d+\.\d[^/\\]*[/\\]');
-
 String _absolute(String path) => File(path).absolute.uri.toFilePath();
 
 /// What identifies the SDK version in the run key.
@@ -454,31 +453,6 @@ List<String> sdkKey(Sdk sdk) {
       for (final String file in ['version', 'bin/cache/flutter.version.json'])
         '${digestOfFile(realPath('$root/$file'))}',
   ];
-}
-
-/// Tells which paths never change: those in the pub cache or the Flutter SDK,
-/// also when these are inside the project.
-bool Function(String path) pinnedPaths(Sdk sdk, {String? project, String? pubCache}) {
-  // The package config can name them with or without symlinks.
-  Set<String> formsOf(String? root) {
-    return root == null ? const {} : {withSeparator(root), withSeparator(realPath(root))};
-  }
-
-  final Set<String> projects = formsOf(project ?? Directory.current.path);
-  final Set<String> sdks = formsOf(sdk.flutterRoot);
-  final Set<String> caches = formsOf(pubCache);
-  return (path) {
-    final Iterable<String> projectsAbove = projects.where(path.startsWith);
-    // Not when the project is in there, like a package of the Flutter SDK.
-    bool isIn(String root) => path.startsWith(root) && !projectsAbove.any((it) => it.startsWith(root));
-    if (sdks.any(isIn)) {
-      return true;
-    }
-    if (projectsAbove.isEmpty) {
-      return path.contains(_hostedPackage);
-    }
-    return caches.any((it) => isIn(it) && _hostedPackage.matchAsPrefix(path, it.length - 1) != null);
-  };
 }
 
 /// The `lib/` of the packages that can change, by the `lib/` of each pinned

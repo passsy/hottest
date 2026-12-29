@@ -315,18 +315,24 @@ Future<({String? filter, bool restart})> _watchSession(
   }
   final sdk = Sdk.locate(options.sdk);
   // Read below for the last time.
-  final dependenciesBefore = _dependencyContents();
+  final dependenciesBefore = {
+    for (final path in [lockfilePath, packageConfigPath]) path: _contentOf(path),
+  };
   final packages = PackageConfig.load();
+  final assets = AssetPackages(sdk, packages);
+  for (final path in assets.pubspecs) {
+    dependenciesBefore[path] = _contentOf(path);
+  }
 
   status.show('running build hooks');
   await runBuildHooks(sdk);
   status.show('bundling assets');
-  final bundled = await ensureTestAssets(sdk);
+  final bundled = await ensureTestAssets(sdk, assets);
   status.clear();
   if (bundled) {
     stdout.writeln('bundled assets');
   }
-  final assetStamps = {for (final path in assetSources()) File(path).absolute.path: fileStamp(File(path))};
+  final assetStamps = {for (final path in assetSources(assets)) File(path).absolute.path: fileStamp(File(path))};
   final assetFiles = assetStamps.keys.toSet();
   final assetDirectories = assetFiles.map((it) => File(it).parent.path).toSet();
 
@@ -678,11 +684,11 @@ Future<({String? filter, bool restart})> _watchSession(
   /// Not those written again as they were, or changed shortly before the watch,
   /// which macOS also reports.
   List<String> changedDependencies() => [
-    for (final MapEntry(key: path, value: content) in _dependencyContents().entries)
-      if (content != dependenciesBefore[path]) path,
+    for (final MapEntry(key: path, value: content) in dependenciesBefore.entries)
+      if (_contentOf(path) != content) path,
   ];
 
-  /// Restarts when the lockfile or the package config changed.
+  /// Restarts when dependencies or package assets changed.
   void checkDependencies() {
     final changed = changedDependencies();
     if (changed.isEmpty || done.isCompleted) {
@@ -1110,7 +1116,8 @@ Future<({String? filter, bool restart})> _watchSession(
     }
     // Workers and the asset bundle cache assets, a restart rebundles them.
     // A new file in an asset directory may be a new asset.
-    final isAsset = assetFiles.contains(path) || assetDirectories.contains(File(path).parent.path);
+    final isDart = path.endsWith('.dart');
+    final isAsset = assetFiles.contains(path) || (!isDart && assetDirectories.contains(File(path).parent.path));
     if (isAsset) {
       onAssetChange(path);
       return;
@@ -1124,7 +1131,6 @@ Future<({String? filter, bool restart})> _watchSession(
     if (path.startsWith(generatedDirectory)) {
       return;
     }
-    final isDart = path.endsWith('.dart');
     // A renamed directory is one event, without its files.
     final directory = withSeparator(File(path).absolute.path);
     final isTestDirectory = knownTests.any((it) => it.startsWith(directory));
@@ -1526,6 +1532,20 @@ Future<({String? filter, bool restart})> _watchSession(
       });
     })
     ..resume();
+  // Watch the pubspec alone. Its siblings need not be assets.
+  for (final path in assets.pubspecs) {
+    final directory = File(path).parent;
+    if (!directory.existsSync()) {
+      continue;
+    }
+    subscriptions.add(
+      directory.watch().listen((event) {
+        if (event.path == path || event is FileSystemMoveEvent && event.destination == path) {
+          checkDependenciesSoon();
+        }
+      }),
+    );
+  }
   // In a pub workspace the package's own pubspec sits apart from the lockfile.
   if (File(lockfilePath).absolute.parent.path != Directory.current.path) {
     subscriptions.add(Directory.current.watch().listen(onDependencies));
@@ -1752,8 +1772,3 @@ String workerCountReason(Options options, {required int started, required double
   // One core is too few to adapt.
   return '$cores${processors <= 1 ? '' : ', adapts to 80% CPU'}, -j sets a maximum';
 }
-
-/// The contents of the lockfile and the package config, by path.
-Map<String, String?> _dependencyContents() => {
-  for (final path in [lockfilePath, packageConfigPath]) path: _contentOf(path),
-};

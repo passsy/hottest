@@ -427,14 +427,16 @@ void main() {
   test('knows the assets that the first run bundled', () async {
     final fixture = await Fixture.flutter('hottest_skip_assets_');
     addTearDown(fixture.dispose);
-    final pubspec = File('${fixture.root}/pubspec.yaml');
-    final resolved = pubspec.lastModifiedSync();
-    pubspec
-      ..writeAsStringSync('flutter:\n  assets:\n    - assets/data.txt\n', mode: FileMode.append)
-      // Assets need no new pub get, which takes seconds.
-      ..setLastModifiedSync(resolved);
-    // Apart from the reports that the fixture writes, their directory counts too.
     fixture
+      ..write('../kit/pubspec.yaml', '''
+name: kit
+environment:
+  sdk: ^3.3.0
+flutter:
+  assets:
+    - images/data.txt
+''')
+      ..write('../kit/images/data.txt', 'kit')
       ..write('assets/data.txt', '1')
       ..write('test/asset_test.dart', '''
 import 'package:flutter/services.dart';
@@ -442,16 +444,32 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() => testWidgets('asset', (tester) async {
   expect(await tester.runAsync(() => rootBundle.loadString('assets/data.txt')), '1');
+  expect(await tester.runAsync(() => rootBundle.loadString('packages/kit/images/data.txt')), 'kit');
 });
 ''');
+    File('${fixture.root}/pubspec.yaml').writeAsStringSync('''
+  kit:
+    path: ../kit
+flutter:
+  assets:
+    - assets/data.txt
+''', mode: FileMode.append);
+    final get = await Process.run(
+      flutterExecutable!,
+      ['pub', 'get', '--offline'],
+      workingDirectory: fixture.root,
+      runInShell: Platform.isWindows,
+    );
+    expect(get.exitCode, 0, reason: '${get.stdout}\n${get.stderr}');
     await _pause();
     final first = await _run(fixture, ['--skip-unchanged']);
     expect(first.exitCode, 0, reason: first.combined);
     final same = await _run(fixture, ['--skip-unchanged']);
     expect(same.stdout, contains('nothing to run'), reason: same.combined);
-    fixture.write('assets/data.txt', '2');
+    fixture.write('../kit/images/data.txt', 'edited');
     final changed = await _run(fixture, ['--skip-unchanged']);
-    expect(changed.exitCode, 1, reason: changed.combined);
+    expect(changed.tests, {'asset': failed}, reason: changed.combined);
+    expect(changed.stdout, contains('edited'), reason: changed.combined);
   }, skip: skipWithoutFlutter);
 
   test('keeps the results of two that save at the same time', () async {

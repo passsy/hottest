@@ -80,7 +80,8 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   // the bundle, in a configuration of its own, and a hook that writes into
   // its package directory would race with itself (#18).
   final assetsPhase = Stopwatch()..start();
-  final assetsRebuilt = ensureTestAssets(sdk).whenComplete(assetsPhase.stop);
+  final packages = PackageConfig.load();
+  final assetsRebuilt = ensureTestAssets(sdk, AssetPackages(sdk, packages)).whenComplete(assetsPhase.stop);
   // Not awaited before the tests compile.
   unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
 
@@ -103,7 +104,7 @@ Future<int> _runOnce(Options options, StatusLine status) async {
   // shuffled order says nothing about the usual one.
   final SavedResults? saved;
   if (options.skipUnchanged || (options.seed == null && !Platform.environment.containsKey('CI'))) {
-    saved = SavedResults.load(sdk, options, PackageConfig.load(), testFiles, testConfig);
+    saved = SavedResults.load(sdk, options, packages, testFiles, testConfig);
   } else {
     saved = null;
   }
