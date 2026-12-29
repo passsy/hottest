@@ -156,11 +156,24 @@ void main() {
       expect(recorder.take().isComplete, isFalse);
     });
 
+    test('still counts when the same test file is declared twice', () {
+      final root = _tempDirectory();
+      final recorder = ReadRecorder([root], directories: _Directories())
+        ..startFile('one_test.dart')
+        ..createFile('sample.txt');
+      recorder.take();
+      // A top-level final is not initialized again on the second declaration.
+      recorder
+        ..startFile('one_test.dart')
+        ..setCurrentDirectory(root);
+      expect(recorder.take().reads, [(ReadKind.path, '$root/sample.txt')]);
+    });
+
     test('does not count for the next test file', () {
       final root = _tempDirectory();
-      final recorder = ReadRecorder([root], directories: _Directories());
+      final recorder = ReadRecorder([root], directories: _Directories())..startFile('one_test.dart');
       IOOverrides.runWithIOOverrides(() => File('sample.txt'), recorder);
-      recorder.startFile();
+      recorder.startFile('two_test.dart');
       recorder.setCurrentDirectory(root);
       final (:reads, :isComplete) = recorder.take();
       expect(isComplete, isTrue);

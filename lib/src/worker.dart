@@ -878,7 +878,7 @@ Future<void> declareFile(
   _recordReads();
   _declaringFile = path;
   // Also what the worker itself read before.
-  _recorder?.startFile();
+  _recorder?.startFile(path);
   try {
     // Not the binding's mock, which may only print in a test: a
     // flutter_test_config.dart like Flutter's own creates an HttpClient.

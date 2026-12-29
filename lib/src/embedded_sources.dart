@@ -886,7 +886,7 @@ Future<void> declareFile(
   _recordReads();
   _declaringFile = path;
   // Also what the worker itself read before.
-  _recorder?.startFile();
+  _recorder?.startFile(path);
   try {
     // Not the binding's mock, which may only print in a test: a
     // flutter_test_config.dart like Flutter's own creates an HttpClient.
@@ -2067,6 +2067,8 @@ final class ReadRecorder extends IOOverrides {
   /// How many paths we already sent for each project directory.
   final Map<String, int> _noted = {};
 
+  String? _lastFile;
+
   /// The one of now, also after a test deleted it.
   String _workingDirectory = '';
 
@@ -2141,14 +2143,17 @@ final class ReadRecorder extends IOOverrides {
     return path.startsWith('/') && !_roots.any(path.startsWith);
   }
 
-  /// Forgets everything that was read before the next test file.
-  void startFile() {
+  /// A second declaration in the same isolate reuses top-level files and links.
+  void startFile(String file) {
     _reads.clear();
-    _kept.clear();
-    _relative.clear();
-    _noted.clear();
-    _canLeaveDirectory = false;
     _incomplete = false;
+    if (file != _lastFile) {
+      _lastFile = file;
+      _kept.clear();
+      _relative.clear();
+      _noted.clear();
+      _canLeaveDirectory = false;
+    }
     resetDirectory();
   }
 

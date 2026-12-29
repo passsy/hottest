@@ -79,6 +79,8 @@ final class ReadRecorder extends IOOverrides {
   /// How many paths we already sent for each project directory.
   final Map<String, int> _noted = {};
 
+  String? _lastFile;
+
   /// The one of now, also after a test deleted it.
   String _workingDirectory = '';
 
@@ -153,14 +155,17 @@ final class ReadRecorder extends IOOverrides {
     return path.startsWith('/') && !_roots.any(path.startsWith);
   }
 
-  /// Forgets everything that was read before the next test file.
-  void startFile() {
+  /// A second declaration in the same isolate reuses top-level files and links.
+  void startFile(String file) {
     _reads.clear();
-    _kept.clear();
-    _relative.clear();
-    _noted.clear();
-    _canLeaveDirectory = false;
     _incomplete = false;
+    if (file != _lastFile) {
+      _lastFile = file;
+      _kept.clear();
+      _relative.clear();
+      _noted.clear();
+      _canLeaveDirectory = false;
+    }
     resetDirectory();
   }
 
