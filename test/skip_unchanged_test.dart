@@ -29,6 +29,93 @@ void main() => test('value', () => expect(value, 1));
     }
   });
 
+  test('reruns files that start isolates by URI, including through an import', () async {
+    final fixture = await _fixture();
+    void writePrograms(int value) {
+      fixture
+        ..write('tool/spawned.dart', '''
+import 'dart:isolate';
+void main(List<String> args, SendPort port) => port.send($value);
+''')
+        ..write('tool/server.dart', '''
+import 'package:stream_channel/stream_channel.dart';
+void hybridMain(StreamChannel<Object?> channel) => channel.sink.add($value);
+''');
+    }
+
+    writePrograms(1);
+    fixture
+      ..write('test/ok_test.dart', _pass)
+      ..write('test/spawn_test.dart', '''
+import 'dart:isolate';
+import 'package:test/test.dart';
+
+void main() => test('spawn', () async {
+  final port = ReceivePort();
+  await Isolate.spawnUri(Uri.base.resolve('tool/spawned.dart'), [], port.sendPort);
+  expect(await port.first, 1);
+});
+''')
+      ..write('lib/helper.dart', '''
+import 'package:test/test.dart';
+
+Future<Object?> message() => spawnHybridUri('/tool/server.dart').stream.first;
+''')
+      ..write('test/hybrid_test.dart', '''
+import 'package:fixture/helper.dart';
+import 'package:test/test.dart';
+
+void main() => test('hybrid', () async => expect(await message(), 1));
+''');
+    final first = await _run(fixture);
+    expect(first.tests, {'spawn': passed, 'hybrid': passed, 'ok': passed}, reason: first.combined);
+    writePrograms(2);
+    final next = await _run(fixture);
+    expect(next.tests, {'spawn': failed, 'hybrid': failed}, reason: next.combined);
+  });
+
+  test('skips a file that uses a temporary directory outside the project', () async {
+    final fixture = await _fixture();
+    fixture.write('test/temp_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('temp', () {
+  final temp = Directory.systemTemp.createTempSync();
+  addTearDown(temp.deleteSync);
+  expect(temp.existsSync(), isTrue);
+  expect(FileSystemEntity.identicalSync(temp.path, temp.path), isTrue);
+});
+''');
+    final first = await _run(fixture);
+    expect(first.tests, {'temp': passed}, reason: first.combined);
+    final next = await _run(fixture);
+    expect(next.stdout, contains('nothing to run'), reason: next.combined);
+  });
+
+  test('a failing tearDownAll fails again after the test passed', () async {
+    final fixture = await _fixture();
+    fixture.write('test/cleanup_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() => fail('cleanup failed'));
+  test('ok', () {});
+}
+''');
+    if (Platform.isWindows) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+    final watch = await fixture.watch(['--workers=1', '--skip-unchanged']);
+    expect(await watch.nextSummary(passed: 1, failed: 1), contains('1 tearDownAll failed'), reason: watch.log);
+    expect(await watch.quit(), 0);
+    for (int i = 0; i < 2; i++) {
+      final result = await _run(fixture);
+      expect(result.exitCode, 1, reason: result.combined);
+      expect(result.tests, {'ok': passed, '(tearDownAll)': failed}, reason: result.combined);
+    }
+  });
+
   test('an unused read links a CLI input in main, setup and test bodies', () async {
     final fixture = await _fixture();
     fixture.write('tool/read.dart', '''
@@ -231,6 +318,45 @@ void main() => test('data', () => expect(File('d.txt').readAsStringSync(), 'ok')
     fixture.write('d.txt', 'ok');
     expect((await _run(fixture)).tests, {'data': passed});
   });
+
+  test(
+    'runs again when a Flutter test config appears or disappears',
+    () async {
+      final fixture = await Fixture.flutter('hottest_skip_config_');
+      addTearDown(fixture.dispose);
+      fixture.write('test/value_test.dart', '''
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+int twice(int value) => value * 2;
+
+void main() => test('value', () async => expect(await compute(twice, 2), 4));
+''');
+      const config = 'test/flutter_test_config.dart';
+      expect((await _run(fixture)).tests, {'value': passed});
+      expect((await _run(fixture)).stdout, contains('nothing to run'));
+      fixture.write(config, '''
+import 'dart:async';
+import 'package:flutter_test/flutter_test.dart';
+
+Future<void> testExecutable(FutureOr<void> Function() main) async {
+  test('configured', () {});
+  await main();
+}
+''');
+      File('${fixture.root}/$config').setLastModifiedSync(DateTime(2010));
+      final added = await _run(fixture);
+      expect(added.tests, {'configured': passed, 'value': passed}, reason: added.combined);
+      final same = await _run(fixture);
+      expect(same.stdout, contains('nothing to run'), reason: same.combined);
+      fixture.delete(config);
+      final removed = await _run(fixture);
+      expect(removed.tests, {'value': passed}, reason: removed.combined);
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
+
   test(
     'knows the assets that the first run bundled',
     () async {

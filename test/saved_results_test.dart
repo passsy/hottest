@@ -4,6 +4,7 @@ import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
@@ -21,6 +22,25 @@ void main() {
       'a': {'a', 'config', 'dep', 'part', 'empty', 'worker'},
       'b': {'b', 'empty', 'worker'},
     });
+  });
+
+  test('only hosted packages are pinned in a pub cache inside the project', () {
+    String path(String relative) => Directory.current.uri.resolve(relative).toFilePath();
+    final isPinned = pinnedPaths(Sdk.dart('sdk'), pubCache: path('cache'));
+    expect(isPinned(path('cache/hosted/pub.dev/pkg-1.0.0/lib/a.dart')), isTrue);
+    expect(isPinned(path('cache/local/lib/a.dart')), isFalse);
+    expect(isPinned(path('hosted/pub.dev/pkg-1.0.0/lib/a.dart')), isFalse);
+  });
+
+  test('a project inside the pub cache or Flutter SDK is still editable', () {
+    String path(String relative) => Directory.current.uri.resolve(relative).toFilePath();
+    final sdk = Sdk.flutter(path('flutter'));
+    for (final project in ['cache/hosted/pub.dev/pkg-1.0.0', 'flutter/packages/flutter']) {
+      final isPinned = pinnedPaths(sdk, project: path(project), pubCache: path('cache'));
+      expect(isPinned(path('$project/lib/a.dart')), isFalse);
+      expect(isPinned(path('cache/hosted/pub.dev/other-1.0.0/lib/b.dart')), isTrue);
+      expect(isPinned(path('flutter/packages/other/lib/b.dart')), isTrue);
+    }
   });
 
   test('a recent or missing source cannot be assumed compiled', () {
@@ -88,6 +108,22 @@ void main() {
     final next = run.begin();
     run.source.deleteSync();
     run.finish(next);
+    expect(run.check().files, isEmpty);
+  });
+
+  _test('without a graph a source that starts an isolate rules out reuse', (run) {
+    run.source.writeAsStringSync('Isolate.spawnUri(uri, [], null);');
+    run.finish(run.begin());
+    expect(run.check().files, isEmpty);
+  });
+
+  _test('a read that changed during the run cannot be saved', (run) {
+    final input = File('input.txt')..writeAsStringSync('before');
+    final saved = run.begin();
+    final reads = FileReads([])
+      ..restore(ReadKind.path, input.resolveSymbolicLinksSync(), source: _file, isDeclaring: false);
+    input.writeAsStringSync('after');
+    run.finish(saved, reads: reads);
     expect(run.check().files, isEmpty);
   });
 

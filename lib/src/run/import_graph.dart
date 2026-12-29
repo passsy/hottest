@@ -141,12 +141,15 @@ final _dartExecutable = RegExp(
   r'''resolvedExecutable|Platform\s*\.\s*executable|['"/\\](dart|flutter)(\.exe|\.bat)?['"]''',
 );
 
+/// A separate isolate program can load sources outside this import graph.
+bool startsIsolate(String source) => _startsIsolate.hasMatch(source);
+
 /// Whether [source] starts another Dart program, whose imports no graph of
 /// this one has.
 ///
 /// shortcut: a text search, which misses a script or tool that starts one.
 /// Enter reruns those tests.
 bool startsDartProgram(String source) =>
-    _startsIsolate.hasMatch(source) ||
+    startsIsolate(source) ||
     _startsUnknownProcess.hasMatch(source) ||
     (_startsProcess.hasMatch(source) && _dartExecutable.hasMatch(source));

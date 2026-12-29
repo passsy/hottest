@@ -100,12 +100,21 @@ final class ReadRecorder extends IOOverrides {
   static final _parent = RegExp(r'(^|[/\\])\.\.($|[/\\])');
 
   void note(ReadKind kind, String path, {bool regularFile = false}) {
+    if (_isOutside(path)) {
+      return;
+    }
     if (!regularFile || _parent.hasMatch(path) || path.isEmpty) {
       canReuse = false;
     }
     // Tests that work in a temp directory can make thousands of those.
-    if (!_isOutside(path) && _reads.length <= _rawLimit) {
+    if (_reads.length <= _rawLimit) {
       _reads.add((kind, path));
+    }
+  }
+
+  void _unsupported(String path) {
+    if (!_isOutside(path)) {
+      canReuse = false;
     }
   }
 
@@ -135,9 +144,9 @@ final class ReadRecorder extends IOOverrides {
         return false;
       }
       final normalized = path.replaceAll('/', r'\').toLowerCase();
-      return !_windowsRoots.any(normalized.startsWith);
+      return !_windowsRoots.any((root) => normalized == root || normalized.startsWith('$root\\'));
     }
-    return path.startsWith('/') && !_roots.any(path.startsWith);
+    return path.startsWith('/') && !_roots.any((root) => path == root || path.startsWith('$root/'));
   }
 
   /// The next file starts in the working directory of now.
@@ -240,13 +249,15 @@ final class ReadRecorder extends IOOverrides {
 
   @override
   Future<bool> fseIdentical(String path1, String path2) {
-    canReuse = false;
+    _unsupported(path1);
+    _unsupported(path2);
     return super.fseIdentical(path1, path2);
   }
 
   @override
   bool fseIdenticalSync(String path1, String path2) {
-    canReuse = false;
+    _unsupported(path1);
+    _unsupported(path2);
     return super.fseIdenticalSync(path1, path2);
   }
 
@@ -284,7 +295,7 @@ class _RecordedDirectory implements Directory {
   // Access to a path (for example File.parent.path) is harmless. Directory
   // operations can depend on more than the bytes of a known file.
   Directory get _io {
-    _recorder?.canReuse = false;
+    _recorder?._unsupported(path);
     return _directory;
   }
 
@@ -364,10 +375,16 @@ class _RecordedDirectory implements Directory {
   void deleteSync({bool recursive = false}) => _io.deleteSync(recursive: recursive);
 
   @override
-  Future<Directory> rename(String newPath) async => Directory((await _io.rename(newPath)).path);
+  Future<Directory> rename(String newPath) async {
+    _recorder?._unsupported(newPath);
+    return Directory((await _io.rename(newPath)).path);
+  }
 
   @override
-  Directory renameSync(String newPath) => Directory(_io.renameSync(newPath).path);
+  Directory renameSync(String newPath) {
+    _recorder?._unsupported(newPath);
+    return Directory(_io.renameSync(newPath).path);
+  }
 
   @override
   Future<String> resolveSymbolicLinks() {

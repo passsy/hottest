@@ -37,6 +37,8 @@ class SavedResults {
   final _ticket = '$pid-${DateTime.now().microsecondsSinceEpoch}';
   final _passes = <String, _Pass>{};
   final _compiled = <String, String>{};
+  final _starters = <String>{};
+  final _alwaysRun = <String>{};
   final _configs = <String, String?>{};
   late final DateTime _started;
 
@@ -142,8 +144,22 @@ class SavedResults {
   void compiled(Iterable<String> paths) {
     final generated = Directory.current.uri.resolve('$outDir/').toFilePath();
     for (final path in paths) {
-      if (!isPinned(path) && !path.startsWith(generated)) {
-        _compiled[path] = fileStamp(File(path));
+      if (isPinned(path) || path.startsWith(generated)) {
+        continue;
+      }
+      final file = File(path);
+      _compiled[path] = fileStamp(file);
+      try {
+        final source = file.readAsStringSync();
+        if (startsIsolate(source)) {
+          _starters.add(path);
+        }
+        if (source.contains('// hottest: always-run')) {
+          _alwaysRun.add(path);
+        }
+      } on FileSystemException {
+        // We cannot rule out a separately loaded program.
+        _starters.add(path);
       }
     }
     _started = DateTime.now();
@@ -196,13 +212,14 @@ class SavedResults {
         continue;
       }
       final inputs = _readsOf(reads, {file, ?config});
-      if (inputs == null || _alwaysRun(file)) {
+      final sources = dependencies?[path] ?? _compiled.keys;
+      if (inputs == null || _alwaysRun.contains(path) || sources.any(_starters.contains)) {
         continue;
       }
       _passes[file] = _Pass(
         key: _key!,
         config: config,
-        sources: {for (final source in dependencies?[path] ?? _compiled.keys) source: _compiled[source]!},
+        sources: {for (final source in sources) source: _compiled[source]!},
         reads: inputs,
         names: [for (final i in indices) declarations[i].name],
         skipped: {
@@ -217,14 +234,6 @@ class SavedResults {
         _write();
       }
     });
-  }
-
-  bool _alwaysRun(String file) {
-    try {
-      return File(file).readAsStringSync().contains('// hottest: always-run');
-    } on FileSystemException {
-      return true;
-    }
   }
 
   Map<String, String>? _readsOf(FileReads reads, Set<String> sources) {
