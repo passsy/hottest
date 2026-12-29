@@ -639,12 +639,18 @@ void main() => test('slow', () async {
     fixture.write('lib/number.dart', 'const number = 1; // fixed\n');
     await watch.nextSummary(passed: 1);
     expect(await watch.quit(), 0, reason: watch.log);
-    fixture.runCounts();
+    fixture
+      ..runCounts()
+      ..write('test/never_test.dart', 'void main() => missing();');
 
     final after = await fixture.watch(['--workers=1', '--skip-unchanged']);
     // On Windows, data.txt can have changed after its test started, see _pause.
     await after.next(Platform.isWindows ? 'done: ' : 'done: nothing to run');
     expect(fixture.runCounts().keys, isNot(contains('imports 1')), reason: after.log);
+    if (!Platform.isWindows) {
+      expect(after.log, isNot(contains('running 1 test file')));
+      expect(after.log, contains('skipped 3 unchanged test files'));
+    }
     await after.next('Watching ');
     fixture.write('lib/number.dart', 'const number = 3;\n');
     await after.next('new failures: 1 in test/imports_test.dart');
