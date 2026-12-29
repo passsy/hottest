@@ -20,7 +20,13 @@ void main() {
     expect(first.exitCode, 0, reason: first.combined);
     expect(fixture.runCounts(), {'imports 1': 1, 'reads a': 1, 'alone': 1, 'alone two': 1});
 
-    final nothing = await _run(fixture, ['--skip-unchanged']);
+    // Another shell can have a different PATH for the same SDK.
+    final nothing = await fixture.run(
+      ['--workers=1', '--skip-unchanged'],
+      extraEnvironment: {
+        'PATH': '${fixture.temp.path}${Platform.isWindows ? ';' : ':'}${Platform.environment['PATH']}',
+      },
+    );
     expect(nothing.exitCode, 0, reason: nothing.combined);
     expect(
       nothing.stdout,

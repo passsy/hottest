@@ -72,7 +72,6 @@ class SavedResults {
           ...options.tags,
           '',
           ...options.excludeTags,
-          Platform.environment['PATH'] ?? '',
           packagesHash,
           for (final String path in ['pubspec.yaml', ?nativeAssetsFile?.path]) '${digestOfFile(realPath(path))}',
           // A build hook writes a new library to the same path.

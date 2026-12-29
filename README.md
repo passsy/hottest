@@ -460,7 +460,7 @@ running 4 test files: 3 changed, 1 failed before
 ✓ 67 passed  in 3.1s on 8 workers  (skipped 27 unchanged test files with 180 passed tests)  => all 247 tests pass
 ```
 
-- Hottest checks imports, project files the tests read or list, packages, assets, the SDK, `PATH` and options like `--isolation`.
+- Hottest checks imports, project files the tests read or list, packages, assets, the SDK and options like `--isolation`.
 - If a test starts another Dart program, hottest checks every Dart source in the project and follows its imports into path dependencies. It follows symlinks to other places in there and ignores those to pub packages and Flutter SDKs. It includes a `*_test.dart` file only if another source names it. If hottest can't read a project directory or a symlink leads elsewhere, the test runs again.
 - Failed and flaky tests run again. A flaky test passed on retry and counts as flaky in the summary. Tests marked `skip` stay skipped. If nothing needs to run, hottest says so and returns 0.
 - A file always runs if two tests have the same name or if hottest finds a call to `Isolate.run` or `compute` in the file or its imports. A new isolate doesn't report the files it reads.
@@ -476,7 +476,7 @@ running 4 test files: 3 changed, 1 failed before
 - When a source changes during a run, the last line says so. If a test file that ran before no longer compiles, hottest stops before running tests. With `--watch`, it reports the error and runs the files that compile.
 - `--file-reporter` reports only the current run. It leaves out reused results, so the report contains no tests when nothing runs.
 
-Hottest can't see the network, other environment variables, files outside the project and its path dependencies, or what a started program or a manually spawned isolate reads. It can miss a program started through a wrapper. During a run it can also miss a folder replaced with an older one, and on Windows a single file replaced the same way. It doesn't notice a Dart source that is written again with the same size and its old modification time. Leave out `--skip-unchanged` if a test depends on any of these.
+Hottest can't see the network, environment variables or files outside the project and its path dependencies. It ignores reads under `build/`, `.dart_tool/` and `.git/`. It also misses reads by native code, by a started program or a manually spawned isolate, and below a test's own `IOOverrides`. It can miss a program started through a wrapper. During a run it can also miss a folder replaced with an older one, and on Windows a single file replaced the same way. It doesn't notice a Dart source that is written again with the same size and its old modification time. Leave out `--skip-unchanged` if a test depends on any of these.
 
 Runs save results in `build/hottest/results.json`. On CI, only `--watch` and `--skip-unchanged` save results.
 
