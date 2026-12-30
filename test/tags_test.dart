@@ -84,32 +84,66 @@ void main() => test('slow file', () {});
   });
 
   group('--isolation=test declares a test file once per test', () {
-    Future<void> expectOneDeclarationPerTest({bool onlySlow = false, String header = '', String? config}) async {
+    test('without tag flags', () async {
       final fixture = await Fixture.dart('hottest_declare_once_');
       addTearDown(fixture.dispose);
       fixture
         ..write('lib/runs.dart', Fixture.runsLibrary)
-        ..write('test/a_test.dart', '$header$_mixedTags');
-      if (config != null) {
-        fixture.write('dart_test.yaml', config);
-      }
+        ..write('test/a_test.dart', _mixedTags);
 
-      final result = await fixture.run(['--isolation=test', '--workers=1', if (onlySlow) '--tags=slow']);
-      final expected = ['a', if (!onlySlow) 'x', 'b', 'c'];
-      expect(result.tests, {for (final name in expected) name: passed}, reason: result.combined);
-      expect(fixture.runCounts(), {'main': _listingCalls + expected.length, for (final name in expected) name: 1});
-    }
+      final result = await fixture.run(['--isolation=test', '--workers=1']);
+      expect(result.tests, {'a': passed, 'x': passed, 'b': passed, 'c': passed}, reason: result.combined);
+      expect(fixture.runCounts(), {'main': _listingCalls + 4, 'a': 1, 'x': 1, 'b': 1, 'c': 1});
+    });
 
-    test('without tag flags', () => expectOneDeclarationPerTest());
+    test('with --tags', () async {
+      final fixture = await Fixture.dart('hottest_declare_once_');
+      addTearDown(fixture.dispose);
+      fixture
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('test/a_test.dart', _mixedTags);
 
-    test('with --tags', () => expectOneDeclarationPerTest(onlySlow: true));
+      final result = await fixture.run(['--isolation=test', '--workers=1', '--tags=slow']);
+      expect(result.tests, {'a': passed, 'b': passed, 'c': passed}, reason: result.combined);
+      expect(fixture.runCounts(), {'main': _listingCalls + 3, 'a': 1, 'b': 1, 'c': 1});
+    });
 
-    test('with @TestOn', () => expectOneDeclarationPerTest(header: "@TestOn('vm')\nlibrary;\n\n"));
+    test('with @TestOn', () async {
+      final fixture = await Fixture.dart('hottest_declare_once_');
+      addTearDown(fixture.dispose);
+      fixture
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('test/a_test.dart', "@TestOn('vm')\nlibrary;\n\n$_mixedTags");
 
-    test('with test_on in dart_test.yaml', () => expectOneDeclarationPerTest(config: 'test_on: vm\n'));
+      final result = await fixture.run(['--isolation=test', '--workers=1']);
+      expect(result.tests, {'a': passed, 'x': passed, 'b': passed, 'c': passed}, reason: result.combined);
+      expect(fixture.runCounts(), {'main': _listingCalls + 4, 'a': 1, 'x': 1, 'b': 1, 'c': 1});
+    });
 
-    test('with tags in dart_test.yaml', () {
-      return expectOneDeclarationPerTest(config: 'tags:\n  slow:\n    timeout: 1m\n');
+    test('with test_on in dart_test.yaml', () async {
+      final fixture = await Fixture.dart('hottest_declare_once_');
+      addTearDown(fixture.dispose);
+      fixture
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('dart_test.yaml', 'test_on: vm\n')
+        ..write('test/a_test.dart', _mixedTags);
+
+      final result = await fixture.run(['--isolation=test', '--workers=1']);
+      expect(result.tests, {'a': passed, 'x': passed, 'b': passed, 'c': passed}, reason: result.combined);
+      expect(fixture.runCounts(), {'main': _listingCalls + 4, 'a': 1, 'x': 1, 'b': 1, 'c': 1});
+    });
+
+    test('with tags in dart_test.yaml', () async {
+      final fixture = await Fixture.dart('hottest_declare_once_');
+      addTearDown(fixture.dispose);
+      fixture
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('dart_test.yaml', 'tags:\n  slow:\n    timeout: 1m\n')
+        ..write('test/a_test.dart', _mixedTags);
+
+      final result = await fixture.run(['--isolation=test', '--workers=1']);
+      expect(result.tests, {'a': passed, 'x': passed, 'b': passed, 'c': passed}, reason: result.combined);
+      expect(fixture.runCounts(), {'main': _listingCalls + 4, 'a': 1, 'x': 1, 'b': 1, 'c': 1});
     });
   });
 
