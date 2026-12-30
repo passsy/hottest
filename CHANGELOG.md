@@ -7,6 +7,7 @@
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
 - Fixed tests running with an old asset bundle after adding the first variant of an image to an existing `2.0x` folder ([#93](https://github.com/passsy/hottest/issues/93)).
   `--watch` notices it too.
+- The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
 
 ## 0.4.0
 
