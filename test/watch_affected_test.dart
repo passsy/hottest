@@ -587,6 +587,21 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('restarts for the first variant of an asset in an existing folder', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('assets/a.txt', 'a')
+      ..write('assets/2.0x/unrelated.txt', 'a')
+      ..write('build/unit_test_assets/assets/a.txt', 'a')
+      ..write('test/a_test.dart', _test('a'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.write('assets/2.0x/a.txt', 'a');
+    await watch.next('a.txt changed, restarting.');
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('quits when q is typed in the run before a restart', () async {
     final fixture = await _fixture();
     fixture
