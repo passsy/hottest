@@ -6,6 +6,7 @@
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
 - Fixed `--skip-unchanged` missing file changes or test failures when paths use symlinks or different capitalization ([#94](https://github.com/passsy/hottest/issues/94)).
+- The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
 
 ## 0.4.0
 
