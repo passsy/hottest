@@ -498,6 +498,7 @@ If the selection is ambiguous, it runs everything selected.
 Enter and hot reload use the usual watch behavior and invalidate saved results.
 
 Hottest checks the compiler's Dart sources, package resolution, SDK, options such as `--isolation` and `--dart-define`, Flutter assets and ordinary `File` reads in the project and its path dependencies.
+A test that reaches them through a symlink outside the project, or with other upper and lower case, always runs.
 `--skip-unchanged` assumes packages in the pub cache and the Flutter SDK are unchanged while their versions stay the same, so run without the flag after editing them directly.
 Where the VM can't narrow a source change to individual files, more tests run.
 Hottest reruns a test file if it finds `spawnUri` or `spawnHybrid` in the file or its project or path dependency sources, since the compiler can miss the program they start.

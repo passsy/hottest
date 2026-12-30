@@ -80,6 +80,71 @@ void main() {
     }
   });
 
+  group('paths that look like they are outside the project', () {
+    (String root, String temp) directories() {
+      final root = _tempDirectory();
+      final temp = _tempDirectory();
+      File('$root/d.txt').writeAsStringSync('ok');
+      File('$temp/own.txt').writeAsStringSync('ok');
+      return (root, temp);
+    }
+
+    bool canReuseWith(String root, void Function() body) {
+      final recorder = ReadRecorder([root]);
+      IOOverrides.runWithIOOverrides(body, recorder);
+      return recorder.canReuse;
+    }
+
+    test('rule out reuse when a symlink leads into the project', () {
+      final (root, temp) = directories();
+      Link('$temp/project').createSync(root);
+      Link('$temp/file').createSync('$root/d.txt');
+      Link('$temp/later').createSync('$root/missing.txt');
+      for (final path in ['project/d.txt', 'project/missing/new.txt', 'file', 'later', '/project/d.txt']) {
+        expect(canReuseWith(root, () => File('$temp/$path')), isFalse, reason: path);
+      }
+      expect(canReuseWith(root, () => Directory('$temp/project').existsSync()), isFalse);
+      expect(canReuseWith(root, () => Directory('$temp/project/new').createSync()), isFalse);
+    });
+
+    test('rule out reuse when a listing finds the project', () async {
+      final (root, temp) = directories();
+      expect(canReuseWith(root, () => Directory(temp).listSync()), isTrue);
+      Link('$temp/file').createSync('$root/d.txt');
+      expect(canReuseWith(root, () => Directory(temp).listSync()), isFalse);
+      final recorder = ReadRecorder([root]);
+      await IOOverrides.runWithIOOverrides(() => Directory(temp).list().drain<void>(), recorder);
+      expect(recorder.canReuse, isFalse);
+    });
+
+    test('rule out reuse in another case', () {
+      final (root, _) = directories();
+      final path = '${root.toUpperCase()}/d.txt';
+      // Only then it is the same file.
+      expect(canReuseWith(root, () => File(path)), !File(path).existsSync());
+    });
+
+    test('rule out reuse with repeated separators', () {
+      final (root, temp) = directories();
+      final name = root.split('/').last;
+      expect(canReuseWith(root, () => File('${Directory(root).parent.path}//$name/d.txt')), isFalse);
+      expect(canReuseWith(root, () => File('$temp//own.txt')), isTrue);
+    });
+
+    test('allow reuse in a temporary directory', () {
+      final (root, temp) = directories();
+      final reusable = canReuseWith(root, () {
+        Link('$temp/link').createSync('own.txt');
+        for (final name in ['own.txt', 'link', 'new/later.txt']) {
+          File('$temp/$name').existsSync();
+        }
+        Directory('$temp/new').createSync();
+        Directory(temp).listSync(recursive: true);
+      });
+      expect(reusable, isTrue);
+    });
+  });
+
   test('ignores outside absolute paths on Windows too', () {
     final recorder = ReadRecorder([r'C:\work\app'], isWindows: true);
     for (int i = 0; i < 25000; i++) {
