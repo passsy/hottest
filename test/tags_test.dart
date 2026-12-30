@@ -44,6 +44,18 @@ void main() => test('slow file', () {});
     }, reason: unfiltered.combined);
   });
 
+  test('an invalid selector is a usage error', () async {
+    final fixture = await Fixture.dart('hottest_tags_invalid_');
+    addTearDown(fixture.dispose);
+
+    for (final option in ['--tags', '--exclude-tags']) {
+      final result = await fixture.run(['$option=a &&']);
+      expect(result.exitCode, 64, reason: result.combined);
+      expect(result.stderr, '$option takes a selector like "slow && !network", got "a &&": Expected expression.\n');
+      expect(result.stdout, isEmpty);
+    }
+  });
+
   test(
     '--tags and --exclude-tags select the tests of a Flutter project',
     tags: 'flutter',

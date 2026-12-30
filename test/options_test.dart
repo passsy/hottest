@@ -87,4 +87,19 @@ void main() {
       throwsA(isA<UsageException>()),
     );
   });
+
+  test('--tags and --exclude-tags accept selectors and reject invalid ones', () {
+    final options = Options.parse(['--tags=slow && !network,ui', '-x', 'flaky || broken']);
+    expect(options.tags, ['slow && !network', 'ui']);
+    expect(options.excludeTags, ['flaky || broken']);
+
+    Matcher rejects(String message) {
+      return throwsA(isA<UsageException>().having((it) => it.message, 'message', contains(message)));
+    }
+
+    expect(() => Options.parse(['--tags=slow', '--tags=a &&']), rejects('--tags'));
+    expect(() => Options.parse(['--exclude-tags=a &&']), rejects('--exclude-tags'));
+    expect(() => Options.parse(['-t', 'a b']), rejects('"a b"'));
+    expect(() => Options.parse(['--tags=']), rejects('""'));
+  });
 }
