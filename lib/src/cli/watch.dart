@@ -189,7 +189,7 @@ final hotReloads = <String>[];
 /// them in every run, a restart for each would never end.
 final assetsChangedByRuns = <String>{};
 
-/// The directories of the sources and assets of all sessions so far. A session
+/// Source and asset directories kept across sessions under the read roots. A session
 /// that started while one of them was gone still notices that it is back.
 final sourceDirectories = <String>{};
 
@@ -1057,6 +1057,15 @@ Future<({String? filter, bool restart})> _watchSession(
       if (!File(path).existsSync()) path,
   };
 
+  Set<String> selectedTests() {
+    try {
+      return selectTestFiles(options).map(pathOf).toSet();
+    } on Exception {
+      // A test file given on the command line is gone. Keep the current tests.
+      return knownTests;
+    }
+  }
+
   /// Notes the test files that are [gone], and of [paths] those that are new
   /// or did not compile when the session started.
   void findOtherTestFiles(Set<String> paths, Set<String> gone) {
@@ -1072,14 +1081,9 @@ Future<({String? filter, bool restart})> _watchSession(
     if (gone.isEmpty && !hasNew) {
       return;
     }
-    try {
-      final selected = selectTestFiles(options).map(pathOf).toSet();
-      hasOtherTestFiles |=
-          selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
-    } on Exception {
-      // The only test file given on the command line is gone, or one of them
-      // just now. Its tests stay as they were.
-    }
+    final selected = selectedTests();
+    hasOtherTestFiles |=
+        selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
   }
 
   void restartForTestFiles() {
@@ -1438,7 +1442,18 @@ Future<({String? filter, bool restart})> _watchSession(
   };
   onMissedChange = onPathChange;
 
+  if (directoryWatches != null) {
+    sourceDirectories.removeWhere(
+      (directory) => !reads.roots.any((root) => directory == root || directory.startsWith(withSeparator(root))),
+    );
+  }
+  final isRestart = sourceDirectories.isNotEmpty;
   watchNewRoots();
+  // A test directory can come back between selection and the first watch.
+  // Check the selection itself so excluded files never trigger a restart.
+  if (directoryWatches != null && isRestart && selectedTests().any((path) => !knownTests.contains(path))) {
+    restartForTestFiles();
+  }
 
   // A save is several file events, on macOS and on Windows. The hint is
   // printed once until it changes.

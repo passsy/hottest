@@ -116,6 +116,7 @@ class DirectoryWatches {
         _forget(event.path);
         _replaced(event.path);
         if (destination != null) {
+          _forget(destination);
           _replaced(destination);
         }
       case FileSystemModifyEvent():

@@ -171,6 +171,34 @@ Future<void> main() async {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('settles when a test replaces a directory it lists on every run', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('fixtures/initial.txt', '')
+      ..write('test/none_test.dart', Fixture.quietTest())
+      ..write(
+        'test/list_test.dart',
+        _test(
+          'list',
+          body: r'''
+    final directory = Directory('fixtures');
+    directory.listSync();
+    directory.deleteSync(recursive: true);
+    directory.createSync();
+    File('fixtures/${DateTime.now().microsecondsSinceEpoch}.txt').writeAsStringSync('');
+''',
+        ),
+      );
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2, states: const ['done', 'outdated']);
+    await watch.settle();
+    // Replace it again now that the directory itself has a watch.
+    await _pause();
+    fixture.write('fixtures/added.txt', '');
+    expect((await watch.settle())['list'], isPositive, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('stops rerunning a test that changes what it reads', () async {
     final fixture = await _fixture();
     fixture

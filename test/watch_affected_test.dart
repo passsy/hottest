@@ -509,6 +509,37 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('notices a test directory restored while the restarted session declares tests', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/more/b_test.dart', _test('b'))
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  // After selection, before any watches start.
+  final moved = Directory('build/moved');
+  if (moved.existsSync()) {
+    moved.renameSync('test/more');
+  }
+  test('a runs', () => recordRun('a'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    fixture.runCounts();
+
+    Directory('${fixture.root}/test/more').renameSync('${fixture.root}/build/moved');
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'a': 1, 'b': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  }, skip: !Platform.isLinux);
+
   test('waits for a fix when it restarts with a compile error', () async {
     final fixture = await _fixture();
     fixture
