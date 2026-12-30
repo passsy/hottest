@@ -10,6 +10,7 @@
 - Fixed tests running with an old asset bundle after adding the first variant of an image to an existing `2.0x` folder ([#93](https://github.com/passsy/hottest/issues/93)).
   `--watch` notices it too.
 - The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
+- Fixed `--tags` and `--exclude-tags` being ignored in Dart projects ([#92](https://github.com/passsy/hottest/issues/92)).
 
 ## 0.4.0
 
