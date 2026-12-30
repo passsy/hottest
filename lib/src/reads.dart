@@ -92,6 +92,9 @@ final class ReadRecorder extends IOOverrides {
   /// directory of now.
   final Set<String> _looked = {};
 
+  static final _home = RegExp('^/home/[^/]+');
+  final Set<String> _missingHomes = {};
+
   static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
   static final _unnormalized = RegExp(r'(^|[/\\])\.{1,2}($|[/\\])|[/\\]{2}');
 
@@ -134,6 +137,20 @@ final class ReadRecorder extends IOOverrides {
     File file = super.createFile(path.substring(0, end));
     if (!file.isAbsolute || _isBelowRoot(path)) {
       return false;
+    }
+    // The macOS automounter makes every miss under /home slow, and tests
+    // cannot create a missing home there.
+    if (Platform.isMacOS) {
+      final home = _home.stringMatch(path);
+      if (home != null) {
+        if (_missingHomes.contains(home)) {
+          return false;
+        }
+        if (super.fseGetTypeSync(home, false) == FileSystemEntityType.notFound) {
+          _missingHomes.add(home);
+          return false;
+        }
+      }
     }
     while (true) {
       try {

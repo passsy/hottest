@@ -95,6 +95,18 @@ void main() {
       return recorder.canReuse;
     }
 
+    test('a missing home and files below it stay outside the project', () {
+      final recorder = ReadRecorder([_tempDirectory()]);
+      final home = '/home/hottest-missing-$pid';
+      IOOverrides.runWithIOOverrides(() {
+        File('$home/a.txt');
+        File('$home/nested/b.txt');
+        File(home);
+      }, recorder);
+      expect(recorder.take().reads, isEmpty);
+      expect(recorder.canReuse, isTrue);
+    }, testOn: 'mac-os');
+
     test('naming a missing file does not call the directory override', () {
       final (root, temp) = directories();
       final recorder = ReadRecorder([root]);
