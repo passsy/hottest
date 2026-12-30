@@ -4,8 +4,8 @@ import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
-import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/package_kernels.dart';
+import 'package:hottest/src/project/generated_file.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:yaml/yaml.dart';
 

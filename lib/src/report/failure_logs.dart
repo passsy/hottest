@@ -45,6 +45,9 @@ class FailureLogs {
   /// Removes any failure and recheck logs for the test [test], the one at
   /// [occurrence] of those with that name, see [nameOccurrences].
   void clearTest(Declaration test, {int occurrence = 0}) {
+    if (!covers(test.file)) {
+      return;
+    }
     final base = _testBaseName(test, occurrence);
     _deleteQuietly(File('$directory/$base.log'));
     _deleteQuietly(File('$directory/$base.recheck.log'));
@@ -52,11 +55,17 @@ class FailureLogs {
 
   /// Removes any `tearDownAll` failure log for [testFile].
   void clearTearDownFailure(String testFile) {
+    if (!covers(testFile)) {
+      return;
+    }
     _deleteQuietly(File('$directory/${_tearDownBaseName(testFile)}.log'));
   }
 
   /// Removes any `tearDownAll` crash log for [testFile].
   void clearTearDownCrash(String testFile) {
+    if (!covers(testFile)) {
+      return;
+    }
     _deleteQuietly(File('$directory/${_tearDownBaseName(testFile)}.crash.log'));
   }
 
@@ -117,6 +126,9 @@ class FailureLogs {
     required Isolation isolation,
     required bool flutter,
   }) {
+    if (!covers(test.file)) {
+      return null;
+    }
     final (file, name) = (test.file, test.testName);
     final base = _testBaseName(test, occurrence);
     _deleteQuietly(File('$directory/$base.recheck.log'));
@@ -156,6 +168,9 @@ class FailureLogs {
     String? diagnosis,
     List<String> differingSettings = const [],
   }) {
+    if (!covers(test.file)) {
+      return null;
+    }
     final (file, name) = (test.file, test.testName);
     final base = _testBaseName(test, occurrence);
     final original = File('$directory/$base.log');
@@ -209,6 +224,9 @@ class FailureLogs {
   /// Writes a `tearDownAll` failure log for [testFile] and returns its display
   /// path, or null when it could not be written and was printed instead.
   String? writeTearDownFailure({required String testFile, required List<String> errors}) {
+    if (!covers(testFile)) {
+      return null;
+    }
     final logFile = File('$directory/${_tearDownBaseName(testFile)}.log');
     final buffer = StringBuffer()
       ..writeln('File:      $testFile')
@@ -225,6 +243,9 @@ class FailureLogs {
   /// Writes a `tearDownAll` worker crash log for [testFile] and returns its
   /// display path, or null when it could not be written and was printed instead.
   String? writeTearDownCrash({required String testFile, required List<TearDownCrash> crashes}) {
+    if (!covers(testFile)) {
+      return null;
+    }
     final logFile = File('$directory/${_tearDownBaseName(testFile)}.crash.log');
     final first = crashes.first;
     final times = crashes.length == 1 ? '' : ' (${crashes.length} times)';
@@ -280,12 +301,15 @@ class FailureLogs {
   /// Returns the display path of [file]. Prints [content] and returns null
   /// when it can't be written, so the errors in it are not lost.
   static String? _write(File file, String content) {
+    // Another session looks for the File: line before it deletes a log.
+    final temporary = File('${file.path}.$pid.tmp');
     try {
       file.parent.createSync(recursive: true);
-      file.writeAsStringSync(content);
+      temporary.writeAsStringSync(content);
+      temporary.renameSync(file.path);
       return _displayPath(file.path);
     } on FileSystemException catch (error) {
-      // What is there now is old or cut off.
+      _deleteQuietly(temporary);
       _deleteQuietly(file);
       warn('Could not write ${_displayPath(file.path)}: $error\n$content');
       return null;

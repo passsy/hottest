@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:hottest/src/compile/entry.dart';
+import 'package:hottest/src/project/generated_file.dart';
 import 'package:hottest/src/project/paths.dart';
 
 /// The project's own packages, which the compiler knows by

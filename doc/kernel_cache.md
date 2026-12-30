@@ -63,6 +63,9 @@ If neither the sources nor the lockfile nor the flags changed, hottest skips the
 A run with an empty `build/` copies the newest project kernel for its key to `build/hottest/entry.dill` and continues from there like level 1.
 After each compile it copies its own `entry.dill` back, replacing what was there.
 
+When several runs overlap in one checkout, only the one using `entry.dill` stores a project kernel.
+The others can also start from the project kernel. They compile to `entry-2.dill`, `entry-3.dill` and so on, and delete those files when they end.
+
 | Step | Worktree A | Worktree B (new) | `kernel/<key>.dill` holds |
 | --- | --- | --- | --- |
 | A runs | compiles, writes its `entry.dill` | | A's program |
@@ -76,7 +79,7 @@ After each compile it copies its own `entry.dill` back, replacing what was there
 - **`entry.dill` is rewritten** on every compile.
   hottest compiles when the size or modification time of any source of the program, the lockfile, the package config or the native assets changed, or the flags did.
   When nothing changed it skips the compiler and leaves `entry.dill` and the project kernel alone.
-  `--watch` rewrites `entry.dill` on every save and never stores a project kernel.
+  `--watch` uses its own `watch.dill` (or `watch-2.dill` and so on) and never stores a project kernel.
 
 **Key:** SDK path, compile flags including `--dart-define`, the content of `pubspec.lock`, and the current directory relative to the repository root (relevant for a package inside a monorepo).
 The checkout path is not part of the key.
@@ -138,6 +141,7 @@ A checkout that has its `build/` stays on level 1 after a lockfile change: the c
 - **Fill:** if a package has no kernel holding what the program reached, hottest compiles the whole program a second time, split by package.
   - lichess takes 18.3 s for that, longer than a cold compile, and writes 144 package kernels.
   - On a developer machine the fill runs in the background after hottest exits, at low priority.
+    Only the run using `entry.dill` starts it, since the others delete their files on exit.
   - On CI it runs only when the cache is kept (`kernel/` or `packages/` exists), inside the job, at low priority next to the tests.
     A cold lichess CI job took 71.9 s with the fill against 71.4 s without, because the fill ends before the tests do.
   - It always recompiles everything, because compiling only the missing packages crashes the frontend server of Flutter 3.47.
@@ -152,7 +156,7 @@ build/hottest/entry.dill exists?   → level 1, compile the diff
 else project kernel for this key?  → level 2, compile the diff + the test files
 else package kernels?              → level 3, compile the project + uncached packages
 else                               → cold
-afterwards: store the project kernel, fill missing package kernels
+afterwards: store the project kernel (entry.dill only), fill missing package kernels
 ```
 
 ## Scenarios with numbers

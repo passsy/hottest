@@ -34,7 +34,12 @@ String flakyStatement(List<String> names, TestResult result, {bool flutter = tru
 
 /// Prints the output and errors of failed and flaky tests, flaky ones as
 /// they failed first.
-void reportFailures(List<Declaration> declarations, Map<int, TestResult> results, {bool flutter = true}) {
+void reportFailures(
+  List<Declaration> declarations,
+  Map<int, TestResult> results, {
+  bool flutter = true,
+  FailureLogs? failureLogs,
+}) {
   final names = [for (final test in declarations) test.name];
   final unit = flutter ? 'engine' : 'isolate';
   for (final MapEntry(key: index, value: result) in results.entries) {
@@ -52,7 +57,7 @@ void reportFailures(List<Declaration> declarations, Map<int, TestResult> results
             '${flakyStatement(names, result, flutter: flutter).split('\n').map((line) => '  $line').join('\n')}',
       TestOutcome.passed || TestOutcome.skipped => null,
     };
-    if (header == null) {
+    if (header == null || (failureLogs?.covers(test.file) ?? false)) {
       continue;
     }
     stdout
@@ -118,7 +123,7 @@ void _writeLink(String text) =>
 /// errors after the run.
 void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? failureLogs}) {
   for (final MapEntry(key: file, value: errors) in failures.entries) {
-    if (failureLogs != null) {
+    if (failureLogs != null && failureLogs.covers(file)) {
       final path = failureLogs.writeTearDownFailure(testFile: file, errors: errors);
       _writeLink('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"${_logLine(path)}');
       continue;
@@ -147,7 +152,7 @@ Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
   for (final MapEntry(key: file, value: crashes) in byFile.entries) {
     final crash = crashes.first;
     final times = crashes.length > 1 ? ', ${crashes.length} times' : '';
-    if (failureLogs != null) {
+    if (failureLogs != null && failureLogs.covers(file)) {
       final path = failureLogs.writeTearDownCrash(testFile: file, crashes: crashes);
       _writeLink(
         '\x1B[33m⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)\x1B[0m${_logLine(path)}',

@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:hottest/src/compile/fingerprint.dart';
-import 'package:hottest/src/project/file_locks.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
+import 'package:hottest/src/project/project_lock.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:yaml/yaml.dart';

@@ -2,15 +2,12 @@
 @Timeout.factor(4)
 library;
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/session.dart';
-import 'package:hottest/src/report/failure_logs.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
-import 'src/hottest_binary.dart';
 
 /// Several hottest at once in one project.
 void main() {
@@ -31,20 +28,6 @@ void main() {
     expect(overlap({'test'}, {'test/a_test.dart'}, excludes: {'test/a_test.dart'}), isNull);
   });
 
-  test('only the logs of covered test files are deleted, also of files that are gone', () {
-    final temp = Directory.systemTemp.createTempSync('hottest_scoped_logs_');
-    addTearDown(() => temp.deleteSync(recursive: true));
-    final all = FailureLogs(directory: temp.path);
-    final cart = all.writeTearDownFailure(testFile: 'test/cart/gone_test.dart', errors: ['error'])!;
-    final login = all.writeTearDownFailure(testFile: 'test/login/form_test.dart', errors: ['error'])!;
-
-    FailureLogs(directory: temp.path, covers: const TestScope({'test/cart'}).covers).clearAll();
-    expect(File(cart).existsSync(), isFalse);
-    expect(File(login).existsSync(), isTrue);
-    FailureLogs(directory: temp.path, covers: const TestScope({'test/login'}).covers).retainTests([]);
-    expect(File(login).existsSync(), isFalse);
-  });
-
   test('two runs that start at once each run their own test file', () async {
     final fixture = await Fixture.dart('hottest_two_runs_');
     addTearDown(fixture.dispose);
@@ -52,7 +35,7 @@ void main() {
       fixture.write('test/${name}_test.dart', _failing(name));
     }
     final runs = await Future.wait([
-      for (final name in ['a', 'b']) _run(fixture, ['test/${name}_test.dart']),
+      for (final name in ['a', 'b']) fixture.runLocal(['--workers=1', 'test/${name}_test.dart']),
     ]);
     for (final (index, name) in ['a', 'b'].indexed) {
       final output = '${runs[index].stdout}';
@@ -79,24 +62,53 @@ void main() {
     await Future.wait([
       for (final watch in [a, b]) watch.next('Watching '),
     ]);
-    final logs = {
+    final logs = [
       for (final watch in [a, b]) File('${fixture.root}/${_logIn(watch.log)}'),
-    };
+    ];
 
-    final refused = await _run(fixture, ['--watch', 'test']);
+    final refused = await fixture.runLocal(['--workers=1', '--watch', 'test']);
     expect(refused.exitCode, 64, reason: '${refused.stdout}');
     expect(refused.stderr, contains(RegExp(r'^test/[ab]_test\.dart is already watched by another hottest \(pid \d+')));
 
-    final run = await _run(fixture, ['test/c_test.dart']);
+    final run = await fixture.runLocal(['--workers=1', 'test/c_test.dart']);
     expect(run.exitCode, 1, reason: '${run.stderr}');
     logs.add(File('${fixture.root}/${_logIn('${run.stdout}')}'));
     expect([for (final log in logs) log.existsSync()], [true, true, true]);
+
+    final watched = logs.first.readAsStringSync();
+    final mixed = await fixture.runLocal(['--workers=1']);
+    expect(mixed.exitCode, 1, reason: '${mixed.stdout}${mixed.stderr}');
+    expect(mixed.stdout, contains('a is broken'));
+    expect(mixed.stdout, contains(_logIn('${run.stdout}')));
+    expect(logs.first.readAsStringSync(), watched);
 
     fixture.write('test/a_test.dart', _failing('a').replaceFirst('throw', '// throw'));
     await a.nextSummary(passed: 2);
     fixture.write('test/b_test.dart', _failing('b').replaceFirst('throw', '// throw'));
     await b.nextSummary(passed: 2);
     expect([for (final log in logs) log.existsSync()], [false, false, true]);
+
+    fixture.write('test/c_test.dart', _failing('c').replaceFirst('throw', '// throw'));
+    final all = await fixture.runLocal(['--workers=1']);
+    expect(all.exitCode, 0, reason: '${all.stdout}${all.stderr}');
+    expect(all.stdout, contains('✓ 6 passed'));
+    expect(Directory('${fixture.root}/build/hottest/failures').listSync(), isEmpty);
+  });
+
+  test('a killed watch leaves its tests free for another watch', () async {
+    final fixture = await Fixture.dart('hottest_killed_watch_');
+    addTearDown(fixture.dispose);
+    fixture.write('test/a_test.dart', _failing('a'));
+    final first = await fixture.watch(['--workers=1']);
+    await first.next('Watching ');
+    final log = File('${fixture.root}/${_logIn(first.log)}');
+    expect(log.existsSync(), isTrue);
+    await first.signal(ProcessSignal.sigkill);
+
+    fixture.write('test/a_test.dart', _failing('a').replaceFirst('throw', '// throw'));
+    final second = await fixture.watch(['--workers=1']);
+    await second.nextSummary(passed: 2);
+    expect(log.existsSync(), isFalse);
   });
 
   test('two runs that start at once bundle the assets once', tags: 'flutter', skip: skipWithoutFlutter, () async {
@@ -104,25 +116,31 @@ void main() {
     addTearDown(fixture.dispose);
     final pubspec = File('${fixture.root}/pubspec.yaml');
     fixture
-      ..write('pubspec.yaml', '${pubspec.readAsStringSync()}flutter:\n  assets:\n    - data.txt\n')
-      ..write('data.txt', 'bundled');
+      ..write('pubspec.yaml', '${pubspec.readAsStringSync()}flutter:\n  assets:\n    - assets/data.txt\n')
+      ..write('assets/data.txt', 'bundled')
+      // A known source even with the one-second file times of Windows.
+      ..write('build/unit_test_assets/assets/data.txt', 'old');
     pubspec.setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 5)));
     for (final name in ['a', 'b']) {
       fixture.write('test/${name}_test.dart', '''
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 void main() => testWidgets('$name', (tester) async {
-  expect(await rootBundle.loadString('data.txt'), 'bundled');
+  expect(await rootBundle.loadString('assets/data.txt'), 'bundled');
 });
 ''');
     }
     final runs = await Future.wait([
-      for (final name in ['a', 'b']) _run(fixture, ['test/${name}_test.dart']),
+      for (final name in ['a', 'b']) fixture.runLocal(['--workers=1', '--verbose', 'test/${name}_test.dart']),
     ]);
     for (final run in runs) {
       expect(run.exitCode, 0, reason: '${run.stdout}${run.stderr}');
       expect(run.stdout, contains('✓ 1 passed'));
     }
+    expect(
+      runs.map((run) => run.stdout),
+      unorderedEquals([contains('assets (parallel)'), contains('assets (cached)')]),
+    );
   });
 }
 
@@ -138,15 +156,3 @@ void main() {
 ''';
 
 String _logIn(String output) => RegExp(r'build/hottest/failures/\S+__\w_fails_\w+\.log').firstMatch(output)![0]!;
-
-Future<ProcessResult> _run(Fixture fixture, List<String> args) async {
-  return Process.run(
-    Platform.resolvedExecutable,
-    [...await HottestBinary.command, '--workers=1', ...args],
-    workingDirectory: fixture.root,
-    environment: fixture.localEnvironment,
-    includeParentEnvironment: false,
-    stdoutEncoding: utf8,
-    stderrEncoding: utf8,
-  );
-}

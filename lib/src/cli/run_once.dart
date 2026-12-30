@@ -93,7 +93,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
-  List<String> testFiles = selectTestFiles(options);
+  var testFiles = session.selectedFiles ?? selectTestFiles(options);
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
@@ -125,10 +125,10 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     unchanged = const UnchangedFiles();
   }
   final compileStart = DateTime.now();
-  await writeEntry(testFiles, sdk: sdk, entry: session.entry);
-  final dill = session.dill(options.dillSuffix);
+  await writeEntry(testFiles, sdk: sdk, entry: session.files.entry);
+  final dill = session.files.dill(options.dillSuffix);
   final fingerprintFile = File('${dill.path}.fingerprint');
-  final sourcesFile = File('${dill.path}.sources');
+  final sourcesFile = session.files.sources(options.dillSuffix);
   final flags = compileFlags(sdk, options).join(' ');
   final isOtherFlags = fingerprintFile.existsSync() && fingerprintFile.readAsLinesSync().firstOrNull != flags;
   if (isOtherFlags) {
@@ -175,7 +175,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
-    final compiled = await compileTestFiles(sdk, dill, options, testFiles, entry: session.entry);
+    final compiled = await compileTestFiles(sdk, dill, options, testFiles, entry: session.files.entry);
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();
@@ -253,7 +253,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     }
     String absolute(String path) => File(path).absolute.uri.toFilePath();
     final graph = ImportGraph(
-      entry: absolute(session.entry.path),
+      entry: absolute(session.files.entry.path),
       configs: {
         for (final file in testFiles)
           absolute(file): switch (sdk.isFlutter ? configOf(file) : null) {
@@ -367,8 +367,8 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     status.clear();
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
-  if (failureLogs == null) {
-    reportFailures(pool.declarations, results, flutter: sdk.isFlutter);
+  if (failureLogs == null || session.selectedFiles != null) {
+    reportFailures(pool.declarations, results, flutter: sdk.isFlutter, failureLogs: failureLogs);
   }
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
   final tearDownFailures = takeTearDownFailures();

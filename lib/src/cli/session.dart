@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
-import 'package:hottest/src/project/file_locks.dart';
 import 'package:hottest/src/project/paths.dart';
+import 'package:hottest/src/project/project_lock.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 
@@ -14,14 +14,12 @@ import 'package:hottest/src/report/failure_logs.dart';
 /// tests, and on Windows the second can't write a kernel that the workers of
 /// the first map.
 class Session {
-  Session._(this.name, TestScope scope, this._lock, String? logs)
-    : failureLogs = logs == null ? null : FailureLogs(directory: '$outDir/$logs', covers: scope.covers);
+  Session._(this.files, this._lock, this.failureLogs, this.selectedFiles);
 
   /// Joins the sessions of this project, until [end] or the end of the process.
   ///
   /// Throws a [UsageException] for a `--watch` of tests that another one
-  /// already watches. A run without [needsLogs], or next to a session that has
-  /// logs of the same tests, gets no [failureLogs].
+  /// already watches. A run reserves logs only for files that are still free.
   factory Session.start(Options options, {bool needsLogs = true}) {
     final scope = TestScope.of(options);
     Directory(outDir).createSync(recursive: true);
@@ -39,13 +37,30 @@ class Session {
           );
         }
       }
-      final hasLogs = overlapping.any((it) => it.logs != null);
-      final logs = switch (options.watch) {
+      final taken = [
+        for (final other in overlapping)
+          if (other.logs != null) other.scope,
+      ];
+      var reserved = scope;
+      List<String>? selectedFiles;
+      String? logs;
+      if (options.watch) {
         // The run still links to its logs.
-        true => hasLogs ? 'failures-watch' : 'failures',
-        false => needsLogs && !hasLogs ? 'failures' : null,
-      };
-      final base = options.watch ? 'watch' : 'entry';
+        logs = taken.isEmpty ? 'failures' : 'failures-watch';
+      } else if (needsLogs) {
+        if (taken.isNotEmpty) {
+          // Claim only our files, even if the other session ends before us.
+          selectedFiles = selectTestFiles(options);
+          reserved = TestScope({
+            for (final file in selectedFiles)
+              if (!taken.any((other) => other.covers(file))) file,
+          });
+        }
+        if (reserved.paths.isNotEmpty) {
+          logs = 'failures';
+        }
+      }
+      final base = options.watch ? 'watch' : SessionFiles.firstRun.name;
       for (int number = 1; ; number++) {
         final name = number == 1 ? base : '$base-$number';
         final lock = ProjectLock.tryTake(File('$outDir/$name.lock'));
@@ -55,12 +70,18 @@ class Session {
         File('$outDir/$name.json').writeAsStringSync(
           jsonEncode({
             'pid': pid,
-            'paths': [...scope.paths],
-            'excludes': [...scope.excludes],
+            'paths': [...reserved.paths],
+            'excludes': [...reserved.excludes],
             'logs': logs,
           }),
         );
-        return Session._(name, scope, lock, logs);
+        final failureLogs = logs == null
+            ? null
+            : FailureLogs(
+                directory: '$outDir/$logs',
+                covers: selectedFiles == null ? reserved.covers : reserved.paths.contains,
+              );
+        return Session._(SessionFiles(name), lock, failureLogs, selectedFiles);
       }
     } finally {
       starting.release();
@@ -68,25 +89,24 @@ class Session {
   }
 
   /// `entry` or `watch` for the first of its kind, `entry-2` for the second.
-  final String name;
+  final SessionFiles files;
   final ProjectLock _lock;
 
   /// Where failures go, null when only the output has them.
   final FailureLogs? failureLogs;
 
+  /// Already selected when a run had to split its logs with another session.
+  final List<String>? selectedFiles;
+
   /// Whether the next session starts from the kernel of this one. Those of
   /// the others would only take space, a kernel has a few hundred megabytes.
-  bool get isFirst => !name.contains('-');
-
-  File get entry => File('$outDir/$name.dart');
-
-  /// The kernel of [entry], [suffix] tells those with other defines apart.
-  File dill([String suffix = '']) => File('$outDir/$name$suffix.dill');
+  bool get isFirst => !files.name.contains('-');
 
   /// Lets another session have the files.
   void end() {
     // Something like flutter clean can delete the directory meanwhile.
     if (!isFirst && Directory(outDir).existsSync()) {
+      final name = files.name;
       final kernel = RegExp('^${RegExp.escape(name)}(_[^.]*)?\\.dill');
       for (final file in Directory(outDir).listSync().whereType<File>()) {
         final fileName = baseName(file.path);
@@ -101,6 +121,18 @@ class Session {
     }
     _lock.release();
   }
+}
+
+/// The files the compiler uses, also after a run when it caches packages.
+extension type const SessionFiles(String name) {
+  static const firstRun = SessionFiles('entry');
+
+  File get entry => File('$outDir/$name.dart');
+
+  /// The kernel of [entry], [suffix] tells those with other defines apart.
+  File dill([String suffix = '']) => File('$outDir/$name$suffix.dill');
+
+  File sources(String suffix) => File('${dill(suffix).path}.sources');
 }
 
 /// The test files a session covers: files and folders relative to the project,

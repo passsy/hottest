@@ -236,7 +236,7 @@ Future<({String? filter, bool restart})> _watchSession(
   Session own,
   StatusLine status,
 ) async {
-  final dill = own.dill();
+  final dill = own.files.dill();
   // The session compiles its kernel anew, with every change so far.
   hotReloads.clear();
   for (final file in dill.parent.existsSync() ? dill.parent.listSync().whereType<File>() : const <File>[]) {
@@ -284,7 +284,7 @@ Future<({String? filter, bool restart})> _watchSession(
     dill,
     options,
     testFiles,
-    entry: own.entry,
+    entry: own.files.entry,
   );
   saved?.compiled(compiler.sourcePaths);
   status.clear();
@@ -474,7 +474,6 @@ Future<({String? filter, bool restart})> _watchSession(
   // Set once the initial run completes, from when on the prompt is shown.
   bool isWatching = false;
   // Runs write per-test failure logs here instead of dumping stack traces.
-  // Empty folder == no current failures.
   final failureLogs = own.failureLogs!..clearAll();
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;

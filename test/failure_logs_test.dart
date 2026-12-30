@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/cli/session.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/run/result.dart';
@@ -31,6 +32,17 @@ void main() {
       if (temp.existsSync()) {
         temp.deleteSync(recursive: true);
       }
+    });
+
+    test('deletes only logs of covered files, also of files that are gone', () {
+      final cart = logs.writeTearDownFailure(testFile: 'test/cart/gone_test.dart', errors: ['error'])!;
+      final login = logs.writeTearDownFailure(testFile: 'test/login/form_test.dart', errors: ['error'])!;
+
+      FailureLogs(directory: logs.directory, covers: const TestScope({'test/cart'}).covers).clearAll();
+      expect(File(cart).existsSync(), isFalse);
+      expect(File(login).existsSync(), isTrue);
+      FailureLogs(directory: logs.directory, covers: const TestScope({'test/login'}).covers).retainTests([]);
+      expect(File(login).existsSync(), isFalse);
     });
 
     test('writes failure and separate recheck file, and clears both on pass', () {
@@ -278,17 +290,7 @@ void main() {
   test('breaks', () => expect(1, 2));
 }
 ''');
-    Future<ProcessResult> run(List<String> args, {Map<String, String> ci = const {}}) async => Process.run(
-      Platform.resolvedExecutable,
-      [...await HottestBinary.command, ...args],
-      workingDirectory: fixture.root,
-      environment: {...fixture.localEnvironment, ...ci},
-      includeParentEnvironment: false,
-      stdoutEncoding: utf8,
-      stderrEncoding: utf8,
-    );
-
-    final result = await run([]);
+    final result = await fixture.runLocal([]);
     expect(result.exitCode, 1, reason: '${result.stderr}');
     final lines = '${result.stdout}'.trimRight().split('\n').map((it) => it.trimRight()).toList();
     expect(lines, isNot(contains(matches(r'^finding the test files: (?:[0-9]+ms|1\.\ds)$'))));
@@ -309,9 +311,9 @@ void main() {
     expect(File('${fixture.root}/${lines[failure + 1].trim()}').readAsStringSync(), contains('Expected: <2>'));
 
     for (final long in [
-      await run(['--live=log']),
+      await fixture.runLocal(['--live=log']),
       for (final key in ['CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'JENKINS_URL', 'CODEBUILD_BUILD_ID'])
-        await run([], ci: {key: 'true'}),
+        await fixture.runLocal([], extraEnvironment: {key: 'true'}),
     ]) {
       expect(long.stdout, allOf(contains('sum of test time'), contains('Expected: <2>')));
       expect(long.stdout, contains('Result: ✗ 1 failed'));
@@ -328,7 +330,7 @@ void main() {
 }
 ''');
     for (final isolation in ['file', 'test']) {
-      final same = await run(['--isolation=$isolation']);
+      final same = await fixture.runLocal(['--isolation=$isolation']);
       final links = RegExp(r'^  (build/hottest/failures/\S+(?<!recheck)\.log)$', multiLine: true);
       final logs = [
         for (final link in links.allMatches('${same.stdout}'.replaceAll('\r', '')))
@@ -355,7 +357,7 @@ void main() {
   }
 }
 ''');
-    final skipped = await run([]);
+    final skipped = await fixture.runLocal([]);
     expect(skipped.exitCode, 1, reason: '${skipped.stderr}');
     final output = '${skipped.stdout}';
     expect(output, isNot(contains('failed again')));
@@ -386,7 +388,7 @@ void main() {
   test('left unchecked', () => fail('second failure'));
 }
 ''');
-    final crashed = await run([]);
+    final crashed = await fixture.runLocal([]);
     expect(crashed.exitCode, 1, reason: '${crashed.stderr}');
     final crashedOutput = '${crashed.stdout}';
     final crashedLines = crashedOutput.trimRight().split('\n').map((it) => it.trimRight()).toList();
@@ -430,17 +432,16 @@ void main() {
   });
 }
 ''');
-    Future<Process> start(List<String> args) async => Process.start(
+    const args = ['--workers=1', '--isolation=test'];
+    final first = await Process.start(
       Platform.resolvedExecutable,
-      [...await HottestBinary.command, '--workers=1', '--isolation=test', ...args],
+      [...await HottestBinary.command, ...args],
       workingDirectory: fixture.root,
       environment: fixture.localEnvironment,
       includeParentEnvironment: false,
     );
-
-    final first = await start([]);
     addTearDown(first.kill);
-    unawaited(first.stderr.drain<void>());
+    final errors = first.stderr.transform(utf8.decoder).join();
     final path = Completer<String>();
     final firstEnded = first.stdout.transform(utf8.decoder).transform(const LineSplitter()).forEach((line) {
       if (line.startsWith('  build/hottest/failures/')) {
@@ -449,12 +450,10 @@ void main() {
     });
     final log = File('${fixture.root}/${await path.future}');
 
-    final second = await start(['--name=breaks']);
-    addTearDown(second.kill);
-    unawaited(second.stderr.drain<void>());
-    final output = await second.stdout.transform(utf8.decoder).join();
+    final second = await fixture.runLocal([...args, '--name=breaks']);
+    expect(second.exitCode, 1, reason: '${second.stdout}${second.stderr}');
     expect(
-      output,
+      second.stdout,
       allOf(contains('finding the test files:'), contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))),
     );
     expect(log.readAsStringSync(), contains('Expected: <2>'));
@@ -466,7 +465,7 @@ void main() {
 
     fixture.write('go', '');
     await firstEnded;
-    expect(await first.exitCode, 1);
+    expect(await first.exitCode, 1, reason: await errors);
     expect(log.existsSync(), isTrue);
   });
 
