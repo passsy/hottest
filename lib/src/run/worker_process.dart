@@ -128,12 +128,9 @@ class Worker {
     null => null,
   };
 
-  /// Makes the worker leave out the tests that `--tags` and `--exclude-tags` do.
+  /// Empty lists clear the tags inherited when a test runs hottest itself.
   static Map<String, String> _tagEnvironment(Options options) {
-    return {
-      if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
-      if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
-    };
+    return {'HOTTEST_TAGS': jsonEncode(options.tags), 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags)};
   }
 
   static Future<Worker> start(

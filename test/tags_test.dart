@@ -12,7 +12,10 @@ import 'package:test/test.dart';
 
 void main() {
   test('fast', () {});
-  test('slow', () {}, tags: 'slow');
+  test('online', () {}, tags: 'network');
+  group('remote', () {
+    test('download', () {}, tags: 'network');
+  }, tags: 'slow');
 }
 ''')
       ..write('test/file_test.dart', '''
@@ -24,9 +27,43 @@ import 'package:test/test.dart';
 void main() => test('slow file', () {});
 ''');
 
-    final included = await fixture.run(['--tags=slow']);
-    expect(included.tests, {'slow': passed, 'slow file': passed}, reason: included.combined);
-    final excluded = await fixture.run(['--exclude-tags=slow']);
+    final included = await fixture.run(['--tags=slow', '--tags=network']);
+    expect(included.tests, {'remote download': passed}, reason: included.combined);
+    final excluded = await fixture.run(['--exclude-tags=slow', '--exclude-tags=network']);
     expect(excluded.tests, {'fast': passed}, reason: excluded.combined);
+
+    final unfiltered = await fixture.run(
+      [],
+      extraEnvironment: {'HOTTEST_TAGS': '["slow"]', 'HOTTEST_EXCLUDE_TAGS': '["network"]'},
+    );
+    expect(unfiltered.tests, {
+      'fast': passed,
+      'online': passed,
+      'remote download': passed,
+      'slow file': passed,
+    }, reason: unfiltered.combined);
   });
+
+  test(
+    '--tags and --exclude-tags select the tests of a Flutter project',
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+    timeout: const Timeout.factor(4),
+    () async {
+      final fixture = await Fixture.flutter('hottest_tags_flutter_');
+      addTearDown(fixture.dispose);
+      fixture.write('test/mixed_test.dart', '''
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('fast', () {});
+  test('slow', () {}, tags: 'slow');
+  test('online', () {}, tags: ['slow', 'network']);
+}
+''');
+
+      final result = await fixture.run(['--tags=slow', '--exclude-tags=network']);
+      expect(result.tests, {'slow': passed}, reason: result.combined);
+    },
+  );
 }
