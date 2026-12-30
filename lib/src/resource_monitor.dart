@@ -96,6 +96,7 @@ class TestTimelineEntry {
     required this.file,
     required this.worker,
     this.schedule,
+    this.hook = false,
     required this.startMs,
     required this.endMs,
     required this.ms,
@@ -107,6 +108,7 @@ class TestTimelineEntry {
   final String file;
   final int worker;
   final Map<String, Object>? schedule;
+  final bool hook;
   final num startMs;
   final num endMs;
   final int ms;
@@ -117,6 +119,7 @@ class TestTimelineEntry {
     'name': name,
     'file': file,
     'worker': worker,
+    if (hook) 'hook': true,
     'startMs': startMs.toInt(),
     'endMs': endMs.toInt(),
     'ms': ms,

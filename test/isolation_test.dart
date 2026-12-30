@@ -757,13 +757,122 @@ void main() {
     expect(stateSection, contains('DA:13,1'));
   });
 
+  test('rechecks a failed setUpAll together with its blocked tests only', () async {
+    const file = 'test/flaky_setup_test.dart';
+    fixture.write(file, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  final marker = File('setup_attempted');
+  group('inside', () {
+    var count = 0;
+    setUpAll(() {
+      if (!marker.existsSync()) {
+        marker.writeAsStringSync('');
+        fail('first setup failed');
+      }
+    });
+    test('one', () => expect(++count, 1));
+    test('two', () => expect(++count, 2));
+  });
+  test('outside', () {
+    final log = File('sibling_runs');
+    log.writeAsStringSync('x', mode: FileMode.append);
+  });
+}
+''');
+    final run = await runHottest(['--workers=1', file]);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.stdout, contains('"inside (setUpAll)"'), reason: run.combined);
+    expect(run.stdout, contains('passed on recheck (flaky)'));
+    expect(run.tests['inside one'], (result: 'success', skipped: false));
+    expect(run.tests['inside two'], (result: 'success', skipped: false));
+    expect(File('$projectRoot/sibling_runs').readAsStringSync(), 'x');
+  });
+
   for (final isolation in ['file', 'test']) {
+    test('failed setUpAll blocks only its descendants with --isolation=$isolation', () async {
+      const file = 'test/failed_setup_test.dart';
+      fixture.write(file, '''
+import 'package:test/test.dart';
+
+void main() {
+  group('broken', () {
+    setUpAll(() => fail('setup error'));
+    tearDownAll(() => fail('cleanup error'));
+    test('one', () => fail('body ran'));
+    group('nested', () {
+      setUpAll(() => fail('nested setup ran'));
+      test('two', () => fail('body ran'));
+    });
+  });
+  test('sibling', () {});
+}
+''');
+      final run = await runHottest(['--workers=1', '--isolation=$isolation', '--file-reporter=junit:hooks.xml', file]);
+      expect(run.exitCode, 1, reason: run.combined);
+      final xml = File('$projectRoot/hooks.xml').readAsStringSync();
+      expect(xml, contains('tests="5" failures="2" skipped="2"'));
+      expect(xml, contains('name="broken (setUpAll)"'));
+      expect(xml, contains('line="5"'), reason: xml);
+      expect(run.tests, {
+        'broken (setUpAll)': (result: 'failure', skipped: false),
+        'broken one': (result: 'success', skipped: true),
+        'broken nested two': (result: 'success', skipped: true),
+        'broken (tearDownAll)': (result: 'failure', skipped: false),
+        'sibling': (result: 'success', skipped: false),
+      }, reason: run.combined);
+      expect(run.stdout, contains('2 tests not run'));
+      expect(run.stdout, contains('setup error'));
+      expect(run.stdout, contains('cleanup error'));
+      expect(run.stdout, isNot(contains('body ran')));
+      expect(run.stdout, isNot(contains('nested setup ran')));
+    });
+
+    test('times successful hooks separately with --isolation=$isolation', () async {
+      const file = 'test/setup_timing_test.dart';
+      fixture.write(file, '''
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+  tearDownAll(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+  test('fast', () {});
+}
+''');
+      final run = await runHottest([
+        '--workers=1',
+        '--isolation=$isolation',
+        '--timeline',
+        '--file-reporter=junit:hooks.xml',
+        file,
+      ]);
+      expect(run.exitCode, 0, reason: run.combined);
+      final xml = File('$projectRoot/hooks.xml').readAsStringSync();
+      expect(xml, contains('tests="1" failures="0"'));
+      expect(xml, isNot(contains('setUpAll')));
+      final html = File('$projectRoot/build/hottest/timeline.html').readAsStringSync();
+      final data =
+          jsonDecode(html.split('''<script type='application/json' id='data'>''').last.split('</script>').first) as Map;
+      final entries = (data['tests'] as List).cast<Map>();
+      expect(entries.where((e) => e['hook'] == true).map((e) => e['name']), [
+        '$file (setUpAll)',
+        '$file (tearDownAll)',
+      ]);
+      expect(run.tests.keys, ['fast']);
+      expect(run.durations['(setUpAll)']!.inMilliseconds, greaterThanOrEqualTo(240));
+      expect(run.durations['(tearDownAll)']!.inMilliseconds, greaterThanOrEqualTo(90));
+      expect(run.durations['fast']!.inMilliseconds, lessThan(240));
+    });
+
     test('a tearDownAll that throws fails the run with --isolation=$isolation', () async {
       final run = await runHottest(['--workers=1', '--isolation=$isolation', 'test/teardown_throws_test.dart']);
       expect(run.exitCode, 1, reason: run.combined);
       expect(run.tests['a passes in a'], (result: 'success', skipped: false));
       expect(run.tests['b passes in b'], (result: 'success', skipped: false));
       expect(run.tests['(tearDownAll)'], (result: 'failure', skipped: false));
+      expect(run.tests['a (tearDownAll)'], (result: 'failure', skipped: false));
       expect(run.stdout, contains('group cleanup failed'));
       expect(run.stdout, contains('file cleanup failed'));
     });
@@ -785,12 +894,12 @@ void main() {
 ''');
     final run = await runHottest(['--isolation=test', '--workers=1', file]);
     expect(run.exitCode, 1, reason: run.combined);
-    expect(run.stdout, contains('✗ $file "(tearDownAll)"'));
+    expect(run.stdout, contains('✗ $file "first (tearDownAll)"'));
     expect(run.stdout, contains('tearDownAll timed out'));
     expect(run.tests, {
       'first pass': (result: 'success', skipped: false),
       'next test still runs': (result: 'success', skipped: false),
-      '(tearDownAll)': (result: 'failure', skipped: false),
+      'first (tearDownAll)': (result: 'failure', skipped: false),
     });
   }, timeout: const Timeout(Duration(minutes: 2)));
 

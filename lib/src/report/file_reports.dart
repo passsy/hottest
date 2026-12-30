@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/run/hooks.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/test_report.dart';
 
@@ -11,13 +12,31 @@ void writeFileReports(
   Map<int, TestResult> results,
   Map<String, String> broken, {
   required bool flutter,
-  Map<String, List<String>> tearDownFailures = const {},
+  List<HookResult> hooks = const [],
+  HookLocations hookLocations = const {},
 }) {
   if (options.fileReporters.isEmpty) {
     return;
   }
   final names = [for (final declaration in declarations) declaration.name];
+  TestRecord record(HookResult hook) => TestRecord(
+    file: hook.file,
+    name: hook.name,
+    hook: true,
+    outcome: hook.failed
+        ? TestOutcome.failed
+        : hook.flaky
+        ? TestOutcome.flaky
+        : TestOutcome.passed,
+    duration: hook.duration,
+    errors: hook.errors.toList(),
+    output: hook.output.toString(),
+    url: hookLocations[(hook.file, hook.name)]?.url,
+    line: hookLocations[(hook.file, hook.name)]?.line,
+    column: hookLocations[(hook.file, hook.name)]?.column,
+  );
   final report = TestReport([
+    for (final hook in hooks.where((h) => h.setup)) record(hook),
     for (final MapEntry(key: index, value: result) in results.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
       () {
         final declaration = declarations[index];
@@ -30,7 +49,7 @@ void writeFileReports(
           line: declaration.line,
           column: declaration.column,
           errors: result.errors,
-          output: result.output,
+          output: result.blockedBy == null ? result.output : 'Not run because ${result.blockedBy} failed',
           flakyStatement: result.outcome == TestOutcome.flaky ? flakyStatement(names, result, flutter: flutter) : null,
         );
       }(),
@@ -42,14 +61,7 @@ void writeFileReports(
         duration: Duration.zero,
         errors: [output],
       ),
-    for (final MapEntry(key: file, value: errors) in tearDownFailures.entries)
-      TestRecord(
-        file: file,
-        name: '(tearDownAll)',
-        outcome: TestOutcome.failed,
-        duration: Duration.zero,
-        errors: errors,
-      ),
+    for (final hook in hooks.where((h) => !h.setup)) record(hook),
   ]);
   for (final (:format, :path) in options.fileReporters) {
     File(path)

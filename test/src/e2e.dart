@@ -342,7 +342,9 @@ void main() => test('none', () {
           case 'testDone':
             final id = event['testID'] as int;
             final name = namesById[id]!;
-            outcomes[name] = (result: event['result'] as String, skipped: event['skipped'] == true);
+            if (event['hidden'] != true) {
+              outcomes[name] = (result: event['result'] as String, skipped: event['skipped'] == true);
+            }
             // The report adds up the durations hottest measured, see
             // TestReport.toJsonEvents.
             durations[name] = Duration(milliseconds: (event['time'] as int) - startedAt[id]!);

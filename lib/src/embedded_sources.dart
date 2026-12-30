@@ -48,7 +48,8 @@ const String protocolPrefix = '\u0001HOTTEST ';
 /// - stdin: `FILES <json>` before declaration, then `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
 ///   or `EXIT`. `CANCEL` skips each `RUN` before it that has not started, with a `RESULT` that says `notRun`
 /// - stdout: `READY <json>` with name and declaration of each test and the
-///   files whose main threw, `RESULT <json>`
+///   files whose main threw, `HOOK_START` and `HOOK_DONE` around group hooks,
+///   and `RESULT <json>` for each requested test
 ///
 /// Output a test prints is captured and only reported when the test fails.
 /// The network of the worker, first thing in the entry's main, before a
@@ -127,6 +128,7 @@ final Map<String, String> _notDeclared = {};
 /// The files of [_notDeclared] that declared alone in a fresh engine or
 /// isolate, with the tests it declared. Their tests always run in one.
 final Map<String, List<Object?>> _engineTests = {};
+final _engineHooks = <Object?>[];
 
 /// The files whose main threw alone in a fresh engine or isolate too, with
 /// the error. Like `flutter test`, the host reports each as a failed test.
@@ -686,10 +688,8 @@ class _FileEngine {
     return _next('RESULT');
   }
 
-  /// Runs the file's tearDownAlls and ends the engine or isolate. Returns the
-  /// errors of the tearDownAlls.
-  Future<List<String>> close({Future<void> Function(String isolateId)? drainIsolate}) async {
-    var tearDownErrors = const <String>[];
+  /// Runs the file's tearDownAlls and ends the engine or isolate.
+  Future<void> close({Future<void> Function(String isolateId)? drainIsolate}) async {
     Map<String, Object?>? bye;
     try {
       if (!_exited.isCompleted) {
@@ -707,7 +707,6 @@ class _FileEngine {
             }
           }
           final isolateId = bye?['isolateId'] as String?;
-          tearDownErrors = (bye?['tearDownErrors'] as List?)?.cast<String>() ?? const [];
           if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
             await drainIsolate(isolateId);
           } else if (bye != null && isolateId == null) {
@@ -732,7 +731,6 @@ class _FileEngine {
         _isolate?.kill(priority: Isolate.immediate);
       }
     }
-    return tearDownErrors;
   }
 
   /// Finishes closing an engine that is already ending itself right after
@@ -1014,14 +1012,6 @@ Future<void> _announceTearDown(String file) async {
   await stdout.flush();
 }
 
-/// Tells the coordinator which errors the tearDownAlls of [file] threw, which
-/// fail the run like in flutter test.
-void _reportTearDownErrors(String file, List<String> errors) {
-  if (errors.isNotEmpty) {
-    stdout.writeln('${protocolPrefix}TEARDOWN_FAILED ${jsonEncode({'file': file, 'errors': errors})}');
-  }
-}
-
 /// The tearDownAll that [_announceTearDown] announced ended.
 void _announceTornDown() => stdout.writeln('${protocolPrefix}TORN_DOWN {}');
 
@@ -1166,7 +1156,7 @@ Future<void> _runWorker(
     }
     try {
       if (current != null) {
-        _reportTearDownErrors(current.file, await current.close(drainIsolate: drainIsolate));
+        await current.close(drainIsolate: drainIsolate);
       }
     } finally {
       _resetDirectory();
@@ -1204,6 +1194,7 @@ Future<void> _runWorker(
           _undeclarable[file] = threw;
         } else {
           _engineTests[file] = declaring.declared['tests']! as List<Object?>;
+          if (_locate) _engineHooks.addAll(declaring.declared['hooks']! as List<Object?>);
         }
       } on Object catch (engineError, stack) {
         if (_isolateFonts) {
@@ -1231,12 +1222,26 @@ Future<void> _runWorker(
   // come last, so the indices of the tests before them stay.
   // A group belongs to one parent, so each file gets a root of its own, once.
   final rootOf = <Group, Group>{};
+  final hookNames = <Test, String>{};
+  final hookLocations = <Map<String, Object?>>[];
   Suite build() {
     final suite = Suite(Group.root(const []), SuitePlatform(Runtime.vm));
     tests.clear();
     testsOfFile.clear();
+    hookNames.clear();
+    hookLocations.clear();
+    final occurrences = <(String, String), int>{};
     void collect(Group group, List<Group> parents) {
       final groups = [...parents, group];
+      // Distinguish sibling groups with the same description, even when
+      // per-test isolation filters out the other groups' test bodies.
+      for (final hook in [group.setUpAll, group.tearDownAll]) {
+        if (hook == null) continue;
+        final file = _fileOf(groups)!;
+        final number = occurrences.update((file, hook.name), (n) => n + 1, ifAbsent: () => 1);
+        final name = hookNames[hook] = number == 1 ? hook.name : '${hook.name} #$number';
+        if (_locate) hookLocations.add({'file': file, 'name': name, ..._location(hook, file)});
+      }
       for (final entry in group.entries) {
         if (entry is Group) {
           collect(entry, groups);
@@ -1274,6 +1279,7 @@ Future<void> _runWorker(
     }
     _notDeclared.clear();
     _engineTests.clear();
+    _engineHooks.clear();
     _undeclarable.clear();
     _fileGroups.clear();
     _filePaths.clear();
@@ -1337,8 +1343,43 @@ Future<void> _runWorker(
     return runZoned(() => runLiveTest(test, groups, output), zoneValues: {#test.runner.test_channel: hybridChannel});
   }
 
-  // What the tearDownAlls of this engine threw, for its BYE.
-  final tearDownErrors = <String>[];
+  final failedSetups = <Group, String>{};
+
+  // Send hook boundaries straight to the coordinator even from a spawned
+  // engine. A blocked isolate cannot return a RESULT or BYE to its worker.
+  Future<bool> runHook(Test hook, List<Group> path, String file, {required bool setup}) async {
+    // test_api gives scaffold tests a fixed 12 minutes. Use the group's
+    // configured timeout independently of the test that triggered the hook.
+    final limit = path.last.metadata.timeout.apply(const Duration(seconds: 30))?.inMilliseconds;
+    final start = {'file': file, 'name': hookNames[hook] ?? hook.name, 'setup': setup, 'timeoutMs': limit};
+    stdout.writeln('${protocolPrefix}HOOK_START ${jsonEncode(start)}');
+    await stdout.flush();
+    final output = StringBuffer();
+    final errors = _currentErrors = <String>[];
+    final startUs = developer.Timeline.now;
+    final running = runLive(hook, path, output);
+    errors.addAll(
+      await (limit == null
+          ? running
+          : running.timeout(
+              Duration(milliseconds: limit),
+              onTimeout: () => ['${setup ? 'setUpAll' : 'tearDownAll'} timed out after ${limit}ms'],
+            )),
+    );
+    // The binding can report an error just after the live test ends.
+    await Future<void>.delayed(Duration.zero);
+    _currentErrors = null;
+    final endUs = developer.Timeline.now;
+    final done = {
+      'startUs': startUs,
+      'endUs': endUs,
+      'errors': errors,
+      if (output.isNotEmpty && (errors.isNotEmpty || _profiling)) 'output': output.toString(),
+    };
+    stdout.writeln('${protocolPrefix}HOOK_DONE ${jsonEncode(done)}');
+    await stdout.flush();
+    return errors.isEmpty;
+  }
 
   /// Tears down every active group from innermost back to [common], matching
   /// package:test's group-scoped `tearDownAll` lifecycle.
@@ -1347,21 +1388,13 @@ Future<void> _runWorker(
       final leaving = activeGroups.removeLast();
       final tearDownAll = leaving.tearDownAll;
       if (tearDownAll != null) {
-        final groupFile = worker == null ? _fileOf(leaving.path) : null;
-        if (groupFile != null) {
+        final groupFile = _fileOf(leaving.path)!;
+        if (worker == null) {
           await _announceTearDown(groupFile);
         }
-        // What a tearDownAll throws can miss its live test and reach the zone of
-        // the worker, see _runInZone.
-        final errors = _currentErrors = <String>[];
-        errors.addAll(await runLive(tearDownAll, leaving.path, StringBuffer()));
-        await Future<void>.delayed(Duration.zero);
-        _currentErrors = null;
-        if (groupFile != null) {
-          _reportTearDownErrors(groupFile, errors);
+        await runHook(tearDownAll, leaving.path, groupFile, setup: false);
+        if (worker == null) {
           _announceTornDown();
-        } else {
-          tearDownErrors.addAll(errors);
         }
         if (_tearingDown.contains(_fileOf(leaving.path))) {
           setUpAllDone.remove(leaving.group);
@@ -1399,6 +1432,7 @@ Future<void> _runWorker(
     }
     send('READY', {
       'pid': pid,
+      if (_locate) 'hooks': [...hookLocations, ..._engineHooks],
       'tests': [
         for (final t in tests)
           {
@@ -1499,17 +1533,15 @@ Future<void> _runWorker(
     }
     await leaveGroupsTo(common);
 
-    final output = StringBuffer();
-    final testStartUs = _profiling ? developer.Timeline.now : null;
-    final cpuStart = _threadCpuMicros();
-    final stopwatch = Stopwatch()..start();
-    final errors = _currentErrors = <String>[];
+    String? blockedBy;
+    for (final group in groups) {
+      blockedBy = failedSetups[group];
+      if (blockedBy != null) break;
+    }
     _initialSettings ??= flutterSettings?.call();
     _watchFonts();
     final setUpAllWatch = Stopwatch();
-    int? setUpAllStartUs;
-    int? setUpAllEndUs;
-    for (var i = common; i < groups.length; i++) {
+    for (var i = common; blockedBy == null && i < groups.length; i++) {
       final group = groups[i];
       final path = groups.sublist(0, i + 1);
       activeGroups.add((group: group, path: path, tearDownAll: group.tearDownAll));
@@ -1518,21 +1550,22 @@ Future<void> _runWorker(
       }
       final setUpAll = group.setUpAll;
       if (setUpAll != null) {
-        if (_profiling) {
-          setUpAllStartUs ??= developer.Timeline.now;
-        }
         setUpAllWatch.start();
-        errors.addAll(await runLive(setUpAll, path, output));
-        setUpAllWatch.stop();
-        if (_profiling) {
-          setUpAllEndUs = developer.Timeline.now;
+        if (!await runHook(setUpAll, path, file, setup: true)) {
+          blockedBy = failedSetups[group] = hookNames[setUpAll]!;
         }
+        setUpAllWatch.stop();
       }
     }
+    final output = StringBuffer();
+    final testStartUs = _profiling ? developer.Timeline.now : null;
+    final cpuStart = _threadCpuMicros();
+    final stopwatch = Stopwatch()..start();
+    final errors = _currentErrors = <String>[];
     skippedWhileRunning = false;
     final changedSettings = _changedSettings();
     _watchFonts();
-    if (errors.isEmpty) {
+    if (blockedBy == null) {
       errors.addAll(await runLive(test, groups, output));
     }
     // Failures the binding reports right after the test.
@@ -1549,7 +1582,7 @@ Future<void> _runWorker(
     }
     send('RESULT', {
       'index': index,
-      'ms': stopwatch.elapsedMilliseconds,
+      'ms': blockedBy == null ? stopwatch.elapsedMilliseconds : 0,
       if (cpuStart != null) 'cpuMs': (_threadCpuMicros()! - cpuStart) ~/ 1000,
       if (processCpuMicros != null) 'processCpuMs': processCpuMicros ~/ 1000,
       if (_profiling) 'at': DateTime.now().millisecondsSinceEpoch,
@@ -1557,11 +1590,8 @@ Future<void> _runWorker(
         'testName': test.name,
         'startUs': testStartUs,
         'endUs': testEndUs,
-        if (setUpAllStartUs != null && setUpAllEndUs != null) ...{
-          'setUpAllStartUs': setUpAllStartUs,
-          'setUpAllEndUs': setUpAllEndUs,
-        },
       },
+      if (blockedBy != null) 'blockedBy': blockedBy,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (hasTearDownAll) 'hasTearDownAll': true,
       if (autoClose) 'autoClosing': true,
@@ -1627,6 +1657,7 @@ Future<void> _runWorker(
           );
         }
         setUpAllDone.clear();
+        failedSetups.clear();
         activeGroups.clear();
         sendReady();
         continue;
@@ -1762,10 +1793,7 @@ Future<void> _runWorker(
   final drainId = activeCommands != null && _profiling && lookupPort != null
       ? developer.Service.getIsolateId(Isolate.current)
       : null;
-  send('BYE', {
-    if (drainId != null) 'isolateId': drainId,
-    if (tearDownErrors.isNotEmpty) 'tearDownErrors': tearDownErrors,
-  });
+  send('BYE', {if (drainId != null) 'isolateId': drainId});
   if (activeCommands != null || engineFile != null) {
     if (drainId != null) {
       // Keep this Flutter engine isolate alive until the host drains its CPU

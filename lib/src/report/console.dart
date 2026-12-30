@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/report/failure_logs.dart';
+import 'package:hottest/src/run/hooks.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -70,6 +71,7 @@ String overallStateText({
   int skipped = 0,
   int flaky = 0,
   int unloaded = 0,
+  int setUps = 0,
   int tearDowns = 0,
   bool noMatch = false,
 }) {
@@ -91,6 +93,7 @@ String overallStateText({
   }
   final parts = [
     if (total > 0 || unloaded == 0) state,
+    if (setUps > 0) '$setUps setUpAll failed',
     if (tearDowns > 0) '$tearDowns tearDownAll failed',
     if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
   ];
@@ -117,20 +120,32 @@ void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const 
 void _writeLink(String text) =>
     stdout.writeln(isInteractiveTerminal() ? text : text.replaceAll(RegExp(r'\x1B\[[0-9;]*m'), ''));
 
-/// Prints the errors of failed tearDownAlls, by file.
-///
-/// When [failureLogs] is provided (not in the long log), writes each failure
-/// to its own log file and prints only the compact link instead of dumping
-/// errors after the run.
-void reportTearDownFailures(Map<String, List<String>> failures, {FailureLogs? failureLogs}) {
-  for (final MapEntry(key: file, value: errors) in failures.entries) {
+/// Show one failure per hook even if per-test isolation ran it repeatedly.
+void reportHookFailures(
+  List<HookResult> failures,
+  List<Declaration> tests,
+  Map<int, TestResult> results, {
+  FailureLogs? failureLogs,
+}) {
+  for (final hook in failures) {
+    final file = hook.file;
+    final blocked = [
+      for (final MapEntry(key: i, value: result) in results.entries)
+        if (tests[i].file == file && result.blockedBy == hook.name) tests[i].testName,
+    ];
+    final note = blocked.isEmpty ? '' : ', ${blocked.length} ${blocked.length == 1 ? 'test' : 'tests'} not run';
+    final errors = [
+      ...hook.errors,
+      if (hook.output.isNotEmpty) hook.output.toString(),
+      for (final test in blocked) 'Not run: $test',
+    ];
     if (failureLogs != null) {
-      final path = failureLogs.writeTearDownFailure(testFile: file, errors: errors);
-      _writeLink('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "(tearDownAll)"${_logLine(path)}');
+      final path = failureLogs.writeHookFailure(testFile: file, name: hook.name, errors: errors);
+      _writeLink('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "${hook.name}"$note${_logLine(path)}');
       continue;
     }
     stdout
-      ..writeln('\n✗ $file "(tearDownAll)"')
+      ..writeln('\n✗ $file "${hook.name}" (${hook.duration.inMilliseconds}ms)$note')
       ..writeln(errors.join('\n').trim());
   }
 }

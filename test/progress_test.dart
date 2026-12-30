@@ -509,7 +509,7 @@ void main() {
         filter: filter,
         selectsTags: selectsTags,
         outcomes: {for (final (i, outcome) in outcomes.values.indexed) keys[i]: outcome},
-        failedTearDowns: failedTearDowns,
+        failedHooks: {for (final file in failedTearDowns) (file: file, name: '(tearDownAll)', setup: false)},
         unloadedFiles: unloadedFiles,
       );
     }

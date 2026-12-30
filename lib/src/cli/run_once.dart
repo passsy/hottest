@@ -30,7 +30,6 @@ import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/saved_results.dart';
 import 'package:hottest/src/run/worker_pool.dart';
-import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 /// The exit code of `dart test` and `flutter test` when no test ran.
@@ -374,10 +373,16 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     reportFailures(pool.declarations, results, flutter: sdk.isFlutter);
   }
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
-  final tearDownFailures = takeTearDownFailures();
-  reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
+  final suiteHooks = pool.hooks.take();
+  final failures = suiteHooks.where((h) => h.failed).toList();
+  reportHookFailures(failures, pool.declarations, results, failureLogs: failureLogs);
   final crashed = reportTearDownCrashes(failureLogs: failureLogs);
-  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed, ...pool.crashRetriedFiles};
+  final uncertain = {
+    ...broken.keys,
+    ...suiteHooks.where((h) => h.failed || h.flaky).map((h) => h.file),
+    ...crashed,
+    ...pool.crashRetriedFiles,
+  };
   plain?.finish(
     declarations: pool.declarations,
     selected: selectTests(pool.declarations, options.name, files: null, options: options),
@@ -400,10 +405,10 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     results,
     broken,
     flutter: sdk.isFlutter,
-    tearDownFailures: tearDownFailures,
+    hooks: suiteHooks,
+    hookLocations: pool.hookLocations,
   );
-  final failed =
-      results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length + tearDownFailures.length;
+  final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length + failures.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
@@ -411,7 +416,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
   // Not when only --name or the shard leaves nothing to run. A test file that
   // --skip-unchanged left out has matching tests.
   final tagsLeaveNone = options.selectsTags && pool.declarations.isEmpty && unchanged.files.isEmpty && failed == 0;
-  final passed = results.length + broken.length + tearDownFailures.length - failed - flaky - skipped;
+  final passed = results.length + broken.length + failures.length - failed - flaky - skipped;
   final summary = summaryLine(
     passed: passed,
     failed: failed,
@@ -427,10 +432,11 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     final reused = unchanged.files.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
     final state = overallStateText(
       passed: passed + unchanged.passed,
-      failed: failed - broken.length - tearDownFailures.length,
+      failed: failed - broken.length - failures.length,
       skipped: skipped + unchanged.skipped,
       flaky: flaky,
-      tearDowns: tearDownFailures.length,
+      setUps: failures.where((h) => h.setup).length,
+      tearDowns: failures.where((h) => !h.setup).length,
       noMatch: options.name != null,
       unloaded: broken.length,
     );
@@ -466,6 +472,13 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
       stdout.writeln('  ${e.key.padRight(18)} ${e.value}ms');
     }
     stdout.writeln('  ${'sum of test time'.padRight(18)} ${testMs}ms');
+    for (final setup in [true, false]) {
+      final times = suiteHooks.where((h) => h.setup == setup);
+      if (times.isEmpty) continue;
+      final duration = times.fold(Duration.zero, (sum, h) => sum + h.duration);
+      final label = setup ? 'sum of setUpAll' : 'sum of tearDownAll';
+      stdout.writeln('  ${label.padRight(18)} ${duration.inMilliseconds}ms');
+    }
     final cpuMs = results.values.fold<int>(0, (sum, r) => sum + (r.cpuMs ?? 0));
     if (cpuMs > 0) {
       final testsMs = phases['tests'] ?? 0;

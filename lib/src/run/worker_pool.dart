@@ -18,6 +18,7 @@ import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/history.dart';
+import 'package:hottest/src/run/hooks.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
@@ -116,6 +117,9 @@ class WorkerPool {
   List<Declaration> declarations = const [];
 
   List<String> get _names => [for (final it in declarations) it.name];
+
+  final hooks = HookResults();
+  final HookLocations hookLocations = {};
 
   /// The tests by name with where they are declared, see [_locate].
   Future<Map<(String, String), Declaration>>? _located;
@@ -252,7 +256,9 @@ class WorkerPool {
       for (final chunk in chunks)
         Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, chunk, locate: true).then((locating) async {
           try {
-            return (await locating.ready).tests;
+            final tests = (await locating.ready).tests;
+            hookLocations.addAll(locating.hookLocations);
+            return tests;
           } finally {
             await locating.exit();
           }
@@ -290,6 +296,25 @@ class WorkerPool {
   /// declares a file when it gets its first test of it.
   Future<Worker> _spawn({Set<String> shard = const {}}) async {
     final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
+    worker.hooks = hooks;
+    if (timelineClock case final clock?) {
+      worker.onHook = (hook, elapsed, failed) {
+        final end = clock.elapsedMicroseconds;
+        timeline.add(
+          TestTimelineEntry(
+            name: '${hook.file} ${hook.name}',
+            file: hook.file,
+            worker: worker.id.value,
+            hook: true,
+            startMs: max(0, end - elapsed.inMicroseconds) / 1000,
+            endMs: end / 1000,
+            ms: elapsed.inMilliseconds,
+            cpuMs: null,
+            outcome: failed ? 'failed' : 'passed',
+          ),
+        );
+      };
+    }
     _allWorkers.add(worker);
     return worker;
   }
@@ -627,6 +652,10 @@ class WorkerPool {
     final retryWorkers = <Worker>[];
     // Tests that crashed their worker once, see driveSlot.
     final crashRetried = <int>{};
+    // Finish the file (including unaffected siblings) before retrying only
+    // the blocked tests together in a fresh engine. Never retry a hook alone.
+    final blocked = <String, Map<int, String>>{};
+    final retryingSetup = <String>{};
     final totalMemoryBytes = _sdk.isFlutter ? availableMemoryBytes() : null;
 
     // Whether [worker] has to make room before it runs more engines, see
@@ -836,6 +865,7 @@ class WorkerPool {
           worker.enginesSpawned += isolation == Isolation.test ? batch.length : (worker.lastFile == batchFile ? 0 : 1);
           final fileBefore = worker.lastFile;
           worker.lastFile = batchFile;
+          worker.progress = progress;
           final pending = worker.runBatch(batch.map(_address).toList());
           var hung = false;
           // Its engine ended without telling which fonts it loaded, so the rest
@@ -848,18 +878,32 @@ class WorkerPool {
               final index = batch[i];
               final (file, name) = (declarations[index].file, declarations[index].testName);
               live?.timeline?.start(slot);
-              progress.started(worker.id, file, name, expected: expected(index));
-              final spanStartUs = timelineClock?.elapsedMicroseconds;
+              int? spanStartUs;
+              void started() {
+                spanStartUs = timelineClock?.elapsedMicroseconds;
+                progress.started(worker.id, file, name, expected: expected(index));
+              }
+
               final roundTrip = Stopwatch()..start();
+              var timedOutTearDown = false;
               TestResult onHung(Duration limit) {
                 hung = true;
+                final hook = worker.recordHookTimeout();
+                if (hook != null) {
+                  timedOutTearDown = !hook.setup;
+                  return TestResult(0, const [], null, blockedBy: hook.setup ? hook.name : null);
+                }
                 return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
               }
 
               final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(index));
-              final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
+              final result = await worker.waitForPhase(
+                pending[i],
+                hardLimit(declarations[index].timeoutMs, maxLimit: maxLimit),
+                onHung,
+                resume: started,
+              );
               final spanEndUs = timelineClock?.elapsedMicroseconds;
-              final timedOutTearDown = hung && worker.recordTearDownTimeout();
               if (result.notRun || worker.isKilled || timedOutTearDown) {
                 // An earlier tearDownAll can keep this test from starting.
                 // Run these tests in a replacement worker, or in the next
@@ -889,7 +933,21 @@ class WorkerPool {
                   break;
                 }
               }
-              if (spanStartUs != null && spanEndUs != null) {
+              if (isolation == Isolation.file && !retryingSetup.contains(file) && result.blockedBy != null && !hung) {
+                (blocked[file] ??= {})[index] = result.blockedBy!;
+                live?.timeline?.cancel(slot);
+                progress.stopped(worker.id);
+                continue;
+              }
+              final setup = blocked[file]?[index];
+              if (setup != null && result.blockedBy == null && !result.infraFailure) {
+                final hook = hooks.get(file, setup, setup: true);
+                if (!hook.flaky) {
+                  hook.flaky = true;
+                  progress.message('⚠ $file "$setup" passed on recheck (flaky)');
+                }
+              }
+              if (spanStartUs case final start? when spanEndUs != null) {
                 Map<String, Object>? schedule;
                 if (decision != null) {
                   final estimate = expectedMs(index);
@@ -909,7 +967,7 @@ class WorkerPool {
                     file: file,
                     worker: worker.id.value,
                     schedule: schedule,
-                    startMs: spanStartUs / 1000,
+                    startMs: start / 1000,
                     endMs: spanEndUs / 1000,
                     ms: result.ms,
                     cpuMs: result.cpuMs,
@@ -960,6 +1018,16 @@ class WorkerPool {
             }
           } finally {
             windows?.endFile(batchFile);
+          }
+          final deferred = blocked[batchFile];
+          if (deferred != null &&
+              batch.last == byFile[batchFile]!.last &&
+              (deferred.containsKey(batch.last) || results.containsKey(batch.last)) &&
+              retryingSetup.add(batchFile)) {
+            scheduler.giveBack(deferred.keys.toList());
+            if (!hung && !worker.hasExited && !worker.isKilled) {
+              await closeFileEngine(slot);
+            }
           }
           final isGone = worker.hasExited || worker.isKilled;
           if (!hung && !engineEnded && !isGone) {
@@ -1199,11 +1267,10 @@ class WorkerPool {
           windows?.startFile(file);
           try {
             final running = worker.runBatch([_address(index)]).single;
-            return await untilHung(
+            return await worker.waitForPhase(
               running,
-              declarations[index].timeoutMs,
+              hardLimit(declarations[index].timeoutMs, maxLimit: rerunLimit(_historyTimingMs(index))),
               (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true),
-              maxLimit: rerunLimit(_historyTimingMs(index)),
             );
           } finally {
             windows?.endFile(file);
@@ -1574,7 +1641,7 @@ class WorkerPool {
       (ranPositions[file] ??= {}).add(position);
       // Under per-test isolation every test pays its own setUpAll; under file
       // isolation setUpAll runs once per file and worker.
-      final ms = _options.isolatePerTest ? result.ms : result.ms - result.setUpAllMs;
+      final ms = result.ms + (_options.isolatePerTest ? result.setUpAllMs : 0);
       if (result.outcome == TestOutcome.failed) {
         (failedMs[file] ??= {})[position] = result.infraFailure ? null : max(0, ms);
         continue;

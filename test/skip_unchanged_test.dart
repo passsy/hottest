@@ -93,6 +93,40 @@ void main() => test('temp', () {
     expect(next.stdout, contains('nothing to run'), reason: next.combined);
   });
 
+  test('a setUpAll timeout blocks its tests and invalidates the file', () async {
+    final fixture = await _fixture();
+    const file = 'test/timeout_setup_test.dart';
+    fixture.write(file, '''
+@Timeout(Duration(milliseconds: 100))
+library;
+
+import 'dart:async';
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() async {
+    if (Platform.environment.containsKey('HANG_SETUP')) await Completer<void>().future;
+  });
+  test('first', () {});
+  test('second', () {});
+}
+''');
+    const args = ['--workers=1', '--skip-unchanged'];
+    final run = await fixture.run(args, extraEnvironment: {'HANG_SETUP': '1'});
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.stdout, contains('timed out'), reason: run.combined);
+    expect(run.stdout, contains('2 tests not run'));
+    expect(run.tests, {
+      '(setUpAll)': failed,
+      'first': (result: 'success', skipped: true),
+      'second': (result: 'success', skipped: true),
+    });
+    final repaired = await fixture.run(args);
+    expect(repaired.tests, {'first': passed, 'second': passed}, reason: repaired.combined);
+    expect((await fixture.run(args)).stdout, contains('nothing to run'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
   test('a failing tearDownAll fails again after the test passed', () async {
     final fixture = await _fixture();
     fixture.write('test/cleanup_test.dart', '''

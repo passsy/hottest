@@ -13,9 +13,11 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/run/file_reads.dart';
+import 'package:hottest/src/run/hooks.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/process_tree.dart';
 import 'package:hottest/src/run/result.dart';
+import 'package:hottest/src/run/timeouts.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
@@ -29,18 +31,6 @@ typedef TearDownCrash = ({String file, int exitCode, String log});
 /// The tearDownAll crashes of all workers not reported yet, see
 /// `reportTearDownCrashes`.
 final List<TearDownCrash> tearDownCrashes = [];
-
-/// The tearDownAll failures of each file since the last
-/// `takeTearDownFailures`, once each: a rerun or --isolation=test runs a
-/// tearDownAll again.
-final Map<String, Set<String>> _tearDownFailures = {};
-
-/// Returns and forgets the files whose tearDownAll failed, with the errors.
-Map<String, List<String>> takeTearDownFailures() {
-  final failures = {for (final MapEntry(:key, :value) in _tearDownFailures.entries) key: value.toList()};
-  _tearDownFailures.clear();
-  return failures;
-}
 
 class Worker {
   Worker._(this.id, this._process, Set<String>? files, {bool customProfilePeriod = false})
@@ -85,6 +75,14 @@ class Worker {
       // Exited in the tearDownAll of a file, after the results of its
       // tests: they stand. The tests still waiting never started.
       final tearingDown = _killed ? null : _tearingDown;
+      final setup = _killed || _hook?.setup != true ? null : _hook;
+      if (setup != null) {
+        setup.errors.add('worker $id exited with $code during setUpAll');
+        setup.duration += _hookWatch.elapsed;
+        if (_pending.isNotEmpty) {
+          _pending.removeFirst().complete(TestResult(0, const [], null, blockedBy: setup.name, infraFailure: true));
+        }
+      }
       if (tearingDown != null) {
         tearDownCrashes.add((file: tearingDown, exitCode: code, log: _log.toString()));
       }
@@ -244,14 +242,74 @@ class Worker {
   bool get isKilled => _killed;
   bool _killed = false;
 
-  /// Records a timeout only if the worker announced an unfinished tearDownAll.
-  bool recordTearDownTimeout() {
-    final file = _tearingDown;
-    if (file == null || isRechecking || _killed || _quitting || _exited) {
-      return false;
+  HookResults hooks = HookResults();
+  void Function(HookResult hook, Duration elapsed, bool failed)? onHook;
+  HookResult? _hook;
+  Duration? _hookLimit;
+  final _hookWatch = Stopwatch();
+  void Function()? _phaseChanged;
+  Progress? progress;
+
+  // A test, a group hook and closing an engine each have their own budget.
+  // A hook can start while waiting for either a RESULT or an engine to exit.
+  Future<T> waitForPhase<T>(
+    Future<T> result,
+    Duration? limit,
+    FutureOr<T> Function(Duration) onTimeout, {
+    void Function()? resume,
+  }) async {
+    final done = Completer<T>();
+    unawaited(
+      result.then(
+        (value) {
+          if (!done.isCompleted) done.complete(value);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!done.isCompleted) done.completeError(error, stack);
+        },
+      ),
+    );
+    Timer? timer;
+    void restart() {
+      timer?.cancel();
+      final hook = _hook;
+      if (hook != null) {
+        progress?.busy(id, hook.file, hook.name);
+      } else {
+        resume?.call();
+      }
+      final budget = hook != null ? _hookLimit : limit;
+      if (budget != null) {
+        timer = Timer(budget, () {
+          if (!done.isCompleted) done.complete(Future.sync(() => onTimeout(budget)));
+        });
+      }
     }
-    (_tearDownFailures[file] ??= {}).add('tearDownAll timed out');
-    return true;
+
+    _phaseChanged = restart;
+    restart();
+    try {
+      return await done.future;
+    } finally {
+      timer?.cancel();
+      _phaseChanged = null;
+    }
+  }
+
+  /// A timeout during setup blocks the pending test. During teardown it
+  /// belongs to the previous group and the pending test still needs to run.
+  HookResult? recordHookTimeout() {
+    if (_killed || _quitting || _exited) return null;
+    final hook = _hook;
+    if (hook != null) {
+      hook.duration += _hookWatch.elapsed;
+      if (!isRechecking) onHook?.call(hook, _hookWatch.elapsed, true);
+      hook.errors.add(hook.setup ? 'setUpAll timed out' : 'tearDownAll timed out');
+      return hook;
+    }
+    final file = _tearingDown;
+    if (file == null || isRechecking) return null;
+    return hooks.get(file, '(tearDownAll)', setup: false)..errors.add('tearDownAll timed out');
   }
 
   /// Closes the worker's current file engine or isolate so its tearDownAll
@@ -270,16 +328,13 @@ class Worker {
     final closed = _engineClosed = Completer<void>();
     _process.stdin.writeln('CLOSE_ENGINE');
     var timedOut = false;
-    await closed.future.timeout(
-      timeout,
-      onTimeout: () async {
-        timedOut = true;
-        _engineClosed = null;
-        recordTearDownTimeout();
-        await beforeKill?.call();
-        await kill();
-      },
-    );
+    await waitForPhase(closed.future, timeout, (_) async {
+      timedOut = true;
+      _engineClosed = null;
+      recordHookTimeout();
+      await beforeKill?.call();
+      await kill();
+    });
     lastFile = null;
     return !timedOut;
   }
@@ -298,6 +353,8 @@ class Worker {
   /// CPU samples and timeline slices collected for this worker when
   /// `HOTTEST_PROFILE` is set, available after [exit] completes.
   PerfettoWorkerTrace? get perfettoTrace => _perfettoTrace;
+
+  final HookLocations hookLocations = {};
 
   Future<Declared> get ready => _ready.future;
 
@@ -403,6 +460,13 @@ class Worker {
       case 'READY':
         final map = payload as Map;
         _vmPid = map['pid'] as int?;
+        for (final hook in ((map['hooks'] as List?) ?? const []).cast<Map<String, dynamic>>()) {
+          hookLocations[(hook['file'] as String, hook['name'] as String)] = (
+            url: hook['url'] as String?,
+            line: hook['line'] as int?,
+            column: hook['column'] as int?,
+          );
+        }
         final declarations = [
           for (final test in (map['tests'] as List).cast<Map>())
             (
@@ -429,22 +493,43 @@ class Worker {
           _isReady = true;
           _ready.complete(declared);
         }
+      case 'HOOK_START':
+        final map = payload as Map;
+        final file = map['file'] as String;
+        final name = map['name'] as String;
+        final setup = map['setup'] == true;
+        _hook = isRechecking ? HookResult(file, name, setup: setup) : hooks.get(file, name, setup: setup);
+        _hookLimit = hardLimit(map['timeoutMs'] as int?) ?? const Duration(seconds: 60);
+        _hookWatch
+          ..reset()
+          ..start();
+        _phaseChanged?.call();
+      case 'HOOK_DONE':
+        final hook = _hook;
+        if (hook == null) break;
+        final map = payload as Map;
+        final start = map['startUs'] as int;
+        final end = map['endUs'] as int;
+        final elapsed = Duration(microseconds: end - start);
+        final errors = (map['errors'] as List).cast<String>();
+        hook.duration += elapsed;
+        hook.errors.addAll(errors);
+        if (!isRechecking) onHook?.call(hook, elapsed, errors.isNotEmpty);
+        if (map['output'] case final String output) hook.output.write(output);
+        if (profileDirectory != null) {
+          (_openFileSlice?.children ?? _slices).add(
+            PerfettoSlice(name: hook.name, startNs: start * 1000, endNs: end * 1000),
+          );
+        }
+        _hook = null;
+        progress?.stopped(id);
+        _phaseChanged?.call();
       case 'RESULT':
         final map = payload as Map;
         if (profileDirectory != null && map['startUs'] is int && map['endUs'] is int) {
           final startNs = (map['startUs']! as int) * 1000;
           final endNs = (map['endUs']! as int) * 1000;
-          final setUpStart = map['setUpAllStartUs'] is int ? (map['setUpAllStartUs']! as int) * 1000 : null;
-          final setUpEnd = map['setUpAllEndUs'] is int ? (map['setUpAllEndUs']! as int) * 1000 : null;
-          final testSlice = PerfettoSlice(
-            name: (map['testName'] as String?) ?? 'test',
-            startNs: startNs,
-            endNs: endNs,
-            children: [
-              if (setUpStart != null && setUpEnd != null)
-                PerfettoSlice(name: 'setUpAll', startNs: setUpStart, endNs: setUpEnd),
-            ],
-          );
+          final testSlice = PerfettoSlice(name: (map['testName'] as String?) ?? 'test', startNs: startNs, endNs: endNs);
           final open = _openFileSlice;
           if (open != null) {
             open.children.add(testSlice);
@@ -461,6 +546,7 @@ class Worker {
             (map['errors'] as List).cast<String>(),
             map['output'] as String?,
             skipped: map['skipped'] == true,
+            blockedBy: map['blockedBy'] as String?,
             ranAlone: map['ranAlone'] == true,
             infraFailure: map['infraFailure'] == true,
             notRun: map['notRun'] == true,
@@ -508,11 +594,6 @@ class Worker {
       case 'TEARING_DOWN':
         final file = _tearingDown = (payload as Map)['file'] as String;
         windows?.startFile(file);
-      case 'TEARDOWN_FAILED':
-        if (!isRechecking) {
-          final map = payload as Map;
-          (_tearDownFailures[map['file'] as String] ??= {}).addAll((map['errors'] as List).cast<String>());
-        }
       case 'TORN_DOWN':
         if (_tearingDown case final file?) {
           windows?.endFile(file);
@@ -570,8 +651,11 @@ class Worker {
       return;
     }
     _openFileSlice = null;
-    if (closeStartNs != null && closeEndNs != null && closeEndNs > closeStartNs) {
-      open.children.add(PerfettoSlice(name: 'tearDownAll & close', startNs: closeStartNs, endNs: closeEndNs));
+    if (closeStartNs != null &&
+        closeEndNs != null &&
+        closeEndNs > closeStartNs &&
+        (open.children.isEmpty || open.children.last.endNs <= closeStartNs)) {
+      open.children.add(PerfettoSlice(name: 'close', startNs: closeStartNs, endNs: closeEndNs));
     }
     var endNs = closeEndNs ?? open.spawnEndNs;
     for (final child in open.children) {
@@ -765,13 +849,10 @@ class Worker {
       _perfettoTrace = profiler.workerTrace;
     }
     _process.stdin.writeln('EXIT');
-    await _bye.future.timeout(
-      const Duration(seconds: 10),
-      onTimeout: () {
-        recordTearDownTimeout();
-        return kill();
-      },
-    );
+    await waitForPhase(_bye.future, const Duration(seconds: 10), (_) {
+      recordHookTimeout();
+      return kill();
+    });
     await profiler?.close();
     await _disposeService();
     // Wait for the OS process to finish exiting so open file and cwd handles
