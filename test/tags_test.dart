@@ -93,6 +93,13 @@ void main() => test('fast', () {});
       await watch.quit();
     });
 
+    test('show no matching tests in an interactive --watch', testOn: 'posix', () async {
+      final fixture = await createFixture();
+      final watch = await fixture.watch(['--tags=slwo'], inTerminal: true);
+      expect(await watch.next('(filter: all)'), contains('  => no matching tests'));
+      await watch.quit();
+    });
+
     test('exit 0 with --skip-unchanged when the matching tests passed before', () async {
       final fixture = await createFixture();
       final args = ['--tags=fast', '--skip-unchanged'];

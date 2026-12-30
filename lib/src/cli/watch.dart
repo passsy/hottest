@@ -870,7 +870,9 @@ Future<({String? filter, bool restart})> _watchSession(
     final codeNote = isOldCode ? '  (old code, the last change does not compile)' : '';
     final end = '$summary$scope$note$codeNote$shownFilter';
     if (!isLog) {
-      prompt.log(end);
+      // Nothing else on the line shows that a mistyped tag matches no test.
+      final isEmptyByTags = options.selectsTags && names.isEmpty && !isOldCode;
+      prompt.log(isEmptyByTags ? '$end${overallState()}' : end);
     }
 
     failedTests
