@@ -8,7 +8,7 @@ import 'package:hottest/src/project/paths.dart';
 ///
 /// Such a watch ends with its directory. Nothing reports then that another one
 /// takes its place, nor that a directory above it moves. So this also watches
-/// the directories on the way to each one, from the closest of [roots] down.
+/// the directories on the way to each one, from the outermost of [roots] down.
 class DirectoryWatches {
   DirectoryWatches({required this.roots, required this.onEvent, required this.onReplaced, required this.onError});
 
@@ -45,9 +45,8 @@ class DirectoryWatches {
   Future<void> cancel() async {
     final subscriptions = [..._subscriptions.values];
     _subscriptions.clear();
-    for (final subscription in subscriptions) {
-      await subscription.cancel();
-    }
+    // All at once, an event in between would watch again.
+    await Future.wait([for (final subscription in subscriptions) subscription.cancel()]);
   }
 
   void _watchWithParents(String directory) {
@@ -96,6 +95,7 @@ class DirectoryWatches {
         // Again it would fail again. Otherwise the directory was deleted or
         // moved, which nothing else reports for a root.
         if (!isFailed) {
+          _forget(directory);
           _replaced(directory);
         }
       },
