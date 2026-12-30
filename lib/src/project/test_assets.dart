@@ -99,6 +99,22 @@ List<String> _neighbors(String directory) {
   return names..sort();
 }
 
+// The same pattern as in Flutter, which also takes a name like `icons2x`.
+final _variantDirectory = RegExp(r'\d+(\.\d*)?x$');
+
+/// [directories] of assets, and the resolution folders in them such as `2.0x`.
+/// One without a variant so far has no entry in the bundle.
+Set<String> withVariantDirectories(Iterable<String> directories) {
+  final variants = [
+    for (final directory in directories)
+      if (Directory(directory).existsSync())
+        for (final it in Directory(directory).listSync().whereType<Directory>())
+          if (_variantDirectory.hasMatch(it.path)) it.path,
+  ];
+  // A directory lists its entries in no particular order.
+  return {...directories, ...variants..sort()};
+}
+
 // An empty asset directory has no entry in the bundle yet.
 Iterable<String> _declaredDirectories(File pubspec) sync* {
   if (!pubspec.existsSync()) {
@@ -128,7 +144,10 @@ String assetFingerprint(AssetPackages packages) => _fingerprint(packages, assetS
 String _fingerprint(AssetPackages packages, List<String> assets) => [
   _declarations(packages),
   for (final path in assets) '$path:${fileStamp(File(path))}',
-  for (final directory in {...packages.declaredDirectories, for (final path in assets) File(path).absolute.parent.path})
+  for (final directory in withVariantDirectories({
+    ...packages.declaredDirectories,
+    for (final path in assets) File(path).absolute.parent.path,
+  }))
     if (Directory(directory).existsSync()) ..._neighbors(directory) else '$directory:missing',
 ].join('\n');
 
@@ -158,7 +177,7 @@ String? _afterBundle(AssetPackages packages, List<String> previous, String befor
   if (fileStamp(File('.')) == rootStamp) {
     watched.add(Directory.current.path);
   }
-  for (final directory in directories.difference(watched)) {
+  for (final directory in withVariantDirectories(directories).difference(watched)) {
     if (recent(Directory(directory))) {
       return null;
     }
