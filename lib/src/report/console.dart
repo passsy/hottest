@@ -168,17 +168,11 @@ Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
   return byFile.keys.toSet();
 }
 
-/// The file and the rest of a test's name, which starts with the file.
-(String, String) splitTestName(String name) {
-  final space = name.indexOf(' ');
-  return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));
-}
-
 /// Returns a warning when a single file dominated a multi-file file-isolation
 /// run while other workers sat idle, suggesting splitting the file (or using
 /// `--isolation=test`) to save execution time. Returns null otherwise.
 String? slowFileWarning({
-  required List<String> names,
+  required List<Declaration> declarations,
   required Map<int, TestResult> results,
   required int testsPhaseMs,
   required int workers,
@@ -192,7 +186,7 @@ String? slowFileWarning({
     if (result.skipped) {
       continue;
     }
-    final file = splitTestName(names[index]).$1;
+    final file = declarations[index].file;
     final prev = byFile[file];
     byFile[file] = (tests: (prev?.tests ?? 0) + 1, ms: (prev?.ms ?? 0) + result.ms);
     totalTestMs += result.ms;

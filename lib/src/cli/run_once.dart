@@ -443,7 +443,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     }
   } else {
     final warning = slowFileWarning(
-      names: names,
+      declarations: pool.declarations,
       results: results,
       testsPhaseMs: phases['tests'] ?? 0,
       workers: pool.workersUsed,
