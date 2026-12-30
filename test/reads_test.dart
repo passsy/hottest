@@ -95,6 +95,22 @@ void main() {
       return recorder.canReuse;
     }
 
+    test('naming a missing file does not call the directory override', () {
+      final (root, temp) = directories();
+      final recorder = ReadRecorder([root]);
+      final previous = IOOverrides.current;
+      IOOverrides.global = recorder;
+      try {
+        IOOverrides.runZoned(
+          () => File('$temp/missing.txt'),
+          createDirectory: (_) => throw StateError('unexpected directory'),
+        );
+      } finally {
+        IOOverrides.global = previous;
+      }
+      expect(recorder.canReuse, isTrue);
+    });
+
     test('rule out reuse when a symlink leads into the project', () {
       final (root, temp) = directories();
       Link('$temp/project').createSync(root);

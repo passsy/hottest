@@ -2125,7 +2125,7 @@ final class ReadRecorder extends IOOverrides {
           return true;
         }
       }
-      final parent = super.createFile(file.parent.path);
+      final parent = super.createFile(FileSystemEntity.parentOf(file.path));
       if (parent.path == file.path) {
         return false;
       }
