@@ -12,6 +12,7 @@
 - The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
 - Fixed `--tags` and `--exclude-tags` being ignored in Dart projects ([#92](https://github.com/passsy/hottest/issues/92)).
 - `--isolation=test` runs `main()` of a test file once per test instead of twice with `--tags`, `--exclude-tags`, `@TestOn`, or `test_on` or `tags` in `dart_test.yaml` ([#110](https://github.com/passsy/hottest/issues/110)).
+  This also fixes Flutter tests that failed there because `main()` tried to create its own binding twice.
 
 ## 0.4.0
 
