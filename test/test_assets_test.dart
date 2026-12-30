@@ -134,6 +134,19 @@ void main() {
     expect(bundledFingerprint(), isEmpty);
   });
 
+  _assetTest('a variant added and removed during a rebuild leaves no fingerprint', (packages) async {
+    _write('assets/logo.png');
+    _write('$testAssetsDirectory/assets/logo.png');
+    Directory('assets/2.0x').createSync();
+    await Future<void>.delayed(fileTimeLag + const Duration(milliseconds: 50));
+    const variant = 'assets/2.0x/logo.png';
+    final sdk = _flutter([variant, '$testAssetsDirectory/$variant'], delete: variant);
+    expect(await ensureTestAssets(sdk, packages), isTrue);
+    expect(File(variant).existsSync(), isFalse);
+    expect(File('$testAssetsDirectory/$variant').existsSync(), isTrue);
+    expect(bundledFingerprint(), isEmpty);
+  });
+
   _assetTest('asks Flutter to bundle again when a path package asset is replaced by an older file', (packages) async {
     final source = File(_write('../kit/images/data.txt'));
     _write('$testAssetsDirectory/packages/kit/images/data.txt');
@@ -196,10 +209,11 @@ void main() {
   });
 }
 
-Sdk _flutter(List<String> writes) {
+Sdk _flutter(List<String> writes, {String? delete}) {
   return _flutterScript([
     for (final path in ['$testAssetsDirectory/AssetManifest.bin', ...writes])
       'echo changed > "${(File(path)..parent.createSync(recursive: true)).path}"',
+    if (delete != null) '${Platform.isWindows ? 'del' : 'rm'} "${File(delete).absolute.path}"',
     'echo Does not exist',
   ]);
 }

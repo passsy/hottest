@@ -172,7 +172,7 @@ String? _afterBundle(AssetPackages packages, List<String> previous, String befor
       return null;
     }
   }
-  final watched = withVariantDirectories({for (final path in previous) File(path).absolute.parent.path});
+  final watched = {for (final path in previous) File(path).absolute.parent.path};
   // Creating build/ just before the first bundle makes the root recent.
   if (fileStamp(File('.')) == rootStamp) {
     watched.add(Directory.current.path);
