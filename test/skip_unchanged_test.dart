@@ -239,6 +239,33 @@ void main() => test('plain', () async {
     expect(next.stdout, contains('plain failure'));
   });
 
+  test('a plain run that crashes once invalidates the pass of only that file', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/crash_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('crash', () {
+  final marker = Platform.environment['CRASH_ONCE'];
+  if (marker != null && !File(marker).existsSync()) {
+    File(marker).createSync();
+    exit(3);
+  }
+});
+''')
+      ..write('test/ok_test.dart', _pass);
+    const isolation = '--isolation=test';
+    expect((await _run(fixture, [isolation])).exitCode, 0);
+    expect((await _run(fixture, [isolation])).stdout, contains('nothing to run'));
+    final marker = File('${fixture.root}/crashed');
+    final plain = await fixture.run([isolation], extraEnvironment: {'CRASH_ONCE': marker.path});
+    expect(plain.tests, {'crash': passed, 'ok': passed}, reason: plain.combined);
+    expect(marker.existsSync(), isTrue);
+    final next = await _run(fixture, [isolation]);
+    expect(next.tests, {'crash': passed}, reason: next.combined);
+  });
+
   test('a pass with a filter never clears an order-dependent failure', () async {
     final fixture = await _fixture();
     fixture.write('test/it_test.dart', '''

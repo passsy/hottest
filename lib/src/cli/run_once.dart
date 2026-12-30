@@ -374,7 +374,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
   final crashed = reportTearDownCrashes(failureLogs: failureLogs);
-  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed};
+  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed, ...pool.crashRetriedFiles};
   plain?.finish(
     declarations: pool.declarations,
     selected: selectTests(pool.declarations, options.name, files: null, options: options),
