@@ -495,6 +495,7 @@ void main() {
       Map<String, TestOutcome> outcomes, {
       List<String>? names,
       String? filter,
+      bool selectsTags = false,
       Set<String> failedTearDowns = const {},
       int unloadedFiles = 0,
     }) {
@@ -506,6 +507,7 @@ void main() {
       return formatWatchOverallState(
         tests: tests,
         filter: filter,
+        selectsTags: selectsTags,
         outcomes: {for (final (i, outcome) in outcomes.values.indexed) keys[i]: outcome},
         failedTearDowns: failedTearDowns,
         unloadedFiles: unloadedFiles,
@@ -521,6 +523,7 @@ void main() {
     expect(state(one, failedTearDowns: {'a_test.dart', 'b_test.dart'}), '  => 1 test fails, 1 tearDownAll failed');
     expect(state(passed, unloadedFiles: 1), '  => all 2 tests pass, 1 test file does not load');
     expect(state({}), '  => no tests');
+    expect(state({}, selectsTags: true), '  => no matching tests');
     expect(state({}, unloadedFiles: 2), '  => 2 test files do not load');
     expect(state(passed, names: [...passed.keys, 'b_test.dart 1']), isEmpty);
     // The position of the second one is 1, which is not in its name.
