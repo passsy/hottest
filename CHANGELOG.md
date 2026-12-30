@@ -5,6 +5,7 @@
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
+- The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
 - Fixed `--tags` and `--exclude-tags` being ignored in Dart projects ([#92](https://github.com/passsy/hottest/issues/92)).
 
 ## 0.4.0
