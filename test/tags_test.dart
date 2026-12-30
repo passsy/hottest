@@ -72,7 +72,7 @@ void main() => test('fast', () {});
       expect(excluded.stderr, contains('no test is left with --exclude-tags="fast"'));
     });
 
-    test('exit 79 in every shard, but a shard without a matching test exits 0', () async {
+    test('exit 79 in every shard, but exit 0 when only the shard or --name leaves no tests', () async {
       final fixture = await createFixture();
       final noMatch = await fixture.run(['--tags=slwo', '--total-shards=2', '--shard-index=1']);
       expect(noMatch.exitCode, 79, reason: noMatch.combined);
@@ -80,6 +80,17 @@ void main() => test('fast', () {});
       final emptyShard = await fixture.run(['--tags=fast', '--total-shards=2', '--shard-index=1']);
       expect(emptyShard.tests, isEmpty, reason: emptyShard.combined);
       expect(emptyShard.exitCode, 0, reason: emptyShard.combined);
+
+      final missingName = await fixture.run(['--tags=fast', '--name=missing']);
+      expect(missingName.tests, isEmpty, reason: missingName.combined);
+      expect(missingName.exitCode, 0, reason: missingName.combined);
+    });
+
+    test('show no matching tests in the --watch summary', () async {
+      final fixture = await createFixture();
+      final watch = await fixture.watch(['--tags=slwo']);
+      expect(await watch.next('  done: '), endsWith('  => no matching tests'));
+      await watch.quit();
     });
 
     test('exit 0 with --skip-unchanged when the matching tests passed before', () async {

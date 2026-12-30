@@ -431,7 +431,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
       skipped: skipped + unchanged.skipped,
       flaky: flaky,
       tearDowns: tearDownFailures.length,
-      noMatch: options.name != null || options.selectsTags,
+      noMatch: options.name != null,
       unloaded: broken.length,
     );
     stdout.writeln('$summary$reused$state');
