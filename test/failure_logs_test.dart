@@ -424,7 +424,7 @@ void main() {
 import 'dart:io';
 import 'package:test/test.dart';
 void main() {
-  test('breaks', () => expect(1, 2));
+  test('breaks', () => expect(1, Platform.environment.containsKey('FIXED') ? 1 : 2));
   test('waits', () async {
     while (!File('go').existsSync()) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -460,13 +460,19 @@ void main() {
 
     final watch = await fixture.watch(['--workers=1', '--name=breaks']);
     await watch.next('Watching ');
-    expect(watch.log, contains('  build/hottest/failures-watch/'));
+    final watchPath = RegExp(r'build/hottest/failures-watch/\S+\.log').firstMatch(watch.log)![0]!;
     expect(log.readAsStringSync(), contains('Expected: <2>'));
 
     fixture.write('go', '');
     await firstEnded;
     expect(await first.exitCode, 1, reason: await errors);
     expect(log.existsSync(), isTrue);
+
+    // The watch has its own folder, so this run replaces the logs of the first.
+    final rerun = await fixture.runLocal(args, extraEnvironment: {'FIXED': 'true'});
+    expect(rerun.exitCode, 0, reason: '${rerun.stdout}${rerun.stderr}');
+    expect(log.existsSync(), isFalse);
+    expect(File('${fixture.root}/$watchPath').readAsStringSync(), contains('Expected: <2>'));
   });
 
   test('an interactive run links every failure to its log instead of printing it', testOn: 'posix', () async {

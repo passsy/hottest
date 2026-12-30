@@ -346,7 +346,7 @@ A second `--watch` of tests that are already watched exits with an error. It goe
 
 Each failed test shows up above the live view with the path of its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. In `--isolation=file`, a failed test then runs again alone. That run gets its own `.recheck.log`. Failures of `tearDownAll` get a log too, listed after the run. Files that don't compile or load have no log, their errors are printed in full. A new run or `--watch` replaces or removes the old logs of the test files it covers and leaves the others alone. `--watch` also removes the logs of a test once it passes.
 
-If another process already keeps logs for a file, a run prints the errors for that file instead and still writes logs for its other files. A `--watch` that starts while a run keeps logs for some of the same files writes its logs to `build/hottest/failures-watch/`.
+If another process already keeps logs for a file in that folder, a run prints the errors for that file instead and still writes logs for its other files. A `--watch` that starts while a run keeps logs for some of the same files writes its logs to `build/hottest/failures-watch/`.
 
 When the output is redirected, hottest prints a short log for scripts and coding agents, unless it detects CI. A failure is the test and its log file, which has the errors, the output and a command to rerun it. Startup steps get a line when they take 2 s or more, and longer runs one every 30 s with how far they are. Every 30 s, a test gets one when it runs for more than 30 s and twice as long as usual:
 

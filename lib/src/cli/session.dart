@@ -39,7 +39,7 @@ class Session {
       }
       final taken = [
         for (final other in overlapping)
-          if (other.logs != null) other.scope,
+          if (other.logs == 'failures') other.scope,
       ];
       var reserved = scope;
       List<String>? selectedFiles;
