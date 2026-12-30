@@ -855,6 +855,10 @@ final Metadata _projectConfig = () {
 /// can skip registering the other tests of that file.
 int? _singleTestPosition;
 
+/// Whether [declareFile] looked only for the test at [_singleTestPosition],
+/// so tests of the file can be missing.
+bool _declaredFiltered = false;
+
 Future<void> declareFile(
   String path,
   Future<void> Function() declare, {
@@ -874,6 +878,7 @@ Future<void> declareFile(
       _config.forTag.isEmpty &&
       _includeTags == BooleanSelector.all &&
       _excludeTags == BooleanSelector.none;
+  _declaredFiltered = canFilter;
   final filter = canFilter ? _TargetFilter(target) : null;
   final declarer = Declarer(
     collectTraces: _locate,
@@ -1579,7 +1584,7 @@ Future<void> _runWorker(
       singleTest.position,
       engineFile,
       singleTest.expectedName,
-      filtered: true,
+      filtered: _declaredFiltered,
     );
   } else {
     sendReady();
