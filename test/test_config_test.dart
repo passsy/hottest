@@ -73,13 +73,7 @@ import 'package:test/test.dart' as t;
       );
       expect(fileAnnotationArguments('@t.Timeout.factor(2)\nlibrary;\n'), ', timeout: Timeout.factor(2)');
       expect(fileAnnotationArguments('@t.Timeout.none\nlibrary;\n'), ', timeout: Timeout.none');
-      expect(
-        fileAnnotationArguments(
-          r'@$t.Skip()'
-          '\nlibrary;\n',
-        ),
-        ', skip: Skip().reason ?? true',
-      );
+      expect(fileAnnotationArguments(r'@$t.Skip()'), ', skip: Skip().reason ?? true');
     });
 
     test('leaves out annotations that name constants', () {
@@ -87,45 +81,63 @@ import 'package:test/test.dart' as t;
       expect(fileAnnotationArguments('@t.Timeout(t.kLongTimeout)\nlibrary;\n'), '');
     });
 
-    for (final prefix in ['', 't.']) {
-      String arguments(String annotation) => fileAnnotationArguments('@$prefix$annotation');
+    test('copies parentheses in strings', () {
+      expect(fileAnnotationArguments("@Skip(':)')"), ", skip: Skip(':)').reason ?? true");
+      expect(fileAnnotationArguments("@t.Skip(':)')"), ", skip: Skip(':)').reason ?? true");
+      expect(fileAnnotationArguments("@Skip('broken (see 12')"), ", skip: Skip('broken (see 12').reason ?? true");
+      expect(fileAnnotationArguments("@t.Skip('broken (see 12')"), ", skip: Skip('broken (see 12').reason ?? true");
+    });
 
-      test('preserves unmatched parentheses in @${prefix}Skip reasons', () {
-        expect(arguments("Skip(':)')"), ", skip: Skip(':)').reason ?? true");
-        expect(arguments("Skip('broken (see 12')"), ", skip: Skip('broken (see 12').reason ?? true");
-      });
+    test('copies triple-quoted strings', () {
+      expect(fileAnnotationArguments("@Skip('''\n#1234\n''')"), ", skip: Skip('''\n#1234\n''').reason ?? true");
+      expect(fileAnnotationArguments("@t.Skip('''\n#1234\n''')"), ", skip: Skip('''\n#1234\n''').reason ?? true");
+      expect(fileAnnotationArguments('@Skip("""\n理由 :)\n""")'), ', skip: Skip("""\n理由 :)\n""").reason ?? true');
+      expect(fileAnnotationArguments("@t.Skip('''it's (broken''')"), ", skip: Skip('''it's (broken''').reason ?? true");
+    });
 
-      test('copies triple-quoted strings in @${prefix}Skip', () {
-        for (final reason in ["'''\n#1234\n'''", '"""\n理由 :)\n"""', "'''it's (broken'''", "''"]) {
-          expect(arguments('Skip($reason)'), ', skip: Skip($reason).reason ?? true');
-        }
-        expect(arguments(r"Skip('''a')$kIssue''')"), '');
-      });
+    test('copies empty strings', () {
+      expect(fileAnnotationArguments("@Skip('')"), ", skip: Skip('').reason ?? true");
+      expect(fileAnnotationArguments("@t.Skip('')"), ", skip: Skip('').reason ?? true");
+    });
 
-      test('ignores annotation-like lines inside @${prefix}Skip strings', () {
-        const reason = "'''\nRemove this:\n@Skip()\n'''";
-        expect(
-          arguments("Skip($reason)\n@${prefix}Tags(['slow'])\n"),
-          ", skip: Skip($reason).reason ?? true, tags: Tags(['slow']).tags.toList()",
-        );
-      });
+    test('ignores lines in a string that look like annotations', () {
+      expect(
+        fileAnnotationArguments("@Skip('''\nRemove this:\n@Skip()\n''')\n@Tags(['slow'])\n"),
+        ", skip: Skip('''\nRemove this:\n@Skip()\n''').reason ?? true, tags: Tags(['slow']).tags.toList()",
+      );
+      expect(
+        fileAnnotationArguments("@t.Skip('''\nRemove this:\n@t.Skip()\n''')\n@t.Tags(['slow'])\n"),
+        ", skip: Skip('''\nRemove this:\n@t.Skip()\n''').reason ?? true, tags: Tags(['slow']).tags.toList()",
+      );
+    });
 
-      test('omits unterminated strings in @${prefix}Skip', () {
-        expect(arguments("Skip(':)"), '');
-        expect(arguments('Skip(":)'), '');
-      });
+    test('leaves out unterminated strings', () {
+      expect(fileAnnotationArguments("@Skip(':)"), '');
+      expect(fileAnnotationArguments("@t.Skip(':)"), '');
+      expect(fileAnnotationArguments('@Skip(":)'), '');
+      expect(fileAnnotationArguments('@t.Skip(":)'), '');
+    });
 
-      test('omits interpolation in @${prefix}Skip and @${prefix}Tags', () {
-        expect(arguments(r"Skip('see $kIssue')"), '');
-        expect(arguments(r"Tags(['${kIssue}x'])"), '');
-        expect(arguments(r"Skip('see \\$kIssue')"), '');
-      });
+    test('leaves out strings with interpolation', () {
+      expect(fileAnnotationArguments(r"@Skip('see $kIssue')"), '');
+      expect(fileAnnotationArguments(r"@t.Skip('see $kIssue')"), '');
+      expect(fileAnnotationArguments(r"@Tags(['${kIssue}x'])"), '');
+      expect(fileAnnotationArguments(r"@t.Tags(['${kIssue}x'])"), '');
+      expect(fileAnnotationArguments(r"@Skip('see \\$kIssue')"), '');
+      expect(fileAnnotationArguments(r"@t.Skip('see \\$kIssue')"), '');
+      expect(fileAnnotationArguments(r"@Skip('''a')$kIssue''')"), '');
+      expect(fileAnnotationArguments(r"@t.Skip('''a')$kIssue''')"), '');
+    });
 
-      test('preserves escaped dollars and still omits raw strings in @${prefix}Skip', () {
-        expect(arguments(r"Skip('costs \$5')"), r", skip: Skip('costs \$5').reason ?? true");
-        expect(arguments(r"Skip(r'costs $5')"), '');
-      });
-    }
+    test('copies escaped dollars', () {
+      expect(fileAnnotationArguments(r"@Skip('costs \$5')"), r", skip: Skip('costs \$5').reason ?? true");
+      expect(fileAnnotationArguments(r"@t.Skip('costs \$5')"), r", skip: Skip('costs \$5').reason ?? true");
+    });
+
+    test('leaves out raw strings', () {
+      expect(fileAnnotationArguments(r"@Skip(r'costs $5')"), '');
+      expect(fileAnnotationArguments(r"@t.Skip(r'costs $5')"), '');
+    });
 
     test('only reads the library annotations', () {
       expect(fileAnnotationArguments("import 'a.dart';\n\n@Timeout.factor(2)\nvoid helper() {}\n"), '');
