@@ -459,6 +459,11 @@ void main() {
     );
     expect(log.readAsStringSync(), contains('Expected: <2>'));
 
+    final watch = await fixture.watch(['--workers=1', '--name=breaks']);
+    await watch.next('Watching ');
+    expect(watch.log, contains('  build/hottest/failures-watch/'));
+    expect(log.readAsStringSync(), contains('Expected: <2>'));
+
     fixture.write('go', '');
     await firstEnded;
     expect(await first.exitCode, 1);

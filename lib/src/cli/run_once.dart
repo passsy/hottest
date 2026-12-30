@@ -5,7 +5,7 @@ import 'dart:io';
 
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
-import 'package:hottest/src/cli/watch.dart';
+import 'package:hottest/src/cli/session.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
@@ -22,7 +22,6 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
-import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
@@ -34,27 +33,25 @@ import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
-  // The short log and the live view link to failure logs. Never clear
-  // those of a watch session or another run in this project.
-  final needsLogs = isInteractiveTerminal() || printsShortLog;
-  final lock = needsLogs && !isWatchRunning() ? lockFailureLogs() : null;
-  if (lock == null && printsShortLog) {
+  // The short log and the live view link to failure logs.
+  final session = Session.start(options, needsLogs: isInteractiveTerminal() || printsShortLog);
+  if (session.failureLogs == null && printsShortLog) {
     printsLog = true;
   }
-  final failureLogs = lock == null ? null : FailureLogs();
   // Until the first test runs, which can take a while on a cold start.
   final status = StatusLine(stdout, onlySlow: printsShortLog);
   try {
-    return await _runOnce(options, status, failureLogs);
+    return await _runOnce(options, status, session);
   } finally {
     // An error that ends the run gets a line of its own, and the line's
     // timer no longer keeps the process alive.
     status.clear();
-    lock?.closeSync();
+    session.end();
   }
 }
 
-Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLogs) async {
+Future<int> _runOnce(Options options, StatusLine status, Session session) async {
+  final failureLogs = session.failureLogs;
   final total = Stopwatch()..start();
   // Hottest itself lives in the cache too, the kernels only after a run.
   // Before this run stores its own, see where it fills the package kernels.
@@ -128,8 +125,8 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     unchanged = const UnchangedFiles();
   }
   final compileStart = DateTime.now();
-  await writeEntry(testFiles, sdk: sdk);
-  final dill = File('$outDir/entry${options.dillSuffix}.dill');
+  await writeEntry(testFiles, sdk: sdk, entry: session.entry);
+  final dill = session.dill(options.dillSuffix);
   final fingerprintFile = File('${dill.path}.fingerprint');
   final sourcesFile = File('${dill.path}.sources');
   final flags = compileFlags(sdk, options).join(' ');
@@ -178,7 +175,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
-    final compiled = await compileTestFiles(sdk, dill, options, testFiles);
+    final compiled = await compileTestFiles(sdk, dill, options, testFiles, entry: session.entry);
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();
@@ -188,7 +185,9 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     final outdated = !compiled.isEntryIntact || changedWhileCompiling(compiler.sourcePaths, compileStart);
     canSave = canSave && !outdated;
     fingerprintFile.writeAsStringSync(outdated ? flags : compiledFingerprint);
-    kernelCache.store(dill);
+    if (session.isFirst) {
+      kernelCache.store(dill);
+    }
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
         // CI saves its cache right after the tests, a detached process might
@@ -197,7 +196,8 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
         if (isCachePersisted) {
           cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
         }
-      } else {
+      } else if (session.isFirst) {
+        // It compiles the files of this run after its end.
         await fillPackageKernelsInBackground();
       }
     }
@@ -253,7 +253,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     }
     String absolute(String path) => File(path).absolute.uri.toFilePath();
     final graph = ImportGraph(
-      entry: absolute('$outDir/entry.dart'),
+      entry: absolute(session.entry.path),
       configs: {
         for (final file in testFiles)
           absolute(file): switch (sdk.isFlutter ? configOf(file) : null) {

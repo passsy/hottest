@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/project/paths.dart';
 
 /// The project's own packages, which the compiler knows by
@@ -63,7 +64,7 @@ class VirtualPackages {
   /// with the real one.
   String writeConfig() {
     final file = File('$outDir/virtual_package_config.json')..parent.createSync(recursive: true);
-    file.writeAsStringSync(configJson);
+    writeIfChanged(file, configJson);
     return file.path;
   }
 

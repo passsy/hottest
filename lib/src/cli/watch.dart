@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/cli/session.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
@@ -17,7 +18,6 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/report/console.dart';
-import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/file_reads.dart';
@@ -37,6 +37,7 @@ import 'package:hottest/src/test_report.dart';
 /// dependencies, the pub cache and the Flutter SDK. A changed lockfile or
 /// package config restarts compiler and workers.
 Future<void> runWatch(Options options) async {
+  final own = Session.start(options);
   final inputClosed = Completer<void>();
   // Paused between sessions, so what is typed then waits for the next one.
   final input =
@@ -52,7 +53,6 @@ Future<void> runWatch(Options options) async {
           )
         ..pause();
   var filter = options.name;
-  final dill = watchDill();
   var isQuitting = false;
   var isOutputClosed = false;
 
@@ -65,7 +65,7 @@ Future<void> runWatch(Options options) async {
     try {
       // First, the others can fail.
       await Worker.killAll();
-      deleteOwnKernels(dill);
+      own.end();
       if (!isOutputClosed) {
         clearScreen();
         if (!isInteractiveTerminal()) {
@@ -102,7 +102,7 @@ Future<void> runWatch(Options options) async {
     while (true) {
       ({String? filter, bool restart}) session;
       try {
-        session = await watchSession(options, input, filter, dill);
+        session = await watchSession(options, input, filter, own);
       } on CompileError catch (error) {
         // Without an input nobody can press Enter.
         if (!isRestart || isQuitting || inputClosed.isCompleted) {
@@ -137,24 +137,6 @@ Future<void> runWatch(Options options) async {
     await quitNow(error is UsageException ? 64 : 255);
   }
   await quitNow(0);
-}
-
-/// Deletes the kernels of this process, unless the next session starts from
-/// them, see [watchDill].
-void deleteOwnKernels(File dill) {
-  // Something like flutter clean can delete the directory meanwhile.
-  if (dill.path == '$outDir/watch.dill' || !dill.parent.existsSync()) {
-    return;
-  }
-  for (final file in dill.parent.listSync().whereType<File>()) {
-    if (file.path.startsWith(dill.path)) {
-      try {
-        file.deleteSync();
-      } on FileSystemException {
-        // A worker still maps it, the next session of this pid reuses it.
-      }
-    }
-  }
 }
 
 /// The next line of [input], which is paused before and after.
@@ -209,7 +191,7 @@ void _keepStdinOpen() {
   while (_isStdinOpen() && waited.elapsed < const Duration(seconds: 1)) {
     sleep(const Duration(milliseconds: 1));
   }
-  heldFiles.add(File('/dev/null').openSync());
+  _heldFiles.add(File('/dev/null').openSync());
 }
 
 bool _isStdinOpen() {
@@ -227,55 +209,19 @@ bool _isStdinOpen() {
   }
 }
 
-/// Files this process keeps open while it runs: its locks, see [watchDill],
-/// and what [_keepStdinOpen] opens.
-final heldFiles = <RandomAccessFile>[];
-
-/// The kernel of this watch session: `watch.dill`, which a session in this
-/// project starts from again, or a kernel of its own while another session
-/// has that one.
-///
-/// Two sessions compiling to one file would load each other's kernels, and
-/// on Windows the second can't write a file the first one's workers map.
-File watchDill() {
-  final lock = File('$outDir/watch.lock');
-  try {
-    lock.parent.createSync(recursive: true);
-    // Released when this process ends, also when it is killed.
-    heldFiles.add(lock.openSync(mode: FileMode.append)..lockSync());
-    return File('$outDir/watch.dill');
-  } on FileSystemException {
-    return File('$outDir/watch-$pid.dill');
-  }
-}
-
-/// Whether another hottest watches this project, see [watchDill].
-bool isWatchRunning() {
-  final lock = File('$outDir/watch.lock');
-  if (!lock.existsSync()) {
-    return false;
-  }
-  RandomAccessFile? file;
-  try {
-    (file = lock.openSync(mode: FileMode.append)).lockSync();
-    return false;
-  } on FileSystemException {
-    return true;
-  } finally {
-    file?.closeSync();
-  }
-}
+/// What [_keepStdinOpen] keeps open while this process runs.
+final _heldFiles = <RandomAccessFile>[];
 
 Future<({String? filter, bool restart})> watchSession(
   Options options,
   StreamSubscription<String> input,
   String? initialFilter,
-  File dill,
+  Session own,
 ) async {
   // Until the first test runs, which can take a while on a cold start.
   final status = StatusLine(stdout);
   try {
-    return await _watchSession(options, input, initialFilter, dill, status);
+    return await _watchSession(options, input, initialFilter, own, status);
   } finally {
     // An error that ends the session gets a line of its own, and the line's
     // timer no longer keeps the process alive.
@@ -287,9 +233,10 @@ Future<({String? filter, bool restart})> _watchSession(
   Options options,
   StreamSubscription<String> input,
   String? initialFilter,
-  File dill,
+  Session own,
   StatusLine status,
 ) async {
+  final dill = own.dill();
   // The session compiles its kernel anew, with every change so far.
   hotReloads.clear();
   for (final file in dill.parent.existsSync() ? dill.parent.listSync().whereType<File>() : const <File>[]) {
@@ -332,7 +279,13 @@ Future<({String? filter, bool restart})> _watchSession(
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
   status.show('compiling ${testFiles.length} test files');
-  final (:compiler, :entry, :broken, :isEntryIntact) = await compileTestFiles(sdk, dill, options, testFiles);
+  final (:compiler, :entry, :broken, :isEntryIntact) = await compileTestFiles(
+    sdk,
+    dill,
+    options,
+    testFiles,
+    entry: own.entry,
+  );
   saved?.compiled(compiler.sourcePaths);
   status.clear();
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
@@ -522,7 +475,7 @@ Future<({String? filter, bool restart})> _watchSession(
   bool isWatching = false;
   // Runs write per-test failure logs here instead of dumping stack traces.
   // Empty folder == no current failures.
-  final failureLogs = FailureLogs()..clearAll();
+  final failureLogs = own.failureLogs!..clearAll();
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
   final interruptStreaks = InterruptStreaks();

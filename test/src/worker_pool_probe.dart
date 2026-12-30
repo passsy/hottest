@@ -35,7 +35,7 @@ void main() {
     final sdk = Sdk.dart(dartSdkOfHottest());
     final options = Options.parse([]);
     final dill = File('build/hottest/large_shard.dill');
-    final compiled = await compileTestFiles(sdk, dill, options, files);
+    final compiled = await compileTestFiles(sdk, dill, options, files, entry: File('build/hottest/entry.dart'));
     await compiled.compiler.quit();
     // Only the last path matches an import. Dropping the list would declare
     // both files, and truncating it would miss the selected file.
@@ -73,7 +73,7 @@ void main() => test('blocks', () => Process.runSync(Platform.resolvedExecutable,
     final sdk = Sdk.dart(dartSdkOfHottest());
     final options = Options.parse([]);
     final dill = File('build/hottest/blocks.dill');
-    final compiled = await compileTestFiles(sdk, dill, options, [file]);
+    final compiled = await compileTestFiles(sdk, dill, options, [file], entry: File('build/hottest/entry.dart'));
     await compiled.compiler.quit();
     final worker = await Worker.start(const WorkerId(0), sdk, dill, options, {file});
     addTearDown(worker.kill);
@@ -123,7 +123,7 @@ void main() {
     final sdk = Sdk.dart(dartSdkOfHottest());
     final options = Options.parse(['--workers=2']);
     final dill = File('build/hottest/tail.dill');
-    final compiled = await compileTestFiles(sdk, dill, options, files);
+    final compiled = await compileTestFiles(sdk, dill, options, files, entry: File('build/hottest/entry.dart'));
     await compiled.compiler.quit();
     final pool = WorkerPool(sdk, dill, options, files);
     addTearDown(pool.exit);
@@ -176,7 +176,7 @@ Future<void> main() async {
     }
     final sdk = Sdk.dart(dartSdkOfHottest());
     final options = Options.parse(['--workers=1', '--coverage']);
-    await writeEntry(files, sdk: sdk);
+    await writeEntry(files, sdk: sdk, entry: File('build/hottest/entry.dart'));
     final wrapper = File('build/hottest/probe.dart')
       ..writeAsStringSync('''
 import 'dart:io';
@@ -367,7 +367,7 @@ void main() {
     final (:compiler, :entry, broken: _, isEntryIntact: _) = await compileTestFiles(sdk, dill, options, [
       ...files,
       ...empty,
-    ]);
+    ], entry: File('build/hottest/entry.dart'));
     final decisions = StreamController<ScaleDecision>.broadcast(sync: true);
     final pool = WorkerPool(sdk, dill, options, [...files, ...empty], scaleDecisions: decisions.stream);
     addTearDown(() async {

@@ -13,7 +13,11 @@ import 'package:hottest/src/test_config.dart';
 /// relative to that file for Flutter, as `flutter test` sets up per file,
 /// and `test/flutter_test_config.dart` wraps them. The worker
 /// leaves out files of other workers, see `declareFile`.
-Future<({File file, String content})> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
+Future<({File file, String content})> writeEntry(
+  List<String> testFiles, {
+  required Sdk sdk,
+  required File entry,
+}) async {
   final flutter = sdk.isFlutter;
   // Both files sit in the project and would get its language version,
   // which can predate records. The SDK's own one evaluates constants the
@@ -133,7 +137,6 @@ Future<({File file, String content})> writeEntry(List<String> testFiles, {requir
       ..writeln('  return runFileEngine(_main, (main) => main());')
       ..writeln('}');
   }
-  final entry = File('$outDir/entry.dart');
   final content = buffer.toString();
   writeIfChanged(entry, content);
   return (file: entry, content: content);
@@ -165,8 +168,19 @@ String? configOf(String testFile) {
 /// Keeps the modification time of unchanged files, which the compile
 /// fingerprint does not cover but the frontend server does.
 void writeIfChanged(File file, String content) {
-  if (!hasContent(file, content)) {
-    file.writeAsStringSync(content);
+  if (hasContent(file, content)) {
+    return;
+  }
+  // Another hottest in this project can read it right now.
+  final temporary = File('${file.path}.$pid.tmp')..writeAsStringSync(content);
+  try {
+    temporary.renameSync(file.path);
+  } on FileSystemException {
+    // Windows does not replace a file that someone reads.
+    temporary.deleteSync();
+    if (!hasContent(file, content)) {
+      file.writeAsStringSync(content);
+    }
   }
 }
 

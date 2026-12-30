@@ -33,9 +33,14 @@ List<String> selectTestFiles(Options options) {
           .where((p) => p.endsWith('_test.dart')),
     );
   }
-  // Named like the paths, so `--exclude ./test/a_test.dart` matches too.
-  final excludes = {for (final exclude in options.excludes.map(withForwardSlashes)) _orAsIs(projectPath, exclude)};
-  return files.difference(excludes).where((file) => runsOnThisVm(File(file).readAsStringSync())).toList()..sort();
+  return files.difference(excludedFiles(options)).where((file) => runsOnThisVm(File(file).readAsStringSync())).toList()
+    ..sort();
+}
+
+/// The files of `--exclude`, named like the paths, so that
+/// `--exclude ./test/a_test.dart` matches too.
+Set<String> excludedFiles(Options options) {
+  return {for (final exclude in options.excludes.map(withForwardSlashes)) _orAsIs(projectPath, exclude)};
 }
 
 /// [path], a test file or folder given on the command line, as hottest names

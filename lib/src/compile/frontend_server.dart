@@ -24,18 +24,20 @@ class CompileError implements Exception {
 ///
 /// An error outside the test files, like in `lib/`, fails the compile.
 ///
-/// Without `isEntryIntact`, another hottest in this project wrote its entry
-/// meanwhile, and nobody knows which one compiled.
+/// Without `isEntryIntact`, another hottest in this project wrote its [entry]
+/// meanwhile, and nobody knows which one compiled. That takes a file system
+/// without locks.
 Future<({FrontendServer compiler, File entry, Map<String, String> broken, bool isEntryIntact})> compileTestFiles(
   Sdk sdk,
   File dill,
   Options options,
-  List<String> testFiles,
-) async {
+  List<String> testFiles, {
+  required File entry,
+}) async {
   final broken = <String, String>{};
   while (true) {
     final files = testFiles.where((it) => !broken.containsKey(it)).toList();
-    final (file: entry, :content) = await writeEntry(files, sdk: sdk);
+    final (file: _, :content) = await writeEntry(files, sdk: sdk, entry: entry);
     final compiler = await FrontendServer.start(sdk, dill, options);
     try {
       await compiler.compile(entry);

@@ -7,25 +7,6 @@ import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 
-/// Reserves the failure logs for this run until the file is closed, unless
-/// another run has them. It would delete the logs that run already linked.
-///
-/// shortcut: a watch that starts during a run still clears them, give it a
-/// folder of its own when that happens.
-RandomAccessFile? lockFailureLogs() {
-  RandomAccessFile? file;
-  try {
-    final lock = File('$outDir/failures.lock');
-    lock.parent.createSync(recursive: true);
-    file = lock.openSync(mode: FileMode.append);
-    file.lockSync();
-  } on FileSystemException {
-    file?.closeSync();
-    return null;
-  }
-  return file;
-}
-
 /// Writes per-test failure and recheck logs into `build/hottest/failures/` so
 /// failures appear as compact, clickable links above the live view and in the
 /// short log, instead of dumping stack traces. The long log of CI has none.
@@ -33,9 +14,11 @@ RandomAccessFile? lockFailureLogs() {
 /// Holds the tests that failed, also those that passed on a recheck. Files that
 /// don't compile or load get no log.
 ///
-/// Every run in a project uses the same directory, see [lockFailureLogs].
+/// The sessions of a project share the directory, each leaves the logs of the
+/// tests it does not cover alone.
 class FailureLogs {
-  FailureLogs({String? directory, this.now = DateTime.now}) : directory = directory ?? '$outDir/failures';
+  FailureLogs({String? directory, this.now = DateTime.now, this.covers = _coversAll})
+    : directory = directory ?? '$outDir/failures';
 
   /// Where failure log files are written (default `build/hottest/failures`).
   final String directory;
@@ -43,7 +26,13 @@ class FailureLogs {
   /// Clock used for timestamps inside log files, replaceable in tests.
   final DateTime Function() now;
 
-  /// Empties [directory] and ensures it exists.
+  /// Whether the logs of a test file belong to this run.
+  final bool Function(String testFile) covers;
+
+  static bool _coversAll(String testFile) => true;
+
+  /// Deletes the logs of all test files that this run [covers], also of those
+  /// that are gone, and ensures that [directory] exists.
   void clearAll() {
     try {
       Directory(directory).createSync(recursive: true);
@@ -71,8 +60,8 @@ class FailureLogs {
     _deleteQuietly(File('$directory/${_tearDownBaseName(testFile)}.crash.log'));
   }
 
-  /// Deletes log files that do not belong to any currently declared test in
-  /// [declarations] (e.g. after a test was renamed or removed in `--watch`).
+  /// Deletes the logs of test files that this run [covers] which do not belong
+  /// to any currently declared test in [declarations] (e.g. after a test was renamed or removed in `--watch`).
   void retainTests(List<Declaration> declarations) {
     final keep = <String>{};
     final occurrences = nameOccurrences([for (final test in declarations) test.name]);
@@ -95,12 +84,25 @@ class FailureLogs {
         return;
       }
       for (final entity in dir.listSync()) {
-        if (entity is File && entity.path.endsWith('.log') && shouldDelete(baseName(entity.path))) {
+        if (entity is File && entity.path.endsWith('.log') && shouldDelete(baseName(entity.path)) && _isOwn(entity)) {
           _deleteQuietly(entity);
         }
       }
     } on FileSystemException catch (error) {
       warn('Could not remove old logs from $directory: $error');
+    }
+  }
+
+  bool _isOwn(File log) {
+    if (identical(covers, _coversAll)) {
+      return true;
+    }
+    try {
+      final file = RegExp('^File: +(.+)\$', multiLine: true).firstMatch(log.readAsStringSync())?.group(1);
+      return file == null || covers(file);
+    } on FileSystemException {
+      // Another session just deleted it.
+      return false;
     }
   }
 

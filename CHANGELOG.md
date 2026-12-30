@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Several hottest can run in one project at the same time. Two that started together could run each other's tests, and one said `✓ 0 passed`. Runs and `--watch` of different test files no longer delete each other's failure logs.
+- `--watch` exits with an error when another one already watches some of the same test files or folders.
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.

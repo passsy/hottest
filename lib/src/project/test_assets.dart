@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:hottest/src/compile/fingerprint.dart';
+import 'package:hottest/src/project/file_locks.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -185,11 +187,28 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   if (!sdk.isFlutter) {
     return false;
   }
-  final previous = assetSources(packages);
-  final before = _fingerprint(packages, previous);
-  if (bundledFingerprint() == before && File('$testAssetsDirectory/AssetManifest.bin').existsSync()) {
+  if (_isBundled(packages)) {
     return false;
   }
+  // Another hottest in this project can bundle them right now.
+  final lock = await ProjectLock.waitAsync(File('$outDir/assets.lock')..parent.createSync(recursive: true));
+  try {
+    if (_isBundled(packages)) {
+      return false;
+    }
+    await _bundleTestAssets(sdk, packages);
+    return true;
+  } finally {
+    lock.release();
+  }
+}
+
+bool _isBundled(AssetPackages packages) =>
+    assetsUpToDate(packages) && File('$testAssetsDirectory/AssetManifest.bin').existsSync();
+
+Future<void> _bundleTestAssets(Sdk sdk, AssetPackages packages) async {
+  final previous = assetSources(packages);
+  final before = _fingerprint(packages, previous);
   // Flutter can miss deleted or backdated assets while the manifest exists.
   // Invalidate the fingerprint first in case the rebuild fails.
   final fingerprintFile = File(_bundledFingerprintPath);
@@ -227,7 +246,6 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   if (fingerprint != null) {
     fingerprintFile.writeAsStringSync(fingerprint);
   }
-  return true;
 }
 
 bool sameBytes(List<int> a, List<int> b) {
