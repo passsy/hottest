@@ -4,6 +4,7 @@
 
 - On Linux, `--watch` notices saves again in a directory that was deleted and created again, for example by switching branches ([#87](https://github.com/passsy/hottest/issues/87)).
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
+- Fixed `--skip-unchanged` missing file changes or test failures when paths use symlinks or different capitalization ([#94](https://github.com/passsy/hottest/issues/94)).
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
 - `--skip-unchanged` no longer skips a test file after a test in it crashed once in a plain `--isolation=test` run ([#95](https://github.com/passsy/hottest/issues/95)).
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
