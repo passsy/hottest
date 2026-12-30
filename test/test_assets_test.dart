@@ -195,6 +195,44 @@ void main() {
     expect(manifest.existsSync(), isFalse);
   });
 
+  _assetTest('a failed bundle waits until the missing asset is there', (packages) async {
+    File('pubspec.yaml').writeAsStringSync('flutter:\n  assets:\n    - images/a.png\n');
+    final error = await _bundleError(packages);
+    var isChanged = false;
+    final changed = error.inputsChanged(cancelled: Completer<void>().future).then((_) => isChanged = true);
+    _write('images/other.png');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(isChanged, isFalse);
+    _write('images/a.png');
+    await changed;
+  });
+
+  _assetTest('a failed bundle waits for a font of a path package', (packages) async {
+    File('../kit/pubspec.yaml').writeAsStringSync('''
+flutter:
+  fonts:
+    - family: Kit
+      fonts:
+        - asset: packages/kit/fonts/a.ttf
+''');
+    final error = await _bundleError(packages);
+    final changed = error.inputsChanged(cancelled: Completer<void>().future);
+    _write('../kit/lib/fonts/a.ttf');
+    await changed;
+  });
+
+  _assetTest('a failed bundle waits while the pubspec is half edited', (packages) async {
+    final pubspec = File('pubspec.yaml')..writeAsStringSync('flutter:\n  assets:\n    - images/a.png\n');
+    final error = await _bundleError(packages);
+    var isChanged = false;
+    final changed = error.inputsChanged(cancelled: Completer<void>().future).then((_) => isChanged = true);
+    pubspec.writeAsStringSync('flutter: [');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(isChanged, isFalse);
+    pubspec.writeAsStringSync('flutter:\n');
+    await changed;
+  });
+
   _assetTest('counts pubspecs and the lockfile by content', (packages) {
     for (final path in ['pubspec.yaml', 'pubspec.lock', '../kit/pubspec.yaml']) {
       final file = File(path);
@@ -218,6 +256,16 @@ Sdk _flutter(List<String> writes, {String? delete}) {
     if (delete != null) '${Platform.isWindows ? 'del' : 'rm'} "${File(delete).absolute.path}"',
     'echo Does not exist',
   ]);
+}
+
+/// Of a Flutter that writes no bundle.
+Future<AssetBundleError> _bundleError(AssetPackages packages) async {
+  try {
+    await ensureTestAssets(_flutterScript(['echo No file or variants found']), packages);
+  } on AssetBundleError catch (error) {
+    return error;
+  }
+  fail('bundled the assets');
 }
 
 Sdk _flutterScript(List<String> commands) {

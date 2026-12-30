@@ -117,6 +117,23 @@ Future<void> runWatch(Options options) async {
           rethrow;
         }
         session = (filter: _filterFrom(line, filter), restart: line != 'q');
+      } on AssetBundleError catch (error) {
+        if (!isRestart || isQuitting) {
+          rethrow;
+        }
+        stdout.writeln(error.message);
+        const message = 'bundling the assets failed, waiting for a change of the assets or the pubspec.';
+        if (isInteractiveTerminal()) {
+          stdout.writeln('$message Enter tries again, q or Ctrl+C quits.');
+        } else {
+          stdout.writeln('${_timeOfDay()}  done: $message');
+        }
+        final typed = _nextLine(input);
+        final line = await Future.any([typed, error.inputsChanged(cancelled: typed).then((_) => '')]);
+        if (!input.isPaused) {
+          input.pause();
+        }
+        session = (filter: _filterFrom(line, filter), restart: line != 'q');
       }
       isRestart = true;
       filter = session.filter;
