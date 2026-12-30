@@ -74,6 +74,15 @@ import 'package:test/test.dart' as t;
 
 void main() => t.test('browser only', () => t.fail('ran on the VM'));
 ''')
+      ..write('test/skipped_test.dart', '''
+@t.Tags(['slow'])
+@t.Skip('broken :)')
+library;
+
+import 'package:test/test.dart' as t;
+
+void main() => t.test('skipped prefixed file', () => t.fail('should be skipped'));
+''')
       ..write('test/prefixed_test.dart', '''
 @t.Tags(['slow'])
 @t.Timeout.none
@@ -100,6 +109,7 @@ void main() => t.test('slow prefixed file', () {});
       'remote download': passed,
       'slow file': passed,
       'slow prefixed file': passed,
+      'skipped prefixed file': skipped,
     }, reason: unfiltered.combined);
   });
 
