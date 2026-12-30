@@ -1348,7 +1348,8 @@ Future<({String? filter, bool restart})> _watchSession(
     final replaced = reads.isInScope(path) ? path : null;
     final below = withSeparator(path);
     final files = {
-      for (final file in {...compiled.keys, ...sourcesOfFile.keys, ...assetFiles})
+      // Not the assets, a restart would fail until they are back.
+      for (final file in {...compiled.keys, ...sourcesOfFile.keys})
         if (file.startsWith(below) && !File(file).existsSync()) file,
       for (final directory in directories) ..._filesIn(directory),
     };

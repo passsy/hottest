@@ -796,6 +796,48 @@ void main() {
   });
 
   test(
+    'Flutter: goes on while an asset directory is moved away and restarts once it is back',
+    () async {
+      final fixture = await Fixture.flutter('hottest_watch_affected_assets_');
+      addTearDown(fixture.dispose);
+      final pubspec = File('${fixture.root}/pubspec.yaml');
+      final modified = pubspec.lastModifiedSync();
+      // By its name, Flutter can't bundle without it.
+      pubspec
+        ..writeAsStringSync('flutter:\n  assets:\n    - assets/icons/a.txt\n', mode: FileMode.append)
+        ..setLastModifiedSync(modified);
+      fixture
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('assets/icons/a.txt', 'a')
+        ..write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('a', (_) async {
+    recordRun('a');
+    expect(await rootBundle.loadString('assets/icons/a.txt'), 'a');
+  });
+}
+''');
+      final watch = await fixture.watch(['--workers=1']);
+      await watch.nextSummary(passed: 1);
+      await watch.next('Watching ');
+
+      Directory('${fixture.root}/assets/icons').renameSync('${fixture.temp.path}/icons');
+      // Longer than it takes to notice that.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      fixture.write('assets/icons/a.txt', 'b');
+      await watch.next('a.txt changed, restarting.');
+      await watch.nextSummary(passed: 0, failed: 1);
+      expect(await watch.quit(), 0, reason: watch.log);
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
+
+  test(
     'Flutter: --isolate-fonts keeps a worker whose fonts a change does not affect',
     () async {
       final fixture = await Fixture.flutter('hottest_watch_affected_fonts_');
