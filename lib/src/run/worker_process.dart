@@ -128,6 +128,11 @@ class Worker {
     null => null,
   };
 
+  /// Empty lists clear the tags inherited when a test runs hottest itself.
+  static Map<String, String> _tagEnvironment(Options options) {
+    return {'HOTTEST_TAGS': jsonEncode(options.tags), 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags)};
+  }
+
   static Future<Worker> start(
     WorkerId id,
     Sdk sdk,
@@ -160,6 +165,7 @@ class Worker {
           if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
           'HOTTEST_ISOLATION': options.isolation.name,
           ...?_readEnvironment,
+          ..._tagEnvironment(options),
         },
       );
       return Worker._(id, process, files, customProfilePeriod: customProfilePeriod);
@@ -203,8 +209,7 @@ class Worker {
         'HOTTEST_ISOLATION': options.isolation.name,
         ...?_readEnvironment,
         if (options.isolateFonts) 'HOTTEST_ISOLATE_FONTS': 'true',
-        if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
-        if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
+        ..._tagEnvironment(options),
       },
     );
     return Worker._(id, process, files, customProfilePeriod: customProfilePeriod);

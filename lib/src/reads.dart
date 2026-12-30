@@ -92,6 +92,9 @@ final class ReadRecorder extends IOOverrides {
   /// directory of now.
   final Set<String> _looked = {};
 
+  static final _home = RegExp('^/home/[^/]+');
+  final Set<String> _missingHomes = {};
+
   static final _windowsAbsolute = RegExp(r'^[a-zA-Z]:[/\\]');
   static final _unnormalized = RegExp(r'(^|[/\\])\.{1,2}($|[/\\])|[/\\]{2}');
 
@@ -100,11 +103,13 @@ final class ReadRecorder extends IOOverrides {
   static final _parent = RegExp(r'(^|[/\\])\.\.($|[/\\])');
 
   void note(ReadKind kind, String path, {bool regularFile = false}) {
-    if (_isOutside(path)) {
-      return;
-    }
-    if (!regularFile || _parent.hasMatch(path) || path.isEmpty) {
+    final isOutside = _isOutside(path);
+    if (!isOutside && (!regularFile || _parent.hasMatch(path) || path.isEmpty)) {
       canReuse = false;
+    }
+    canReuse = canReuse && !_leadsInside(path);
+    if (isOutside) {
+      return;
     }
     // Tests that work in a temp directory can make thousands of those.
     if (_reads.length <= _rawLimit) {
@@ -113,8 +118,54 @@ final class ReadRecorder extends IOOverrides {
   }
 
   void _unsupported(String path) {
-    if (!_isOutside(path)) {
-      canReuse = false;
+    canReuse = canReuse && _isOutside(path) && !_leadsInside(path);
+  }
+
+  /// Whether an absolute [path] that is not below a root as text can still lead
+  /// into one: over a symlink, in another case or with repeated separators.
+  ///
+  /// Asks the disk each time, as a test can put a symlink where it had a file.
+  bool _leadsInside(String path) {
+    // A trailing separator makes even a no-follow lookup follow the link.
+    var end = path.length;
+    while (end > 1 && (path[end - 1] == '/' || (_isWindows && path[end - 1] == r'\'))) {
+      if (_isWindows && end == 3 && _windowsAbsolute.hasMatch(path)) {
+        break;
+      }
+      end--;
+    }
+    File file = super.createFile(path.substring(0, end));
+    if (!file.isAbsolute || _isBelowRoot(path)) {
+      return false;
+    }
+    // The macOS automounter makes every miss under /home slow, and tests
+    // cannot create a missing home there.
+    if (Platform.isMacOS) {
+      final home = _home.stringMatch(path);
+      if (home != null) {
+        if (_missingHomes.contains(home)) {
+          return false;
+        }
+        if (super.fseGetTypeSync(home, false) == FileSystemEntityType.notFound) {
+          _missingHomes.add(home);
+          return false;
+        }
+      }
+    }
+    while (true) {
+      try {
+        return !_isOutside(file.resolveSymbolicLinksSync());
+      } on FileSystemException {
+        // A symlink to nothing yet, which can be a file of the project later.
+        if (super.fseGetTypeSync(file.path, false) == FileSystemEntityType.link) {
+          return true;
+        }
+      }
+      final parent = super.createFile(FileSystemEntity.parentOf(file.path));
+      if (parent.path == file.path) {
+        return false;
+      }
+      file = parent;
     }
   }
 
@@ -139,14 +190,15 @@ final class ReadRecorder extends IOOverrides {
     if (_unnormalized.hasMatch(path)) {
       return false;
     }
+    return (_isWindows ? _windowsAbsolute.hasMatch(path) : path.startsWith('/')) && !_isBelowRoot(path);
+  }
+
+  bool _isBelowRoot(String path) {
     if (_isWindows) {
-      if (!_windowsAbsolute.hasMatch(path)) {
-        return false;
-      }
       final normalized = path.replaceAll('/', r'\').toLowerCase();
-      return !_windowsRoots.any((root) => normalized == root || normalized.startsWith('$root\\'));
+      return _windowsRoots.any((root) => normalized == root || normalized.startsWith('$root\\'));
     }
-    return path.startsWith('/') && !_roots.any((root) => path == root || path.startsWith('$root/'));
+    return _roots.any((root) => path == root || path.startsWith('$root/'));
   }
 
   /// The next file starts in the working directory of now.
@@ -301,7 +353,11 @@ class _RecordedDirectory implements Directory {
 
   void _noteList(bool recursive) => _recorder?.note(recursive ? ReadKind.tree : ReadKind.list, path);
 
-  FileSystemEntity _recording(FileSystemEntity entity) => entity is Directory ? _RecordedDirectory(entity) : entity;
+  FileSystemEntity _recording(FileSystemEntity entity) {
+    // The SDK makes the files of a listing without telling the recorder.
+    _recorder?._unsupported(entity.path);
+    return entity is Directory ? _RecordedDirectory(entity) : entity;
+  }
 
   @override
   Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) {

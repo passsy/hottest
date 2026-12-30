@@ -5,8 +5,14 @@
 - Several hottest can run in one project at the same time. Two that started together could run each other's tests, and one said `✓ 0 passed`. Runs and `--watch` of different test files no longer delete each other's failure logs.
 - `--watch` exits with an error when another one already watches some of the same test files or folders.
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
+- Fixed `--skip-unchanged` missing file changes or test failures when paths use symlinks or different capitalization ([#94](https://github.com/passsy/hottest/issues/94)).
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
+- `--skip-unchanged` no longer skips a test file after a test in it crashed once in a plain `--isolation=test` run ([#95](https://github.com/passsy/hottest/issues/95)).
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
+- Fixed tests running with an old asset bundle after adding the first variant of an image to an existing `2.0x` folder ([#93](https://github.com/passsy/hottest/issues/93)).
+  `--watch` notices it too.
+- The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
+- Fixed `--tags` and `--exclude-tags` being ignored in Dart projects ([#92](https://github.com/passsy/hottest/issues/92)).
 
 ## 0.4.0
 

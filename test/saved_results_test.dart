@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
@@ -118,6 +119,25 @@ void main() {
       )!.finish(declarations: _tests, selected: selected, results: {for (final i in selected) i: _pass}, uncertain: {});
       expect(run.check().passed, 2);
     }
+  });
+
+  _test('a run of the same file under another name removes its pass', (run) {
+    Link(Directory('linked').path).createSync('test');
+    const linked = 'linked/a b_test.dart';
+    run.saveBoth();
+    PlainRun.begin([linked]);
+    expect(run.checkBoth(), [_other]);
+    run.saveBoth();
+    run.beginOther(linked);
+    expect(run.checkBoth(), [_other]);
+  }, testOn: '!windows');
+
+  _test('a run of the same file in another case removes its pass', (run) {
+    final path = _file.replaceFirst('a b', 'A B');
+    run.saveBoth();
+    PlainRun.begin([path]);
+    // Only then it is the same file.
+    expect(run.checkBoth(), [if (!File(path).existsSync()) _file, _other]);
   });
 
   _test('a plain pass preserves the old inputs and saves no new file', (run) {
@@ -285,10 +305,78 @@ void main() {
     expect(run.check().files, isEmpty);
   }, flutter: true);
 
+  _test('passes with different stamps of a shared source stay apart', (run) {
+    String stamp(DateTime modified) {
+      run.source.setLastModifiedSync(modified);
+      return fileStamp(run.source);
+    }
+
+    void save(String file, Declaration entry) {
+      final saved = run._load([])
+        ..begin([file])
+        ..compiled([File(file).path, run.source.path]);
+      run.finish(saved, declarations: [entry], results: {0: _pass});
+    }
+
+    final (before, after) = (DateTime(2010), DateTime(2011));
+    final old = stamp(before);
+    save(_file, _testEntry);
+    final current = stamp(after);
+    save(_other, _otherEntry);
+    final data = jsonDecode(File('build/hottest/results.json').readAsStringSync()) as Map;
+    final stamps = [
+      for (final [path, stamp] in (data['sources'] as List).cast<List>())
+        if (path == run.source.path) stamp,
+    ];
+    expect(stamps, unorderedEquals([old, current]));
+
+    // Take both passes out and put them back, without mixing up the stamps.
+    PlainRun.begin(_files)!.finish(declarations: _both, selected: [0, 1], results: {0: _pass, 1: _pass}, uncertain: {});
+    final passes = File('build/hottest/results.json').readAsStringSync();
+    expect(run.checkBoth(), [_other]);
+    File('build/hottest/results.json').writeAsStringSync(passes);
+    stamp(before);
+    expect(run.checkBoth(), [_file]);
+  });
+
+  _test('a source that files share is stored once', (run) {
+    final saved = run._load([])
+      ..begin(_files)
+      ..compiled([for (final file in _files) File(file).path, run.source.path]);
+    run.finish(saved, declarations: _both);
+    final stored = File('build/hottest/results.json').readAsStringSync();
+    expect(jsonEncode(run.source.path).allMatches(stored), hasLength(1));
+    expect(run.checkBoth(), _files);
+  });
+
+  _test('results that refer to a missing source are ignored', (run) {
+    run.saveBoth();
+    final file = File('build/hottest/results.json');
+    final data = jsonDecode(file.readAsStringSync()) as Map;
+    file.writeAsStringSync(jsonEncode({...data, 'sources': (data['sources'] as List).take(1).toList()}));
+    expect(run.checkBoth(), isEmpty);
+  });
+
   _test('a partial cache is ignored', (run) {
     run.finish(run.begin());
     File('build/hottest/results.json').writeAsStringSync('{"files":');
     expect(run.check().files, isEmpty);
+  });
+
+  _test('finishing a run leaves a broken cache untouched', (run) {
+    final file = File('build/hottest/results.json');
+    for (final broken in ['{"files":', '[]']) {
+      run.finish(run.begin());
+      final plain = PlainRun.begin([_file])!;
+      file.writeAsStringSync(broken);
+      plain.finish(declarations: _tests, selected: [0, 1], results: {0: _pass, 1: _pass}, uncertain: {});
+      expect(file.readAsStringSync(), broken);
+
+      final saved = run.begin();
+      file.writeAsStringSync(broken);
+      run.finish(saved);
+      expect(file.readAsStringSync(), broken);
+    }
   });
 }
 
@@ -310,7 +398,7 @@ const Declaration _otherEntry = (
 const _both = [_testEntry, _otherEntry];
 final _pass = TestResult(1, [], null);
 
-void _test(String description, void Function(_Run run) body, {bool flutter = false}) {
+void _test(String description, void Function(_Run run) body, {bool flutter = false, String? testOn}) {
   test(description, () {
     final temp = Directory.systemTemp.createTempSync('hottest_pass_');
     addTearDown(() => temp.deleteSync(recursive: true));
@@ -330,7 +418,7 @@ void _test(String description, void Function(_Run run) body, {bool flutter = fal
       }
       body(_Run(sdk));
     }, Project(temp));
-  });
+  }, testOn: testOn);
 }
 
 class _Run {
@@ -345,6 +433,8 @@ class _Run {
   }
 
   UnchangedFiles check([List<String> args = const []]) => _load(args).begin([_file]);
+
+  void beginOther(String file) => _load([]).begin([file]);
 
   void saveBoth() {
     final saved = _load([])

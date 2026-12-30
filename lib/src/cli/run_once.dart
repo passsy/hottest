@@ -374,7 +374,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   final tearDownFailures = takeTearDownFailures();
   reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
   final crashed = reportTearDownCrashes(failureLogs: failureLogs);
-  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed};
+  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed, ...pool.crashRetriedFiles};
   plain?.finish(
     declarations: pool.declarations,
     selected: selectTests(pool.declarations, options.name, files: null, options: options),
@@ -443,7 +443,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     }
   } else {
     final warning = slowFileWarning(
-      names: names,
+      declarations: pool.declarations,
       results: results,
       testsPhaseMs: phases['tests'] ?? 0,
       workers: pool.workersUsed,

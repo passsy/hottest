@@ -266,10 +266,10 @@ Future<({String? filter, bool restart})> _watchSession(
     stdout.writeln('bundled assets');
   }
   final assetFiles = assetSources(assets).map((it) => File(it).absolute.path).toSet();
-  final assetDirectories = {
+  final assetDirectories = withVariantDirectories({
     for (final file in assetFiles) File(file).parent.path,
     if (sdk.isFlutter) ...assets.declaredDirectories,
-  };
+  });
 
   var phase = Stopwatch()..start();
   final testFiles = selectTestFiles(options);

@@ -496,6 +496,7 @@ Failures, tests that passed on retry, incomplete runs and files without a matchi
 A plain run installs no file recorder and saves no new results.
 Before it runs, hottest removes the saved results of the selected files so an interruption leaves them to run again.
 It puts back each file's original result if all its selected tests passed or were skipped and the file loaded and finished cleanly.
+With `--isolation=test`, a file loses its saved result if a test crashed its worker, even if it passed on retry.
 Even a partial run with a name filter, tags or a shard can keep an earlier complete pass.
 The next `--skip-unchanged` run checks the original inputs again.
 
@@ -505,6 +506,7 @@ If the selection is ambiguous, it runs everything selected.
 Enter and hot reload use the usual watch behavior and invalidate saved results.
 
 Hottest checks the compiler's Dart sources, package resolution, SDK, options such as `--isolation` and `--dart-define`, Flutter assets and ordinary `File` reads in the project and its path dependencies.
+A test that reaches them through a symlink outside the project, or with other upper and lower case, always runs.
 `--skip-unchanged` assumes packages in the pub cache and the Flutter SDK are unchanged while their versions stay the same, so run without the flag after editing them directly.
 Where the VM can't narrow a source change to individual files, more tests run.
 Hottest reruns a test file if it finds `spawnUri` or `spawnHybrid` in the file or its project or path dependency sources, since the compiler can miss the program they start.

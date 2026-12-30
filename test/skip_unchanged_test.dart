@@ -187,6 +187,25 @@ void main() => test('read', () => expect(File('sub/../d.txt').readAsStringSync()
     expect(changed.tests, {'read': failed}, reason: changed.combined);
   }, testOn: 'posix');
 
+  test('a file that a symlink outside the project leads to counts', () async {
+    final fixture = await _fixture();
+    final temp = Directory.systemTemp.createTempSync('hottest_link_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    Link('${temp.path}/project').createSync(fixture.root);
+    fixture
+      ..write('d.txt', 'ok')
+      ..write('test/read_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('read', () => expect(File('${temp.path}/project/d.txt').readAsStringSync(), 'ok'));
+''');
+    expect((await _run(fixture)).tests, {'read': passed});
+    fixture.write('d.txt', 'changed');
+    final changed = await _run(fixture);
+    expect(changed.tests, {'read': failed}, reason: changed.combined);
+  }, testOn: 'posix');
+
   test('opted out files, links and listings always run', () async {
     final fixture = await _fixture();
     fixture
@@ -237,6 +256,40 @@ void main() => test('plain', () async {
     final next = await fixture.run(['--skip-unchanged'], extraEnvironment: {'FAIL': 'again'});
     expect(next.tests, {'plain': failed}, reason: next.combined);
     expect(next.stdout, contains('plain failure'));
+  });
+
+  test('a crash in a plain or --skip-unchanged run invalidates the pass of only that file', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/crash_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('crash', () {
+  final marker = Platform.environment['CRASH_ONCE'];
+  if (marker != null && !File(marker).existsSync()) {
+    File(marker).createSync();
+    exit(3);
+  }
+});
+''')
+      ..write('test/ok_test.dart', _pass);
+    const isolation = '--isolation=test';
+    expect((await _run(fixture, [isolation])).exitCode, 0);
+    expect((await _run(fixture, [isolation])).stdout, contains('nothing to run'));
+    final marker = File('${fixture.temp.path}/crashed');
+    final environment = {'CRASH_ONCE': marker.path};
+    final plain = await fixture.run([isolation], extraEnvironment: environment);
+    expect(plain.tests, {'crash': passed, 'ok': passed}, reason: plain.combined);
+    expect(marker.existsSync(), isTrue);
+
+    marker.deleteSync();
+    final retry = await fixture.run(['--skip-unchanged', isolation], extraEnvironment: environment);
+    expect(retry.tests, {'crash': passed}, reason: retry.combined);
+    expect(marker.existsSync(), isTrue);
+
+    final next = await _run(fixture, [isolation]);
+    expect(next.tests, {'crash': passed}, reason: next.combined);
   });
 
   test('a pass with a filter never clears an order-dependent failure', () async {
