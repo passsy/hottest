@@ -99,20 +99,39 @@ void main() {
     expect(Directory('${fixture.root}/build/hottest/failures').listSync(), isEmpty);
   });
 
-  test('a killed watch leaves its tests free for another watch', () async {
+  test('a killed watch leaves its tests free for another watch, but not its defines', () async {
     final fixture = await Fixture.dart('hottest_killed_watch_');
     addTearDown(fixture.dispose);
-    fixture.write('test/a_test.dart', _failing('a'));
-    final first = await fixture.watch(['--workers=1']);
+    fixture.write('test/a_test.dart', '''
+import 'package:test/test.dart';
+const feature = bool.fromEnvironment('FEATURE');
+void main() {
+  test('a fails with the feature', () => expect(feature, isFalse));
+  test('a fails without the feature', () => expect(feature, isTrue));
+}
+''');
+    final first = await fixture.watch(['--workers=1', '--dart-define=FEATURE=true']);
     await first.next('Watching ');
     final log = File('${fixture.root}/${_logIn(first.log)}');
+    expect(log.path, contains('a_fails_with_the_feature'));
     expect(log.existsSync(), isTrue);
     await first.signal(ProcessSignal.sigkill);
 
-    fixture.write('test/a_test.dart', _failing('a').replaceFirst('throw', '// throw'));
+    // Where hottest 0.4.0 left it, for any defines.
+    final build = Directory('${fixture.root}/build/hottest');
+    build
+        .listSync()
+        .whereType<File>()
+        .firstWhere((it) => it.path.contains('watch_') && it.path.endsWith('.dill'))
+        .copySync('${build.path}/watch.dill');
+    final reload = File('${build.path}/watch_1.dill.reload-0.dill')..createSync();
+
     final second = await fixture.watch(['--workers=1']);
-    await second.nextSummary(passed: 2);
+    await second.next('Watching ');
+    expect(_logIn(second.log), contains('a_fails_without_the_feature'));
+    expect(second.log, contains(RegExp('✗ 1 failed  ✓ 1 passed')));
     expect(log.existsSync(), isFalse);
+    expect(reload.existsSync(), isFalse);
   });
 
   test('two runs that start at once bundle the assets once', tags: 'flutter', skip: skipWithoutFlutter, () async {

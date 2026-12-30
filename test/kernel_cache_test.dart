@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:test/test.dart';
 
@@ -33,6 +34,38 @@ void main() {
     cloneOrCopy(original, copy.path);
 
     expect(copy.readAsStringSync(), 'kernel');
+  });
+
+  test('a kernel is only kept when it is known to have the same flags', () {
+    final dill = File('${tempDir().path}/watch-2.dill');
+    final sources = File('${dill.path}.sources');
+    const flags = ['-DKEY=two\nlines', '-DVERSION=1'];
+    const otherFlags = ['-DKEY=two\nlines', '-DVERSION=2'];
+    void compile() {
+      dill.writeAsStringSync('kernel');
+      sources.writeAsStringSync('sources');
+    }
+
+    // Nobody knows the flags, as after an older hottest.
+    compile();
+    dropKernelOfOtherFlags(dill, flags);
+    expect([dill.existsSync(), sources.existsSync()], [false, false]);
+
+    // Killed right after the compile.
+    compile();
+    dropKernelOfOtherFlags(dill, flags);
+    expect([dill.existsSync(), sources.existsSync()], [true, true]);
+
+    // A complete fingerprint, as after a run.
+    fingerprintOf(dill).writeAsStringSync(compileFingerprint(sources, flags)!);
+    dropKernelOfOtherFlags(dill, flags);
+    expect(dill.existsSync(), isTrue);
+
+    dropKernelOfOtherFlags(dill, otherFlags);
+    expect([dill.existsSync(), sources.existsSync()], [false, false]);
+    compile();
+    dropKernelOfOtherFlags(dill, flags);
+    expect(dill.existsSync(), isFalse);
   });
 
   test('another checkout starts from the kernel of the first', () async {

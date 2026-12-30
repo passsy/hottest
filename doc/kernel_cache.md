@@ -50,13 +50,18 @@ A new worktree is an rsync copy of the checkout at another path, without `build/
 
 Every level only gives the compiler a starting point.
 The frontend server compares every library in the kernel with its source file and recompiles the ones that differ, plus everything that depends on them.
-A wrong or stale kernel therefore costs time, never correctness.
+A stale kernel therefore costs time, never correctness.
+The exception is a kernel compiled with other flags: its unchanged libraries keep the constants of the old `--dart-define`s, so hottest never starts from one.
 
 ## Level 1: the build kernel
 
 After each compile the frontend server writes `build/hottest/entry.dill`.
 The next run starts from it and compiles only the files that changed.
 If neither the sources nor the lockfile nor the flags changed, hottest skips the compiler altogether, based on the size and modification time of every source.
+
+`entry.dill.fingerprint` holds the flags and those sizes and times.
+With `--dart-define`s, the names get a suffix, like `entry_1x2y3z.dill`, so each set of defines has its own kernel.
+Before a run or `--watch` compiles, it deletes a kernel whose fingerprint is missing or has other flags, as after a Flutter upgrade, and writes the flags for the next one.
 
 ## Level 2: the project kernel
 
@@ -73,7 +78,7 @@ The others can also start from the project kernel. They compile to `entry-2.dill
 | A runs again | starts from its own `entry.dill` | | A's program |
 | B runs again | | starts from its own `entry.dill` | unchanged when nothing compiled |
 
-- **B starts from another checkout's kernel only once:** on its first run, after its `build/` was deleted, or after other `--dart-define`s, which delete `entry.dill`.
+- **B starts from another checkout's kernel only once:** on its first run, after its `build/` was deleted, or with other `--dart-define`s, which have their own kernel.
   From then on it starts from its own.
 - **Which kernel B gets:** the last one any checkout with the same key stored, not necessarily A's.
 - **`entry.dill` is rewritten** on every compile.

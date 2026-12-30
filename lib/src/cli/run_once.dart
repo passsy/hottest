@@ -127,20 +127,11 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   final compileStart = DateTime.now();
   await writeEntry(testFiles, sdk: sdk, entry: session.files.entry);
   final dill = session.files.dill(options.dillSuffix);
-  final fingerprintFile = File('${dill.path}.fingerprint');
+  final fingerprintFile = fingerprintOf(dill);
   final sourcesFile = session.files.sources(options.dillSuffix);
-  final flags = compileFlags(sdk, options).join(' ');
-  final isOtherFlags = fingerprintFile.existsSync() && fingerprintFile.readAsLinesSync().firstOrNull != flags;
-  if (isOtherFlags) {
-    // Compiled with other defines, whose constants an incremental compile
-    // from it would keep.
-    for (final file in [dill, sourcesFile, fingerprintFile]) {
-      if (file.existsSync()) {
-        file.deleteSync();
-      }
-    }
-  }
-  final fingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options));
+  final flags = compileFlags(sdk, options);
+  dropKernelOfOtherFlags(dill, flags);
+  final fingerprint = compileFingerprint(sourcesFile, flags);
   final upToDate =
       !options.forceCompile &&
       dill.existsSync() &&
@@ -180,11 +171,11 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
-    final compiledFingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options))!;
+    final compiledFingerprint = compileFingerprint(sourcesFile, flags)!;
     saved?.compiled(compiler.sourcePaths);
     final outdated = !compiled.isEntryIntact || changedWhileCompiling(compiler.sourcePaths, compileStart);
     canSave = canSave && !outdated;
-    fingerprintFile.writeAsStringSync(outdated ? flags : compiledFingerprint);
+    fingerprintFile.writeAsStringSync(outdated ? flagsFingerprint(flags) : compiledFingerprint);
     if (session.isFirst) {
       kernelCache.store(dill);
     }
@@ -205,7 +196,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   if (canSave) {
     if (upToDate) {
       saved!.compiled(sourcesFile.readAsLinesSync());
-      canSave = fingerprint == compileFingerprint(sourcesFile, compileFlags(sdk, options));
+      canSave = fingerprint == compileFingerprint(sourcesFile, flags);
     }
     fileReads = FileReads(saved!.roots);
   }

@@ -5,6 +5,7 @@
 - Several hottest can run in one project at the same time. Two that started together could run each other's tests, and one said `✓ 0 passed`. Failure logs of other test files now stay until you run those files again.
 - `--watch` exits with an error when another one already watches some of the same test files or folders.
 - Fixed a killed run whose compiler finished later replacing the newer kernel of the next run.
+- Fixed `--watch` running tests with the `--dart-define`s of the last watch, or the `FlutterVersion` from before a Flutter upgrade.
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
 - Fixed `--skip-unchanged` missing file changes or test failures when paths use symlinks or different capitalization ([#94](https://github.com/passsy/hottest/issues/94)).
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.

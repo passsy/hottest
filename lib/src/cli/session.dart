@@ -107,10 +107,9 @@ class Session {
     // Something like flutter clean can delete the directory meanwhile.
     if (!isFirst && Directory(outDir).existsSync()) {
       final name = files.name;
-      final kernel = RegExp('^${RegExp.escape(name)}(_[^.]*)?\\.dill');
       for (final file in Directory(outDir).listSync().whereType<File>()) {
         final fileName = baseName(file.path);
-        if (fileName == '$name.dart' || kernel.hasMatch(fileName)) {
+        if (fileName == '$name.dart' || files.kernels.hasMatch(fileName)) {
           try {
             file.deleteSync();
           } on FileSystemException {
@@ -131,6 +130,10 @@ extension type const SessionFiles(String name) {
 
   /// The kernel of [entry], [suffix] tells those with other defines apart.
   File dill([String suffix = '']) => File('$outDir/$name$suffix.dill');
+
+  /// Matches the names of the kernels with any suffix, and of the files next to
+  /// them.
+  RegExp get kernels => RegExp('^${RegExp.escape(name)}(_[^.]*)?\\.dill');
 
   File sources(String suffix) => File('${dill(suffix).path}.sources');
 }

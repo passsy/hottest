@@ -236,11 +236,12 @@ Future<({String? filter, bool restart})> _watchSession(
   Session own,
   StatusLine status,
 ) async {
-  final dill = own.files.dill();
+  final dill = own.files.dill(options.dillSuffix);
   // The session compiles its kernel anew, with every change so far.
   hotReloads.clear();
   for (final file in dill.parent.existsSync() ? dill.parent.listSync().whereType<File>() : const <File>[]) {
-    if (file.path.startsWith('${dill.path}.reload-')) {
+    final name = baseName(file.path);
+    if (own.files.kernels.hasMatch(name) && name.contains('.dill.reload-')) {
       try {
         file.deleteSync();
       } on FileSystemException {
@@ -278,6 +279,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final compileStart = DateTime.now();
   // Started now, it answers on the first save.
   final analysis = analysisFor(sdk)..warmUp();
+  dropKernelOfOtherFlags(dill, compileFlags(sdk, options));
   status.show('compiling ${testFiles.length} test files');
   final (:compiler, :entry, :broken, :isEntryIntact) = await compileTestFiles(
     sdk,
