@@ -24,6 +24,11 @@ void main() {
     expect(runsOnThisVm("@TestOn('(((')\n"), isTrue);
   });
 
+  test('ignores selectors containing a dollar sign', () {
+    expect(testOnSelector(r"@TestOn('$kPlatform')"), isNull);
+    expect(testOnSelector(r"@t.TestOn('$kPlatform')"), isNull);
+  });
+
   test('passes the selector to the worker without the import prefix', () {
     expect(declareArguments("@TestOn('vm')\nlibrary;\n"), ', testOn: "vm"');
     expect(declareArguments("@t.TestOn('vm')\nlibrary;\n"), ', testOn: "vm"');

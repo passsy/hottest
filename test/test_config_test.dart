@@ -90,6 +90,16 @@ import 'package:test/test.dart' as t;
     for (final prefix in ['', 't.']) {
       String arguments(String annotation) => fileAnnotationArguments('@$prefix$annotation');
 
+      test('preserves unmatched parentheses in @${prefix}Skip reasons', () {
+        expect(arguments("Skip(':)')"), ", skip: Skip(':)').reason ?? true");
+        expect(arguments("Skip('broken (see 12')"), ", skip: Skip('broken (see 12').reason ?? true");
+      });
+
+      test('omits unterminated strings in @${prefix}Skip', () {
+        expect(arguments("Skip(':)"), '');
+        expect(arguments('Skip(":)'), '');
+      });
+
       test('omits interpolation in @${prefix}Skip and @${prefix}Tags', () {
         expect(arguments(r"Skip('see $kIssue')"), '');
         expect(arguments(r"Tags(['${kIssue}x'])"), '');

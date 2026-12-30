@@ -86,15 +86,16 @@ String? _balanced(String text, int start) {
   if (open == -1) {
     return line.trim() == 'Timeout.none' ? 'Timeout.none' : null;
   }
+  final masked = text.substring(start).replaceAllMapped(_strings, (match) => ' ' * (match.end - match.start));
   var depth = 0;
-  for (var i = start + open; i < text.length; i++) {
-    if (text[i] == '(') {
+  for (var i = open; i < masked.length; i++) {
+    if (masked[i] == '(') {
       depth++;
     }
-    if (text[i] == ')') {
+    if (masked[i] == ')') {
       depth--;
       if (depth == 0) {
-        return text.substring(start, i + 1);
+        return text.substring(start, start + i + 1);
       }
     }
   }
@@ -102,8 +103,8 @@ String? _balanced(String text, int start) {
 }
 
 bool _isLiteral(String expression) {
-  final withoutStrings = expression.replaceAll(_strings, "''");
-  if (withoutStrings.contains(r'$')) {
+  final withoutStrings = expression.replaceAll(_strings, '');
+  if (withoutStrings.contains(RegExp(r'''[$'"]'''))) {
     return false;
   }
   return _identifiers.allMatches(withoutStrings).every((it) => _literalNames.contains(it.group(0)));

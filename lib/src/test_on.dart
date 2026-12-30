@@ -5,7 +5,7 @@ import 'package:test_api/backend.dart';
 // ignore: implementation_imports
 import 'package:test_api/src/backend/operating_system.dart';
 
-final _testOn = RegExp(r'''^\s*@(?:[\w$]+\.)?TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
+final _testOn = RegExp(r'''^\s*@(?:[\w$]+\.)?TestOn\(\s*(['"])([^$\r\n]+?)\1\s*\)''', multiLine: true);
 
 /// The platform selector from a test file's `@TestOn` annotation.
 String? testOnSelector(String source) => _testOn.firstMatch(source)?.group(2);
