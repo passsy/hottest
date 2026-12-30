@@ -187,6 +187,25 @@ void main() => test('read', () => expect(File('sub/../d.txt').readAsStringSync()
     expect(changed.tests, {'read': failed}, reason: changed.combined);
   }, testOn: 'posix');
 
+  test('a file that a symlink outside the project leads to counts', () async {
+    final fixture = await _fixture();
+    final temp = Directory.systemTemp.createTempSync('hottest_link_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    Link('${temp.path}/project').createSync(fixture.root);
+    fixture
+      ..write('d.txt', 'ok')
+      ..write('test/read_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() => test('read', () => expect(File('${temp.path}/project/d.txt').readAsStringSync(), 'ok'));
+''');
+    expect((await _run(fixture)).tests, {'read': passed});
+    fixture.write('d.txt', 'changed');
+    final changed = await _run(fixture);
+    expect(changed.tests, {'read': failed}, reason: changed.combined);
+  }, testOn: 'posix');
+
   test('opted out files, links and listings always run', () async {
     final fixture = await _fixture();
     fixture

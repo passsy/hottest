@@ -120,6 +120,25 @@ void main() {
     }
   });
 
+  _test('a run of the same file under another name removes its pass', (run) {
+    Link(Directory('linked').path).createSync('test');
+    const linked = 'linked/a b_test.dart';
+    run.saveBoth();
+    PlainRun.begin([linked]);
+    expect(run.checkBoth(), [_other]);
+    run.saveBoth();
+    run.beginOther(linked);
+    expect(run.checkBoth(), [_other]);
+  }, testOn: '!windows');
+
+  _test('a run of the same file in another case removes its pass', (run) {
+    final path = _file.replaceFirst('a b', 'A B');
+    run.saveBoth();
+    PlainRun.begin([path]);
+    // Only then it is the same file.
+    expect(run.checkBoth(), [if (!File(path).existsSync()) _file, _other]);
+  });
+
   _test('a plain pass preserves the old inputs and saves no new file', (run) {
     run.finish(run.begin());
     run.source.writeAsStringSync('changed');
@@ -310,7 +329,7 @@ const Declaration _otherEntry = (
 const _both = [_testEntry, _otherEntry];
 final _pass = TestResult(1, [], null);
 
-void _test(String description, void Function(_Run run) body, {bool flutter = false}) {
+void _test(String description, void Function(_Run run) body, {bool flutter = false, String? testOn}) {
   test(description, () {
     final temp = Directory.systemTemp.createTempSync('hottest_pass_');
     addTearDown(() => temp.deleteSync(recursive: true));
@@ -330,7 +349,7 @@ void _test(String description, void Function(_Run run) body, {bool flutter = fal
       }
       body(_Run(sdk));
     }, Project(temp));
-  });
+  }, testOn: testOn);
 }
 
 class _Run {
@@ -345,6 +364,8 @@ class _Run {
   }
 
   UnchangedFiles check([List<String> args = const []]) => _load(args).begin([_file]);
+
+  void beginOther(String file) => _load([]).begin([file]);
 
   void saveBoth() {
     final saved = _load([])

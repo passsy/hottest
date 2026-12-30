@@ -44,6 +44,15 @@ abstract class _PassStore {
     });
   }
 
+  /// A file can run under another name than its pass has, through a symlink or
+  /// in another case, and fail. Only the pass under the same name comes back.
+  void _removeOtherNames(List<String> files) {
+    if (_passes.isNotEmpty) {
+      final selected = files.map(realPath).toSet();
+      _passes.removeWhere((file, _) => selected.contains(realPath(file)));
+    }
+  }
+
   void _commit() {
     _locked(() {
       // A newer invocation owns the file, including its invalidations.
@@ -79,6 +88,7 @@ class PlainRun extends _PassStore {
           run._previous[file] = pass;
         }
       }
+      run._removeOtherNames(files);
     });
     return run._previous.isEmpty ? null : run;
   }
@@ -153,6 +163,7 @@ class SavedResults extends _PassStore {
           matches[file] = pass;
         }
       }
+      _removeOtherNames(files);
       if (!options.watch) {
         _passes.addAll(matches);
       }
