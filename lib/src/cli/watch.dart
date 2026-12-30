@@ -1030,9 +1030,9 @@ Future<({String? filter, bool restart})> _watchSession(
     },
   );
 
-  void onAssetChange(String path) {
+  void onAssetChange(String path, {required bool isOfRun}) {
     final directory = File(path).parent.path;
-    if (!readReruns.isOfRun(path)) {
+    if (!isOfRun) {
       assetsChangedByRuns.remove(path);
       if (!assetFiles.contains(path)) {
         assetsChangedByRuns.remove(directory);
@@ -1094,15 +1094,25 @@ Future<({String? filter, bool restart})> _watchSession(
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
 
-  void onPathChange(String path, {bool isStructural = false, bool isDirectory = false, DateTime? eventAt}) {
+  /// Handles a change of [path]. When it came or went with a [replaced]
+  /// directory, that has a change of its own, which reruns what reads [path].
+  void onPathChange(
+    String path, {
+    bool isStructural = false,
+    bool isDirectory = false,
+    DateTime? eventAt,
+    String? replaced,
+  }) {
     if (done.isCompleted) {
       return;
     }
+    // A file keeps its times when its directory moves.
+    final isOfRun = readReruns.isOfRun(replaced ?? path);
     // Workers and the asset bundle cache assets, a restart rebundles them.
     // A new file in an asset directory may be a new asset.
     final isAsset = assetFiles.contains(path) || assetDirectories.contains(File(path).parent.path);
     if (isAsset) {
-      onAssetChange(path);
+      onAssetChange(path, isOfRun: isOfRun);
       return;
     }
     final target = links[inRealDirectory(path)];
@@ -1118,10 +1128,12 @@ Future<({String? filter, bool restart})> _watchSession(
     // A renamed directory is one event, without its files.
     final directory = withSeparator(File(path).absolute.path);
     final isTestDirectory = knownTests.any((it) => it.startsWith(directory));
-    final canBeRead = readReruns.add(path, isStructural: isStructural, isDirectory: isDirectory, eventAt: eventAt);
+    final canBeRead =
+        replaced == null &&
+        readReruns.add(path, isStructural: isStructural, isDirectory: isDirectory, eventAt: eventAt);
     if (isDart || isTestDirectory) {
       final file = File(path).absolute.path;
-      if (readReruns.isOfRun(path) && !(changed.contains(file) && !changedInRun.contains(file))) {
+      if (isOfRun && !(changed.contains(file) && !changedInRun.contains(file))) {
         changedInRun.add(file);
       } else {
         changedInRun.remove(file);
@@ -1340,7 +1352,7 @@ Future<({String? filter, bool restart})> _watchSession(
     };
     for (final file in files) {
       if (!isAsCompiled(file)) {
-        onPathChange(file, isStructural: true);
+        onPathChange(file, replaced: path);
       }
     }
   }
@@ -1478,6 +1490,12 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
+  void watchDependencies(Directory directory) {
+    subscriptions.add(
+      directory.watch().listen(onDependencies, onError: (Object error) => onWatchError(directory.path, error)),
+    );
+  }
+
   var quits = false;
   input
     ..onData((line) {
@@ -1532,13 +1550,12 @@ Future<({String? filter, bool restart})> _watchSession(
     ..resume();
   // In a pub workspace the package's own pubspec sits apart from the lockfile.
   if (File(lockfilePath).absolute.parent.path != Directory.current.path) {
-    subscriptions.add(Directory.current.watch().listen(onDependencies));
+    watchDependencies(Directory.current);
   }
   // Absolute, as Linux names the files of a directory by the path of its first
   // watch, also for the watches of onChange.
-  subscriptions
-    ..add(File(lockfilePath).absolute.parent.watch().listen(onDependencies))
-    ..add(File(packageConfigPath).absolute.parent.watch().listen(onDependencies));
+  watchDependencies(File(lockfilePath).absolute.parent);
+  watchDependencies(File(packageConfigPath).absolute.parent);
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');

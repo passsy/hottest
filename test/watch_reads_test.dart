@@ -174,6 +174,21 @@ Future<void> main() async {
   test('settles when a test replaces a directory it lists on every run', () async {
     final fixture = await _fixture();
     fixture
+      ..write('swapped/a.txt', 'a')
+      ..write('build/other/b.txt', 'b')
+      ..write(
+        'test/swap_test.dart',
+        _test(
+          'swap',
+          // The files keep the times from before the run.
+          body: '''
+    Directory('swapped').listSync();
+    Directory('swapped').renameSync('build/next');
+    Directory('build/other').renameSync('swapped');
+    Directory('build/next').renameSync('build/other');
+''',
+        ),
+      )
       ..write('fixtures/initial.txt', '')
       ..write('test/none_test.dart', Fixture.quietTest())
       ..write(
@@ -190,12 +205,14 @@ Future<void> main() async {
         ),
       );
     final watch = await fixture.watch(['--workers=1']);
-    await watch.nextSummary(passed: 2, states: const ['done', 'outdated']);
+    await watch.nextSummary(passed: 3, states: const ['done', 'outdated']);
     await watch.settle();
-    // Replace it again now that the directory itself has a watch.
+    // Replace them again now that the directories themselves have a watch.
     await _pause();
-    fixture.write('fixtures/added.txt', '');
-    expect((await watch.settle())['list'], isPositive, reason: watch.log);
+    fixture
+      ..write('fixtures/added.txt', '')
+      ..write('swapped/added.txt', '');
+    expect(await watch.settle(), {'list': isPositive, 'swap': isPositive}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
