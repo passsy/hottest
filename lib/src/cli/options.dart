@@ -250,6 +250,9 @@ class Options {
 
   /// `--exclude-tags` selectors, a test whose tags match any is left out.
   final List<String> excludeTags;
+
+  bool get selectsTags => tags.isNotEmpty || excludeTags.isNotEmpty;
+
   final bool forceCompile;
 
   /// Leaves out the test files whose tests all passed before, with the same

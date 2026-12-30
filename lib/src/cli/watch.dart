@@ -638,6 +638,7 @@ Future<({String? filter, bool restart})> _watchSession(
   String overallState() => formatWatchOverallState(
     tests: pool.declarations,
     filter: filter,
+    selectsTags: options.selectsTags,
     outcomes: testOutcomes,
     failedTearDowns: failedTearDowns,
     unloadedFiles: {...broken.keys, ...pool.undeclarable.keys}.length,
@@ -891,7 +892,9 @@ Future<({String? filter, bool restart})> _watchSession(
     final codeNote = isOldCode ? '  (old code, the last change does not compile)' : '';
     final end = '$summary$scope$note$codeNote$shownFilter';
     if (!isLog) {
-      prompt.log(end);
+      // Nothing else on the line shows that a mistyped tag matches no test.
+      final isEmptyByTags = options.selectsTags && names.isEmpty && !isOldCode;
+      prompt.log(isEmptyByTags ? '$end${overallState()}' : end);
     }
 
     failedTests
@@ -1651,6 +1654,7 @@ Future<({String? filter, bool restart})> _watchSession(
 String formatWatchOverallState({
   required List<Declaration> tests,
   required String? filter,
+  required bool selectsTags,
   required Map<TestId, TestOutcome> outcomes,
   required Set<String> failedTearDowns,
   required int unloadedFiles,
@@ -1689,7 +1693,7 @@ String formatWatchOverallState({
     flaky: flaky,
     unloaded: unloadedFiles,
     tearDowns: tearDowns,
-    noMatch: tests.isNotEmpty,
+    noMatch: tests.isNotEmpty || selectsTags,
   );
 }
 
