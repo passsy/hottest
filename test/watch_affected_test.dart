@@ -459,6 +459,56 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('notices saves in directories that were deleted and created again', () async {
+    final fixture = await _fixture();
+    String a(int value) => 'int a() => $value;\n';
+    fixture
+      ..write('lib/src/deep/a.dart', a(1))
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/src/deep/a.dart'], body: 'expect(a(), 1);'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    /// Recreates the directory with a changed file, then saves that again.
+    Future<void> expectNoticed() async {
+      // Longer than it takes to notice that the directory is gone.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      fixture.write('lib/src/deep/a.dart', a(2));
+      await watch.nextSummary(passed: 0, failed: 1);
+      fixture.write('lib/src/deep/a.dart', a(1));
+      await watch.nextSummary(passed: 1);
+    }
+
+    var moves = 0;
+    for (final path in ['lib/src/deep', 'lib/src']) {
+      final directory = Directory('${fixture.root}/$path');
+      directory.deleteSync(recursive: true);
+      await expectNoticed();
+      directory.renameSync('${fixture.temp.path}/moved${moves++}');
+      await expectNoticed();
+    }
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('runs the tests of a directory that was deleted and created again', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/a_test.dart', _test('a'))
+      ..write('test/more/b_test.dart', _test('b'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+
+    Directory('${fixture.root}/test/more').deleteSync(recursive: true);
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.write('test/more/b_test.dart', _test('b'));
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 2);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('waits for a fix when it restarts with a compile error', () async {
     final fixture = await _fixture();
     fixture
