@@ -97,6 +97,10 @@ class WorkerPool {
   /// counts as a failed test.
   final Map<String, String> undeclarable = {};
 
+  /// The test files with a test that crashed its worker and ran once more
+  /// under `--isolation=test`. The result of that test doesn't tell.
+  final Set<String> crashRetriedFiles = {};
+
   int get workersUsed => _peakWorkers;
   int _peakWorkers = 0;
   WorkerConcurrency? _runningConcurrency;
@@ -919,6 +923,7 @@ class WorkerPool {
               // runs once more in the replacement; crashing again fails it.
               if (crashed && isolation == Isolation.test) {
                 if (crashRetried.add(index)) {
+                  crashRetriedFiles.add(file);
                   live?.timeline?.cancel(slot);
                   progress.stopped(worker.id);
                   scheduler.giveBack(batch.sublist(i));
