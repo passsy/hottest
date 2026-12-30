@@ -1344,6 +1344,8 @@ Future<({String? filter, bool restart})> _watchSession(
           sources.every((it) => _contentOf(it) == compiled[it] && !changed.contains(it) && !pending.contains(it));
     }
 
+    // A directory above a path dependency has no readers of its own.
+    final replaced = reads.isInScope(path) ? path : null;
     final below = withSeparator(path);
     final files = {
       for (final file in {...compiled.keys, ...sourcesOfFile.keys, ...assetFiles})
@@ -1352,7 +1354,7 @@ Future<({String? filter, bool restart})> _watchSession(
     };
     for (final file in files) {
       if (!isAsCompiled(file)) {
-        onPathChange(file, replaced: path);
+        onPathChange(file, isStructural: true, replaced: replaced);
       }
     }
   }
