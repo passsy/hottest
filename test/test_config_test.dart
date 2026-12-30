@@ -102,6 +102,14 @@ import 'package:test/test.dart' as t;
         expect(arguments(r"Skip('''a')$kIssue''')"), '');
       });
 
+      test('ignores annotation-like lines inside @${prefix}Skip strings', () {
+        const reason = "'''\nRemove this:\n@Skip()\n'''";
+        expect(
+          arguments("Skip($reason)\n@${prefix}Tags(['slow'])\n"),
+          ", skip: Skip($reason).reason ?? true, tags: Tags(['slow']).tags.toList()",
+        );
+      });
+
       test('omits unterminated strings in @${prefix}Skip', () {
         expect(arguments("Skip(':)"), '');
         expect(arguments('Skip(":)'), '');

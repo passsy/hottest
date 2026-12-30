@@ -67,12 +67,18 @@ const _literalNames = {
 String fileAnnotationArguments(String source) {
   final header = source.split(RegExp(r'^\s*(library\b|import\b|part\b|void\s+main\b)', multiLine: true)).first;
   final arguments = StringBuffer();
+  var copiedUntil = 0;
   for (final match in _annotation.allMatches(header)) {
+    if (match.start < copiedUntil) {
+      continue;
+    }
     final name = match.group(1)!;
-    final expression = _balanced(header, match.end - name.length);
+    final start = match.end - name.length;
+    final expression = _balanced(header, start);
     if (expression == null || !_isLiteral(expression)) {
       continue;
     }
+    copiedUntil = start + expression.length;
     switch (name) {
       case 'Timeout':
         arguments.write(', timeout: $expression');
