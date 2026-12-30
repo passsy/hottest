@@ -656,6 +656,7 @@ class WorkerPool {
     // the blocked tests together in a fresh engine. Never retry a hook alone.
     final blocked = <String, Map<int, String>>{};
     final retryingSetup = <String>{};
+    final blockedAfterExit = <int, String>{};
     final totalMemoryBytes = _sdk.isFlutter ? availableMemoryBytes() : null;
 
     // Whether [worker] has to make room before it runs more engines, see
@@ -866,7 +867,18 @@ class WorkerPool {
           final fileBefore = worker.lastFile;
           worker.lastFile = batchFile;
           worker.progress = progress;
-          final pending = worker.runBatch(batch.map(_address).toList());
+          final running = worker.runBatch([
+            for (final index in batch)
+              if (!blockedAfterExit.containsKey(index)) _address(index),
+          ]);
+          var nextResult = 0;
+          final pending = [
+            for (final index in batch)
+              if (blockedAfterExit[index] case final setup?)
+                Future.value(TestResult(0, const [], null, blockedBy: setup))
+              else
+                running[nextResult++],
+          ];
           var hung = false;
           // Its engine ended without telling which fonts it loaded, so the rest
           // of its file gets a new process, see isReplaced in worker.dart.
@@ -878,13 +890,16 @@ class WorkerPool {
               final index = batch[i];
               final (file, name) = (declarations[index].file, declarations[index].testName);
               live?.timeline?.start(slot);
+              final roundTrip = Stopwatch()..start();
               int? spanStartUs;
               void started() {
+                // In file isolation a later group can have expensive setup
+                // too. Estimate its other tests from the body alone.
+                if (isolation == Isolation.file) roundTrip.reset();
                 spanStartUs = timelineClock?.elapsedMicroseconds;
                 progress.started(worker.id, file, name, expected: expected(index));
               }
 
-              final roundTrip = Stopwatch()..start();
               var timedOutTearDown = false;
               TestResult onHung(Duration limit) {
                 hung = true;
@@ -921,7 +936,16 @@ class WorkerPool {
                 break;
               }
               // Its worker crashed under it, not after it passed.
-              final crashed = !hung && worker.hasExited && result.infraFailure;
+              final crashed = !hung && worker.hasExited && result.infraFailure && result.blockedBy == null;
+              // A replacement worker must not attempt the same blocking setup
+              // once per remaining test. Unrelated groups still run normally.
+              if (result.blockedBy != null && (hung || worker.hasExited) && worker.setupRange != null) {
+                final range = worker.setupRange!;
+                final offset = _firstOfFile[file]!;
+                for (var position = range.first; position < range.end; position++) {
+                  blockedAfterExit[offset + position] = result.blockedBy!;
+                }
+              }
               // Every test already runs alone, so a test that crashed its worker
               // runs once more in the replacement; crashing again fails it.
               if (crashed && isolation == Isolation.test) {
@@ -933,7 +957,10 @@ class WorkerPool {
                   break;
                 }
               }
-              if (isolation == Isolation.file && !retryingSetup.contains(file) && result.blockedBy != null && !hung) {
+              if (isolation == Isolation.file &&
+                  !retryingSetup.contains(file) &&
+                  result.blockedBy != null &&
+                  !blockedAfterExit.containsKey(index)) {
                 (blocked[file] ??= {})[index] = result.blockedBy!;
                 live?.timeline?.cancel(slot);
                 progress.stopped(worker.id);
@@ -977,7 +1004,7 @@ class WorkerPool {
               }
               results[index] = result;
               // The round trip, as thousands of tiny tests take mostly that.
-              scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
+              scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
               live?.finishTest(
                 slot,
                 file,

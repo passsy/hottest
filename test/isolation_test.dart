@@ -757,6 +757,33 @@ void main() {
     expect(stateSection, contains('DA:13,1'));
   });
 
+  test('a setup that exits its worker blocks the group once and leaves siblings runnable', () async {
+    const file = 'test/exit_setup_test.dart';
+    fixture.write(file, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  group('broken', () {
+    setUpAll(() {
+      File('setup_runs').writeAsStringSync('x', mode: FileMode.append);
+      exit(3);
+    });
+    test('one', () {});
+    test('two', () {});
+  });
+  test('outside', () {});
+}
+''');
+    final run = await runHottest(['--workers=1', file]);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.tests['broken (setUpAll)'], (result: 'failure', skipped: false));
+    expect(run.tests['broken one']?.skipped, isTrue);
+    expect(run.tests['broken two']?.skipped, isTrue);
+    expect(run.tests['outside'], (result: 'success', skipped: false));
+    expect(File('$projectRoot/setup_runs').readAsStringSync(), 'x');
+  });
+
   test('rechecks a failed setUpAll together with its blocked tests only', () async {
     const file = 'test/flaky_setup_test.dart';
     fixture.write(file, '''

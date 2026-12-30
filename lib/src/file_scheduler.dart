@@ -176,10 +176,8 @@ class FileScheduler implements Scheduler {
     _notify();
   }
 
-  /// Records that a test finished after [ms], of which its file's setUpAll
-  /// took [setUpAllMs].
   @override
-  void finished(int index, {required int ms, int setUpAllMs = 0}) {
+  void finished(int index, {required int ms}) {
     final file = _fileOf[index];
     if (file == null) {
       return _notify();
@@ -188,8 +186,8 @@ class FileScheduler implements Scheduler {
     final tests = _files[file]!;
     if (_firsts.contains(index)) {
       final before = tests.first;
-      if (before == null || ms > before.ms) {
-        tests.first = (index: index, ms: ms, setUpAllMs: setUpAllMs);
+      if (before == null || ms > before) {
+        tests.first = ms;
       }
     } else {
       final ran = tests.ran ?? (ms: 0, count: 0);
@@ -238,7 +236,7 @@ class FileScheduler implements Scheduler {
   /// of the file that ran, null before any did.
   int? _usualMs(String file) {
     final _FileTests(:ran, :first) = _files[file]!;
-    return (ran != null ? ran.ms ~/ ran.count : null) ?? (first == null ? null : max(1, first.ms - first.setUpAllMs));
+    return (ran != null ? ran.ms ~/ ran.count : null) ?? (first == null ? null : max(1, first));
   }
 
   void _notify() {
@@ -260,8 +258,8 @@ class _FileTests {
   /// have none, updated as tests go in and out.
   ({int ms, int unknown}) left = (ms: 0, unknown: 0);
 
-  /// The first test of this file on its worker, which includes setUpAll.
-  ({int index, int ms, int setUpAllMs})? first;
+  /// Duration of the first test of this file on its worker.
+  int? first;
 
   /// Sum and count of the tests after the first.
   ({int ms, int count})? ran;

@@ -245,6 +245,8 @@ class Worker {
   HookResults hooks = HookResults();
   void Function(HookResult hook, Duration elapsed, bool failed)? onHook;
   HookResult? _hook;
+  // Which tests must stay blocked even if setup kills the whole worker.
+  ({int first, int end})? setupRange;
   Duration? _hookLimit;
   final _hookWatch = Stopwatch();
   void Function()? _phaseChanged;
@@ -498,6 +500,10 @@ class Worker {
         final file = map['file'] as String;
         final name = map['name'] as String;
         final setup = map['setup'] == true;
+        setupRange = switch (map) {
+          {'first': final int first, 'end': final int end} => (first: first, end: end),
+          _ => null,
+        };
         _hook = isRechecking ? HookResult(file, name, setup: setup) : hooks.get(file, name, setup: setup);
         _hookLimit = hardLimit(map['timeoutMs'] as int?) ?? const Duration(seconds: 60);
         _hookWatch
@@ -522,6 +528,7 @@ class Worker {
           );
         }
         _hook = null;
+        setupRange = null;
         progress?.stopped(id);
         _phaseChanged?.call();
       case 'RESULT':

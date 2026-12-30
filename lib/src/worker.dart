@@ -1215,16 +1215,19 @@ Future<void> _runWorker(
   // A group belongs to one parent, so each file gets a root of its own, once.
   final rootOf = <Group, Group>{};
   final hookNames = <Test, String>{};
+  final setupRanges = <Group, (int, int)>{};
   final hookLocations = <Map<String, Object?>>[];
   Suite build() {
     final suite = Suite(Group.root(const []), SuitePlatform(Runtime.vm));
     tests.clear();
     testsOfFile.clear();
     hookNames.clear();
+    setupRanges.clear();
     hookLocations.clear();
     final occurrences = <(String, String), int>{};
     void collect(Group group, List<Group> parents) {
       final groups = [...parents, group];
+      final first = tests.length;
       // Distinguish sibling groups with the same description, even when
       // per-test isolation filters out the other groups' test bodies.
       for (final hook in [group.setUpAll, group.tearDownAll]) {
@@ -1254,6 +1257,10 @@ Future<void> _runWorker(
         // Each file declares its tests without its path, which leads the name.
         (testsOfFile[file ?? ''] ??= []).add(tests.length);
         tests.add((test: entry, groups: groups, name: '$file ${entry.name}'));
+      }
+      // A file engine declares just one file, so these are file positions.
+      if (engineFile != null && !_isolatePerTest && group.setUpAll != null) {
+        setupRanges[group] = (first, tests.length);
       }
     }
 
@@ -1343,7 +1350,16 @@ Future<void> _runWorker(
     // test_api gives scaffold tests a fixed 12 minutes. Use the group's
     // configured timeout independently of the test that triggered the hook.
     final limit = path.last.metadata.timeout.apply(const Duration(seconds: 30))?.inMilliseconds;
-    final start = {'file': file, 'name': hookNames[hook] ?? hook.name, 'setup': setup, 'timeoutMs': limit};
+    final start = {
+      'file': file,
+      'name': hookNames[hook] ?? hook.name,
+      'setup': setup,
+      'timeoutMs': limit,
+      if (setup && setupRanges.containsKey(path.last)) ...{
+        'first': setupRanges[path.last]!.$1,
+        'end': setupRanges[path.last]!.$2,
+      },
+    };
     stdout.writeln('${protocolPrefix}HOOK_START ${jsonEncode(start)}');
     await stdout.flush();
     final output = StringBuffer();
