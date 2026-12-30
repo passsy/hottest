@@ -52,10 +52,16 @@ abstract class _PassStore {
 
   void _commit() {
     _locked(() {
-      // A newer invocation owns the file, including its invalidations.
-      if (_file.existsSync() && (jsonDecode(_file.readAsStringSync()) as Map)['ticket'] == _ticket) {
-        _write();
+      try {
+        final data = jsonDecode(_file.readAsStringSync()) as Map;
+        // A newer invocation owns the file, including its invalidations.
+        if (data['ticket'] != _ticket) {
+          return;
+        }
+      } on Object {
+        return;
       }
+      _write();
     });
   }
 

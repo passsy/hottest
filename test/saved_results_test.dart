@@ -343,6 +343,22 @@ void main() {
     File('build/hottest/results.json').writeAsStringSync('{"files":');
     expect(run.check().files, isEmpty);
   });
+
+  _test('finishing a run leaves a broken cache untouched', (run) {
+    final file = File('build/hottest/results.json');
+    for (final broken in ['{"files":', '[]']) {
+      run.finish(run.begin());
+      final plain = PlainRun.begin([_file])!;
+      file.writeAsStringSync(broken);
+      plain.finish(declarations: _tests, selected: [0, 1], results: {0: _pass, 1: _pass}, uncertain: {});
+      expect(file.readAsStringSync(), broken);
+
+      final saved = run.begin();
+      file.writeAsStringSync(broken);
+      run.finish(saved);
+      expect(file.readAsStringSync(), broken);
+    }
+  });
 }
 
 const _config = 'test/flutter_test_config.dart';
