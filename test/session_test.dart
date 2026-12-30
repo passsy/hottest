@@ -2,12 +2,16 @@
 @Timeout.factor(4)
 library;
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:hottest/src/cli/session.dart';
+import 'package:hottest/src/project/sdk.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
+import 'src/hottest_binary.dart';
 
 /// Several hottest at once in one project.
 void main() {
@@ -142,7 +146,105 @@ void main() => testWidgets('$name', (tester) async {
       unorderedEquals([contains('assets (parallel)'), contains('assets (cached)')]),
     );
   });
+
+  test(
+    'a killed run whose compiler finishes later does not replace the newer kernel',
+    skip: Platform.isWindows ? 'Wrapped SDK uses symlinks and a shell script.' : false,
+    () async {
+      final fixture = await Fixture.dart('hottest_killed_compile_');
+      addTearDown(fixture.dispose);
+      for (final name in ['a', 'b']) {
+        fixture.write('test/${name}_test.dart', _passing(name));
+      }
+
+      // A wrapped Dart SDK whose first compile builds the passing kernel,
+      // then waits to write --output-dill until after the next run finishes.
+      final gate = Directory('${fixture.temp.path}/gate')..createSync();
+      final hold = File('${gate.path}/hold')..createSync();
+      final started = File('${gate.path}/started');
+      final release = File('${gate.path}/release');
+      final sdk = _wrappedDartSdk(fixture.temp, hold: hold, started: started, release: release);
+
+      int? orphanPid;
+      addTearDown(() {
+        if (!release.existsSync()) {
+          release.createSync();
+        }
+        if (orphanPid case final pid? when isProcessRunning(pid)) {
+          Process.killPid(pid, ProcessSignal.sigkill);
+        }
+      });
+
+      final common = ['--dart-sdk=${sdk.path}', '--workers=1'];
+      final killed = await Process.start(
+        Platform.resolvedExecutable,
+        ['--packages=${HottestBinary.packages}', fixture.hottest, ...common],
+        workingDirectory: fixture.root,
+        environment: fixture.localEnvironment,
+        includeParentEnvironment: false,
+      );
+      unawaited(killed.stdout.drain<void>());
+      unawaited(killed.stderr.drain<void>());
+
+      final waited = Stopwatch()..start();
+      while (!started.existsSync()) {
+        if (waited.elapsed > const Duration(seconds: 30)) {
+          killed.kill(ProcessSignal.sigkill);
+          fail('Wrapped compiler did not reach the compile gate.');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      orphanPid = int.parse(started.readAsStringSync().trim());
+      expect(isProcessRunning(orphanPid), isTrue);
+
+      // Kill only hottest, leaving its frontend server alive.
+      killed.kill(ProcessSignal.sigkill);
+      await killed.exitCode;
+      expect(isProcessRunning(orphanPid), isTrue);
+
+      // Break one test and run only that file: it compiles and fails.
+      fixture.write('test/a_test.dart', _failing('a'));
+      final onlyA = [...common, 'test/a_test.dart'];
+      final second = await fixture.runLocal(onlyA);
+      expect(second.exitCode, 1, reason: '${second.stdout}${second.stderr}');
+      expect(second.stdout, contains('✗ 1 failed'));
+
+      // Let the orphan finish writing its old passing kernel and exit.
+      release.createSync();
+      waited
+        ..reset()
+        ..start();
+      while (isProcessRunning(orphanPid)) {
+        if (waited.elapsed > const Duration(seconds: 15)) {
+          fail('Orphan compiler (pid $orphanPid) did not exit.');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      // The next run reuses the cached kernel and must still fail.
+      List<File> partials() => Directory(
+        '${fixture.root}/build/hottest',
+      ).listSync().whereType<File>().where((it) => it.path.contains('.partial')).toList();
+      expect(partials(), hasLength(1));
+      final third = await fixture.runLocal(onlyA);
+      expect(third.exitCode, 1, reason: '${third.stdout}${third.stderr}');
+      expect(third.stdout, contains('✗ 1 failed'));
+
+      // A later compile deletes the orphan's leftover partial file.
+      final fourth = await fixture.runLocal(['--force-compile', ...onlyA]);
+      expect(fourth.exitCode, 1, reason: '${fourth.stdout}${fourth.stderr}');
+      expect(partials(), isEmpty);
+    },
+  );
 }
+
+String _passing(String name) =>
+    '''
+import 'package:test/test.dart';
+void main() {
+  test('$name passes', () {});
+}
+''';
 
 String _failing(String name) =>
     '''
@@ -156,3 +258,76 @@ void main() {
 ''';
 
 String _logIn(String output) => RegExp(r'build/hottest/failures/\S+__\w_fails_\w+\.log').firstMatch(output)![0]!;
+
+Directory _wrappedDartSdk(Directory temp, {required File hold, required File started, required File release}) {
+  final realSdk = dartSdkOfHottest();
+  final sdk = Directory('${temp.path}/sdk')..createSync();
+  Directory('${sdk.path}/bin').createSync();
+  File('$realSdk/version').copySync('${sdk.path}/version');
+  Link('${sdk.path}/lib').createSync('$realSdk/lib');
+  Link('${sdk.path}/bin/dart').createSync('$realSdk/bin/dart');
+  Link('${sdk.path}/bin/snapshots').createSync('$realSdk/bin/snapshots');
+
+  final wrapperDart = File('${sdk.path}/wrapper.dart')
+    ..writeAsStringSync('''
+import 'dart:convert';
+import 'dart:io';
+
+Future<void> main(List<String> args) async {
+  final realAot = ${jsonEncode('$realSdk/bin/dartaotruntime')};
+  final hold = File(${jsonEncode(hold.path)});
+  final started = File(${jsonEncode(started.path)});
+  final release = File(${jsonEncode(release.path)});
+  final outputIndex = args.indexOf('--output-dill');
+  if (outputIndex == -1 || outputIndex + 1 >= args.length || !hold.existsSync()) {
+    final passthrough = await Process.start(realAot, args, mode: ProcessStartMode.inheritStdio);
+    exit(await passthrough.exitCode);
+  }
+  try {
+    hold.deleteSync();
+  } on FileSystemException {
+    final passthrough = await Process.start(realAot, args, mode: ProcessStartMode.inheritStdio);
+    exit(await passthrough.exitCode);
+  }
+  final target = args[outputIndex + 1];
+  final staged = ${jsonEncode('${hold.parent.path}/staged.dill')};
+  final forwarded = [...args]..[outputIndex + 1] = staged;
+  final compiler = await Process.start(realAot, forwarded);
+  final stdinSub = stdin.listen(compiler.stdin.add, onDone: () {});
+  compiler.stderr.listen((_) {});
+  String? boundary;
+  await for (final line in compiler.stdout.transform(utf8.decoder).transform(const LineSplitter())) {
+    if (boundary == null && line.startsWith('result ')) {
+      boundary = line.substring('result '.length);
+    } else if (boundary != null && line.startsWith('\$boundary ')) {
+      break;
+    }
+  }
+  await stdinSub.cancel();
+  compiler.stdin.writeln('quit');
+  await compiler.exitCode;
+  File('\${started.path}.tmp')
+    ..writeAsStringSync('\$pid')
+    ..renameSync(started.path);
+  final waited = Stopwatch()..start();
+  while (!release.existsSync() && waited.elapsed < const Duration(seconds: 30)) {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  final stagedFile = File(staged);
+  File(target).writeAsBytesSync(stagedFile.readAsBytesSync());
+  stagedFile.deleteSync();
+}
+''');
+
+  String quote(String path) => "'${path.replaceAll("'", "'\\''")}'";
+  final aot = File('${sdk.path}/bin/dartaotruntime')
+    ..writeAsStringSync('''
+#!/bin/sh
+if [ -f ${quote(hold.path)} ]; then
+  exec ${quote(Platform.resolvedExecutable)} ${quote(wrapperDart.path)} "\$@"
+fi
+exec ${quote('$realSdk/bin/dartaotruntime')} "\$@"
+''');
+  Process.runSync('chmod', ['+x', aot.path]);
+  return sdk;
+}
