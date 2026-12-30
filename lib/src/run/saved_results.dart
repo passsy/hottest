@@ -20,20 +20,26 @@ import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/test_report.dart';
 
+/// A source and its stamp when it was compiled.
+typedef _Source = (String path, String stamp);
+
 /// Take passes off disk before attempting their files. An interrupted run
 /// must leave no pass behind, even if it never reported a failure.
 abstract class _PassStore {
   final _ticket = '$pid-${DateTime.now().microsecondsSinceEpoch}';
   final _passes = <String, _Pass>{};
-  static final _version = stableHash(['10', hottestVersion, ...embeddedSources.values]);
+  static final _version = stableHash(['11', hottestVersion, ...embeddedSources.values]);
 
   void _reserve(void Function() select) {
     _locked(() {
       try {
         final data = jsonDecode(_file.readAsStringSync()) as Map;
         if (data['version'] == _version) {
+          final sources = [
+            for (final [path as String, stamp as String] in (data['sources'] as List).cast<List>()) (path, stamp),
+          ];
           for (final MapEntry(:key, :value) in (data['files'] as Map).entries) {
-            _passes[key as String] = _Pass.fromJson(value as Map);
+            _passes[key as String] = _Pass.fromJson(value as Map, sources);
           }
         }
       } on Object {
@@ -55,17 +61,30 @@ abstract class _PassStore {
 
   void _commit() {
     _locked(() {
-      // A newer invocation owns the file, including its invalidations.
-      if (_file.existsSync() && (jsonDecode(_file.readAsStringSync()) as Map)['ticket'] == _ticket) {
-        _write();
+      try {
+        final data = jsonDecode(_file.readAsStringSync()) as Map;
+        // A newer invocation owns the file, including its invalidations.
+        if (data['ticket'] != _ticket) {
+          return;
+        }
+      } on Object {
+        return;
       }
+      _write();
     });
   }
 
+  /// Most files share most of their sources, so the passes refer to one list.
+  /// A source that changed between two passes is in there once per stamp.
   void _write() {
+    final indices = <_Source, int>{};
+    final files = {for (final MapEntry(:key, :value) in _passes.entries) key: value.toJson(indices)};
+    final sources = [
+      for (final (path, stamp) in indices.keys) [path, stamp],
+    ];
     final temporary = File('${_file.path}.$pid');
     temporary
-      ..writeAsStringSync(jsonEncode({'version': _version, 'ticket': _ticket, 'files': _passes}))
+      ..writeAsStringSync(jsonEncode({'version': _version, 'ticket': _ticket, 'sources': sources, 'files': files}))
       ..renameSync(_file.path);
   }
 }
@@ -253,7 +272,7 @@ class SavedResults extends _PassStore {
       _passes[file] = _Pass(
         key: _key!,
         config: config,
-        sources: {for (final source in sources) source: _compiled[source]!},
+        sources: [for (final source in sources) (source, _compiled[source]!)],
         reads: inputs,
         names: [for (final i in indices) declarations[i].name],
         skipped: {
@@ -359,10 +378,10 @@ class _Pass {
     required this.skipped,
   });
 
-  factory _Pass.fromJson(Map data) => _Pass(
+  factory _Pass.fromJson(Map data, List<_Source> sources) => _Pass(
     key: data['key'] as String,
     config: data['config'] as String?,
-    sources: Map.from(data['sources'] as Map),
+    sources: [for (final index in data['sources'] as List) sources[index as int]],
     reads: Map.from(data['reads'] as Map),
     names: List.from(data['names'] as List),
     skipped: Set.from(data['skipped'] as List),
@@ -370,22 +389,27 @@ class _Pass {
 
   final String key;
   final String? config;
-  final Map<String, String> sources;
+  final List<_Source> sources;
   final Map<String, String> reads;
   final List<String> names;
   final Set<int> skipped;
 
   bool current(String file, Map<String, String> stamps) =>
-      sources.containsKey(File(file).absolute.uri.toFilePath()) &&
-      (config == null || sources.containsKey(File(config!).absolute.uri.toFilePath())) &&
+      _hasSource(file) &&
+      (config == null || _hasSource(config!)) &&
       names.isNotEmpty &&
-      sources.entries.every((it) => stamps.putIfAbsent(it.key, () => fileStamp(File(it.key))) == it.value) &&
+      sources.every((it) => stamps.putIfAbsent(it.$1, () => fileStamp(File(it.$1))) == it.$2) &&
       reads.entries.every((it) => _readDigest(it.key) == it.value);
 
-  Map<String, Object?> toJson() => {
+  bool _hasSource(String file) {
+    final path = File(file).absolute.uri.toFilePath();
+    return sources.any((it) => it.$1 == path);
+  }
+
+  Map<String, Object?> toJson(Map<_Source, int> indices) => {
     'key': key,
     'config': config,
-    'sources': sources,
+    'sources': [for (final source in sources) indices.putIfAbsent(source, () => indices.length)],
     'reads': reads,
     'names': names,
     'skipped': skipped.toList(),
