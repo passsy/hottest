@@ -31,7 +31,7 @@ String? testConfigJson(String yaml) {
 }
 
 final _annotation = RegExp(r'^@(?:[\w$]+\.)?(Timeout|Skip|Tags)\b', multiLine: true);
-final _strings = RegExp(r'''(['"])(?:\\.|(?!\1).)*\1''');
+final _strings = RegExp(r'''(['"])(?:\\.|(?!\1)[^\\$\r\n])*\1''');
 final _identifiers = RegExp('[A-Za-z_][A-Za-z0-9_]*');
 const _literalNames = {
   'Timeout',
@@ -103,5 +103,8 @@ String? _balanced(String text, int start) {
 
 bool _isLiteral(String expression) {
   final withoutStrings = expression.replaceAll(_strings, "''");
+  if (withoutStrings.contains(r'$')) {
+    return false;
+  }
   return _identifiers.allMatches(withoutStrings).every((it) => _literalNames.contains(it.group(0)));
 }

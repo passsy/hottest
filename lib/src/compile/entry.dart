@@ -6,6 +6,7 @@ import 'package:hottest/src/compile/flutter_settings.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/test_config.dart';
+import 'package:hottest/src/test_on.dart';
 
 /// Writes the entrypoint that imports [testFiles], next to the worker.
 ///
@@ -142,8 +143,7 @@ Future<({File file, String content})> writeEntry(List<String> testFiles, {requir
 /// The arguments of `declareFile` that the entry has from the annotations in the
 /// [source] of a test file: `@TestOn`, `@Timeout`, `@Skip` and `@Tags`.
 String declareArguments(String source) {
-  final annotation = RegExp(r'''^@(?:[\w$]+\.)?TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
-  final testOn = annotation.firstMatch(source)?.group(2);
+  final testOn = testOnSelector(source);
   return '${testOn == null ? '' : ', testOn: ${jsonEncode(testOn)}'}${fileAnnotationArguments(source)}';
 }
 

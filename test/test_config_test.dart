@@ -87,6 +87,21 @@ import 'package:test/test.dart' as t;
       expect(fileAnnotationArguments('@t.Timeout(t.kLongTimeout)\nlibrary;\n'), '');
     });
 
+    for (final prefix in ['', 't.']) {
+      String arguments(String annotation) => fileAnnotationArguments('@$prefix$annotation');
+
+      test('omits interpolation in @${prefix}Skip and @${prefix}Tags', () {
+        expect(arguments(r"Skip('see $kIssue')"), '');
+        expect(arguments(r"Tags(['${kIssue}x'])"), '');
+        expect(arguments(r"Skip('see \\$kIssue')"), '');
+      });
+
+      test('preserves escaped dollars and still omits raw strings in @${prefix}Skip', () {
+        expect(arguments(r"Skip('costs \$5')"), r", skip: Skip('costs \$5').reason ?? true");
+        expect(arguments(r"Skip(r'costs $5')"), '');
+      });
+    }
+
     test('only reads the library annotations', () {
       expect(fileAnnotationArguments("import 'a.dart';\n\n@Timeout.factor(2)\nvoid helper() {}\n"), '');
     });
