@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -98,6 +99,39 @@ void main() {
     final before = assetFingerprint(packages);
     _write('images/new.txt');
     expect(assetFingerprint(packages), isNot(before));
+  });
+
+  for (final folder in ['2.0x', '3x']) {
+    _assetTest('detects the first variant in an existing $folder folder', (packages) {
+      File('pubspec.yaml').writeAsStringSync('flutter:\n  assets:\n    - images/\n    - assets/logo.png\n');
+      _write('images/logo.png');
+      _write('assets/logo.png');
+      _write('$testAssetsDirectory/assets/logo.png');
+      for (final directory in ['images', 'assets']) {
+        Directory('$directory/$folder').createSync();
+        final before = assetFingerprint(packages);
+        _write('$directory/$folder/logo.png');
+        expect(assetFingerprint(packages), isNot(before), reason: directory);
+      }
+    });
+  }
+
+  _assetTest('ignores files in other folders next to an asset', (packages) {
+    _write('assets/logo.png');
+    _write('$testAssetsDirectory/assets/logo.png');
+    Directory('assets/raw').createSync();
+    final before = assetFingerprint(packages);
+    _write('assets/raw/logo.png');
+    expect(assetFingerprint(packages), before);
+  });
+
+  _assetTest('a variant added during the first bundle leaves no fingerprint', (packages) async {
+    _write('assets/logo.png');
+    Directory('assets/2.0x').createSync();
+    await Future<void>.delayed(fileTimeLag + const Duration(milliseconds: 50));
+    final sdk = _flutter(['$testAssetsDirectory/assets/logo.png', 'assets/2.0x/logo.png']);
+    expect(await ensureTestAssets(sdk, packages), isTrue);
+    expect(bundledFingerprint(), isEmpty);
   });
 
   _assetTest('asks Flutter to bundle again when a path package asset is replaced by an older file', (packages) async {

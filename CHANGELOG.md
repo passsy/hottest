@@ -5,6 +5,7 @@
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
+- Fixed tests running with an old asset bundle after adding the first variant of an image to an existing `2.0x` folder ([#93](https://github.com/passsy/hottest/issues/93)). `--watch` notices it too.
 
 ## 0.4.0
 
