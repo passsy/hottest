@@ -107,7 +107,9 @@ void main() {
       _write('images/logo.png');
       _write('assets/logo.png');
       _write('$testAssetsDirectory/assets/logo.png');
-      for (final directory in ['images', 'assets']) {
+      _write('../kit/icons/logo.png');
+      _write('$testAssetsDirectory/packages/kit/icons/logo.png');
+      for (final directory in ['images', 'assets', '../kit/icons']) {
         Directory('$directory/$folder').createSync();
         final before = assetFingerprint(packages);
         _write('$directory/$folder/logo.png');
