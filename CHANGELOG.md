@@ -4,6 +4,7 @@
 
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
+- `--skip-unchanged` no longer skips a test file after a test in it crashed once in a plain `--isolation=test` run ([#95](https://github.com/passsy/hottest/issues/95)).
 - Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
 - Fixed tests running with an old asset bundle after adding the first variant of an image to an existing `2.0x` folder ([#93](https://github.com/passsy/hottest/issues/93)).
   `--watch` notices it too.
