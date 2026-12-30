@@ -258,7 +258,7 @@ void main() => test('crash', () {
     const isolation = '--isolation=test';
     expect((await _run(fixture, [isolation])).exitCode, 0);
     expect((await _run(fixture, [isolation])).stdout, contains('nothing to run'));
-    final marker = File('${fixture.root}/crashed');
+    final marker = File('${fixture.temp.path}/crashed');
     final environment = {'CRASH_ONCE': marker.path};
     final plain = await fixture.run([isolation], extraEnvironment: environment);
     expect(plain.tests, {'crash': passed, 'ok': passed}, reason: plain.combined);
