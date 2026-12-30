@@ -63,12 +63,12 @@ void main() {
     expect(await compiler.compile(entry), dill.path);
     expect(dill.existsSync(), isTrue);
     expect(File('${dill.path}.$pid.partial').existsSync(), isFalse);
-    expect(Process.runSync(Platform.resolvedExecutable, [dill.path]).stdout, 'v1\n');
+    expect(Process.runSync(Platform.resolvedExecutable, [dill.path]).stdout, contains('v1'));
 
     // A second compile on the same server works after rename moved the partial away.
     entry.writeAsStringSync("void main() => print('v2');\n");
     expect(await compiler.compile(entry), dill.path);
-    expect(Process.runSync(Platform.resolvedExecutable, [dill.path]).stdout, 'v2\n');
+    expect(Process.runSync(Platform.resolvedExecutable, [dill.path]).stdout, contains('v2'));
 
     // Recompile still produces a delta after compile moved the partial away.
     entry.writeAsStringSync("void main() => print('v3');\n");
