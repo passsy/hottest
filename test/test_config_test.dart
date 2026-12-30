@@ -95,6 +95,13 @@ import 'package:test/test.dart' as t;
         expect(arguments("Skip('broken (see 12')"), ", skip: Skip('broken (see 12').reason ?? true");
       });
 
+      test('copies triple-quoted strings in @${prefix}Skip', () {
+        for (final reason in ["'''\n#1234\n'''", '"""\n理由 :)\n"""', "'''it's (broken'''", "''"]) {
+          expect(arguments('Skip($reason)'), ', skip: Skip($reason).reason ?? true');
+        }
+        expect(arguments(r"Skip('''a')$kIssue''')"), '');
+      });
+
       test('omits unterminated strings in @${prefix}Skip', () {
         expect(arguments("Skip(':)"), '');
         expect(arguments('Skip(":)'), '');

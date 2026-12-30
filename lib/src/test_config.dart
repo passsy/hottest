@@ -31,7 +31,15 @@ String? testConfigJson(String yaml) {
 }
 
 final _annotation = RegExp(r'^@(?:[\w$]+\.)?(Timeout|Skip|Tags)\b', multiLine: true);
-final _strings = RegExp(r'''(['"])(?:\\.|(?!\1)[^\\$\r\n])*\1''');
+
+/// A string literal without interpolation, triple-quoted ones first. The
+/// prefix of a raw string is not part of it.
+final _strings = RegExp(
+  r"'''(?:\\[\s\S]|(?!''')[^\\$])*'''|"
+  r'"""(?:\\[\s\S]|(?!""")[^\\$])*"""|'
+  r"(?!''')'(?:\\.|[^'\\$\r\n])*'|"
+  r'(?!""")"(?:\\.|[^"\\$\r\n])*"',
+);
 final _identifiers = RegExp('[A-Za-z_][A-Za-z0-9_]*');
 const _literalNames = {
   'Timeout',
@@ -103,7 +111,7 @@ String? _balanced(String text, int start) {
 }
 
 bool _isLiteral(String expression) {
-  final withoutStrings = expression.replaceAll(_strings, '');
+  final withoutStrings = expression.replaceAll(_strings, ' ');
   if (withoutStrings.contains(RegExp(r'''[$'"]'''))) {
     return false;
   }
