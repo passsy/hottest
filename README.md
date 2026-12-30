@@ -489,6 +489,7 @@ Failures, tests that passed on retry, incomplete runs and files without a matchi
 A plain run installs no file recorder and saves no new results.
 Before it runs, hottest removes the saved results of the selected files so an interruption leaves them to run again.
 It puts back each file's original result if all its selected tests passed or were skipped and the file loaded and finished cleanly.
+With `--isolation=test`, a file loses its saved result if a test crashed its worker, even if it passed on retry.
 Even a partial run with a name filter, tags or a shard can keep an earlier complete pass.
 The next `--skip-unchanged` run checks the original inputs again.
 

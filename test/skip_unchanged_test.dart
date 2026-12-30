@@ -239,7 +239,7 @@ void main() => test('plain', () async {
     expect(next.stdout, contains('plain failure'));
   });
 
-  test('a plain run that crashes once invalidates the pass of only that file', () async {
+  test('a crash in a plain or --skip-unchanged run invalidates the pass of only that file', () async {
     final fixture = await _fixture();
     fixture
       ..write('test/crash_test.dart', '''
@@ -259,9 +259,16 @@ void main() => test('crash', () {
     expect((await _run(fixture, [isolation])).exitCode, 0);
     expect((await _run(fixture, [isolation])).stdout, contains('nothing to run'));
     final marker = File('${fixture.root}/crashed');
-    final plain = await fixture.run([isolation], extraEnvironment: {'CRASH_ONCE': marker.path});
+    final environment = {'CRASH_ONCE': marker.path};
+    final plain = await fixture.run([isolation], extraEnvironment: environment);
     expect(plain.tests, {'crash': passed, 'ok': passed}, reason: plain.combined);
     expect(marker.existsSync(), isTrue);
+
+    marker.deleteSync();
+    final retry = await fixture.run(['--skip-unchanged', isolation], extraEnvironment: environment);
+    expect(retry.tests, {'crash': passed}, reason: retry.combined);
+    expect(marker.existsSync(), isTrue);
+
     final next = await _run(fixture, [isolation]);
     expect(next.tests, {'crash': passed}, reason: next.combined);
   });
