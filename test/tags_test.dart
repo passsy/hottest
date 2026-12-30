@@ -16,6 +16,27 @@ void main() {
 }
 ''';
 
+/// Declares its tests in another order in the isolate of a test than in the
+/// worker that lists them. Only `b` fails, so mixed up tests are noticed.
+const _otherOrderInIsolates = '''
+import 'dart:isolate';
+
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  recordRun('main');
+  // The isolate of a test is named after its file.
+  final names = Isolate.current.debugName == 'main' ? ['a', 'b'] : ['b', 'a'];
+  for (final name in names) {
+    test(name, () {
+      recordRun(name);
+      if (name == 'b') fail('b fails');
+    }, tags: 'slow');
+  }
+}
+''';
+
 /// The calls of `main()` that list the tests: one in the worker that runs them
 /// and one that finds their lines for the JSON report of [Fixture.run].
 const _listingCalls = 2;
@@ -92,40 +113,30 @@ void main() => test('slow file', () {});
     });
   });
 
-  group('--isolation=test finds tests that main() declares in another order', () {
-    Future<void> checkOrder({required bool withTags}) async {
-      final fixture = await Fixture.dart('hottest_declare_order_');
-      addTearDown(fixture.dispose);
-      fixture
-        ..write('lib/runs.dart', Fixture.runsLibrary)
-        ..write('test/a_test.dart', '''
-import 'dart:isolate';
+  test('--isolation=test finds tests that main() declares in another order', () async {
+    final fixture = await Fixture.dart('hottest_declare_order_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('lib/runs.dart', Fixture.runsLibrary)
+      ..write('test/a_test.dart', _otherOrderInIsolates);
 
-import 'package:fixture/runs.dart';
-import 'package:test/test.dart';
+    final result = await fixture.run(['--isolation=test', '--workers=1']);
+    expect(result.tests, {'a': passed, 'b': failed}, reason: result.combined);
+    // Each test declares the file again, as another one is at its position.
+    expect(fixture.runCounts(), {'main': _listingCalls + 2 * 2, 'a': 1, 'b': 1});
+  });
 
-void main() {
-  recordRun('main');
-  // The isolate of a test is named after its file.
-  final names = Isolate.current.debugName == 'main' ? ['a', 'b'] : ['b', 'a'];
-  for (final name in names) {
-    test(name, () {
-      recordRun(name);
-      if (name == 'b') fail('b fails');
-    }, tags: 'slow');
-  }
-}
-''');
+  test('--isolation=test --tags finds tests that main() declares in another order', () async {
+    final fixture = await Fixture.dart('hottest_declare_order_tags_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('lib/runs.dart', Fixture.runsLibrary)
+      ..write('test/a_test.dart', _otherOrderInIsolates);
 
-      final result = await fixture.run(['--isolation=test', '--workers=1', if (withTags) '--tags=slow']);
-      expect(result.tests, {'a': passed, 'b': failed}, reason: result.combined);
-      // Only the position filter needs a second declaration when the order changes.
-      final callsPerTest = withTags ? 1 : 2;
-      expect(fixture.runCounts(), {'main': _listingCalls + 2 * callsPerTest, 'a': 1, 'b': 1});
-    }
-
-    test('without tag flags', () => checkOrder(withTags: false));
-    test('with --tags', () => checkOrder(withTags: true));
+    final result = await fixture.run(['--isolation=test', '--workers=1', '--tags=slow']);
+    expect(result.tests, {'a': passed, 'b': failed}, reason: result.combined);
+    // All tests are declared at once, so each test finds its own by name.
+    expect(fixture.runCounts(), {'main': _listingCalls + 2, 'a': 1, 'b': 1});
   });
 
   test(
