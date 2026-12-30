@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/test_config.dart';
 import 'package:hottest/src/test_on.dart';
@@ -13,8 +15,10 @@ final Map<String, String>? testConfigEnvironment = () {
   return json == null ? null : {'HOTTEST_TEST_CONFIG': json};
 }();
 
-/// The test files to run, relative to the project.
-List<String> selectTestFiles(Options options) {
+/// Test files relative to the project and their declareFile arguments.
+/// Selection and compilation must agree on the annotations, even on a
+/// retry that leaves out files that did not compile.
+Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) async {
   final files = <String>{};
   for (final path in options.paths.map(withForwardSlashes)) {
     final normalized = projectPath(path);
@@ -35,7 +39,35 @@ List<String> selectTestFiles(Options options) {
   }
   // Named like the paths, so `--exclude ./test/a_test.dart` matches too.
   final excludes = {for (final exclude in options.excludes.map(withForwardSlashes)) _orAsIs(projectPath, exclude)};
-  return files.difference(excludes).where((file) => runsOnThisVm(File(file).readAsStringSync())).toList()..sort();
+  final selected = <String, String>{};
+  for (final file in files.difference(excludes).toList()..sort()) {
+    final source = File(file).readAsStringSync();
+    if (!mayHaveMetadata(source)) {
+      selected[file] = '';
+      continue;
+    }
+    final metadata = await analysis.fileMetadata(source);
+    if (metadata == null) {
+      throw UsageException('Cannot read test annotations in $file: ${analysis.problem}');
+    }
+    if (runsOnThisVm(metadata['testOn'] as String?)) selected[file] = declareArguments(metadata);
+  }
+  return selected;
+}
+
+/// Avoid starting the analyzer for ordinary files. Only the helper decides
+/// whether a mention in the source is really a library annotation.
+bool mayHaveMetadata(String source) =>
+    source.contains('@') && const ['Tags', 'Skip', 'Timeout', 'TestOn'].any(source.contains);
+
+String declareArguments(Map<String, Object?> metadata) {
+  final arguments = StringBuffer();
+  for (final MapEntry(:key, :value) in metadata.entries) {
+    // JSON literals are also Dart literals once interpolation is escaped.
+    final expression = key == 'timeout' ? value : jsonEncode(value).replaceAll(r'$', r'\$');
+    arguments.write(', $key: $expression');
+  }
+  return arguments.toString();
 }
 
 /// [path], a test file or folder given on the command line, as hottest names

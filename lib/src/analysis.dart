@@ -116,6 +116,12 @@ class Analysis {
     return (changed: (answer['changed']! as List).cast<String>(), parses: answer['parses']! as bool);
   }
 
+  /// Library annotations, or null if the helper could not answer.
+  Future<Map<String, Object?>?> fileMetadata(String source) async {
+    final answer = await _ask({'op': 'metadata', 'source': source});
+    return answer as Map<String, Object?>?;
+  }
+
   /// Stops the helper.
   Future<void> close() async {
     _closed = true;

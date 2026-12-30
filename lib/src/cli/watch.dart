@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
@@ -30,6 +31,9 @@ import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
+
+// Keep the helper across watch session restarts.
+Analysis? _watchAnalysis;
 
 /// Keeps compiler and workers alive and hot reloads source changes.
 ///
@@ -325,14 +329,20 @@ Future<({String? filter, bool restart})> _watchSession(
   });
 
   var phase = Stopwatch()..start();
-  final testFiles = selectTestFiles(options);
+  final analysis = _watchAnalysis ??= analysisFor(sdk)..warmUp();
+  final arguments = await selectTestFiles(options, analysis);
+  final testFiles = arguments.keys.toList();
   final saved = options.skipUnchanged ? SavedResults(sdk, options, packages, initialFilter) : null;
   final candidates = saved?.begin(testFiles) ?? const UnchangedFiles();
   final compileStart = DateTime.now();
-  // Started now, it answers on the first save.
-  final analysis = analysisFor(sdk)..warmUp();
   status.show('compiling ${testFiles.length} test files');
-  final (:compiler, :entry, :broken, :isEntryIntact) = await compileTestFiles(sdk, dill, options, testFiles);
+  final (:compiler, :entry, :broken, :isEntryIntact) = await compileTestFiles(
+    sdk,
+    dill,
+    options,
+    testFiles,
+    arguments: arguments,
+  );
   saved?.compiled(compiler.sourcePaths);
   status.clear();
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
@@ -1054,7 +1064,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// Notes the test files that are [gone], and of [paths] those that are new
   /// or did not compile when the session started.
-  void findOtherTestFiles(Set<String> paths, Set<String> gone) {
+  Future<void> findOtherTestFiles(Set<String> paths, Set<String> gone) async {
     if (paths.any(
       (it) => !gone.contains(it) && brokenContents.containsKey(it) && brokenContents[it] != _contentOf(it),
     )) {
@@ -1068,7 +1078,7 @@ Future<({String? filter, bool restart})> _watchSession(
       return;
     }
     try {
-      final selected = selectTestFiles(options).map(pathOf).toSet();
+      final selected = (await selectTestFiles(options, analysis)).keys.map(pathOf).toSet();
       hasOtherTestFiles |=
           selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
     } on Exception {
@@ -1156,7 +1166,7 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         changed.clear();
         final gone = goneTests();
-        findOtherTestFiles(pending, gone);
+        await findOtherTestFiles(pending, gone);
         // The compiler still has the gone ones, but can't read them again.
         pending.removeWhere((it) => gone.contains(it) || !it.endsWith('.dart'));
         // Only files the tests compile from matter, a new file is in an

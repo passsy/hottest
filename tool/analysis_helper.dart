@@ -47,6 +47,8 @@ void main() {
 Object? handle(Map<String, Object?> request) {
   final op = request['op'];
   switch (op) {
+    case 'metadata':
+      return fileMetadata(request['source']! as String);
     case 'ping':
       return 'pong';
     case 'changedInitializers':
@@ -58,6 +60,67 @@ Object? handle(Map<String, Object?> request) {
       };
   }
   throw ArgumentError('Unknown op $op');
+}
+
+/// Like package:test, read only metadata on the first directive. Keep values
+/// independent of the test library: its imports and constants aren't in scope
+/// in the generated entrypoint.
+Map<String, Object> fileMetadata(String source) {
+  final directives = parseString(content: source, throwIfDiagnostics: false).unit.directives;
+  final result = <String, Object>{};
+  if (directives.isEmpty) return result;
+  final prefixes = directives.whereType<ImportDirective>().map((it) => it.prefix?.name).toSet();
+  for (final annotation in directives.first.metadata) {
+    // The parser sees both t.Skip and Timeout.none as prefixed identifiers.
+    final identifier = annotation.name;
+    final name = identifier is PrefixedIdentifier && prefixes.contains(identifier.prefix.name)
+        ? identifier.identifier.name
+        : identifier.name;
+    final constructor = annotation.constructorName;
+    final args = annotation.arguments?.arguments;
+    final value = args != null && args.length == 1 ? args.first : null;
+    switch (constructor == null ? name : '$name.${constructor.name}') {
+      case 'TestOn':
+        if (value is StringLiteral && value.stringValue != null) result['testOn'] = value.stringValue!;
+      case 'Skip':
+        if (args != null && args.isEmpty) result['skip'] = true;
+        if (value is StringLiteral && value.stringValue != null) result['skip'] = value.stringValue!;
+      case 'Tags':
+        if (value is ListLiteral) {
+          final tags = value.elements
+              .whereType<StringLiteral>()
+              .map((it) => it.stringValue)
+              .whereType<String>()
+              .toList();
+          if (tags.length == value.elements.length) result['tags'] = tags;
+        }
+      case 'Timeout.none':
+        result['timeout'] = 'Timeout.none';
+      case 'Timeout.factor':
+        if (value is IntegerLiteral || value is DoubleLiteral) {
+          result['timeout'] = 'Timeout.factor(${value!.toSource()})';
+        }
+      case 'Timeout':
+        if (value is MethodInvocation &&
+            value.target == null &&
+            value.methodName.name == 'Duration' &&
+            value.argumentList.arguments.every(_durationArgument)) {
+          result['timeout'] = 'Timeout(${value.toSource()})';
+        }
+    }
+  }
+  return result;
+}
+
+/// Named arguments changed AST class in analyzer 13. In both versions the
+/// tokens of a literal duration argument are a name, a colon and an integer.
+bool _durationArgument(AstNode argument) {
+  final name = argument.beginToken;
+  final colon = name.next;
+  return const {'days', 'hours', 'minutes', 'seconds', 'milliseconds', 'microseconds'}.contains(name.lexeme) &&
+      colon?.lexeme == ':' &&
+      colon?.next == argument.endToken &&
+      argument.endToken.type == TokenType.INT;
 }
 
 /// Whether [source] parses without an error.

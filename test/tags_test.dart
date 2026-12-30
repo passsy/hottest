@@ -65,6 +65,14 @@ import 'package:test/test.dart';
 
 void main() => test('slow file', () {});
 ''')
+      ..write('test/browser_test.dart', '''
+@t.TestOn('browser')
+library;
+
+import 'package:test/test.dart' as t;
+
+void main() => t.test('browser only', () => t.fail('ran on the VM'));
+''')
       ..write('test/prefixed_test.dart', '''
 @t.Tags(['slow'])
 @t.Timeout.none

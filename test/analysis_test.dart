@@ -32,6 +32,9 @@ void main() {
     final initializers = await analysis.changedInitializers(before: 'final a = 1;', after: 'final a = 2;');
     expect(analysis.problem, isNull);
     expect(analysis.analyzer, matches(RegExp(r'^analyzer \d+\.\d+\.\d+.* of the project$')));
+    expect(await analysis.fileMetadata("@t.Tags(['slow']) library; import 'test.dart' as t;"), {
+      'tags': ['slow'],
+    });
     expect(initializers.changed, ['a']);
     expect(initializers.parses, isTrue);
     expect((await analysis.changedInitializers(before: null, after: 'final a = ;')).parses, isFalse);
@@ -68,6 +71,7 @@ void main() {
     final analysis = analysisWith('.dart_tool/package_config.json', dart: '${temp.path}/no_dart');
 
     expect((await analysis.changedInitializers(before: 'final a = 1;', after: 'final a = 1;')).parses, isNull);
+    expect(await analysis.fileMetadata('@Skip() library;'), isNull);
     expect(analysis.problem, isNotNull);
   });
 
