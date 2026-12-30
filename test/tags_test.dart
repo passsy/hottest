@@ -1,3 +1,4 @@
+import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -102,6 +103,8 @@ void main() => test('fast', () {});
 
     test('exit 0 with --skip-unchanged when the matching tests passed before', () async {
       final fixture = await createFixture();
+      // hottest saves no pass for a file written right before the run.
+      await Future<void>.delayed(fileTimeLag);
       final args = ['--tags=fast', '--skip-unchanged'];
       final first = await fixture.run(args);
       expect(first.tests, {'fast': passed}, reason: first.combined);
