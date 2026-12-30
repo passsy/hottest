@@ -37,7 +37,8 @@ void main() {
   });
 
   test('a kernel is only kept when it is known to have the same flags', () {
-    final dill = File('${tempDir().path}/watch-2.dill');
+    // The directory can be gone when a watch restarts.
+    final dill = File('${tempDir().path}/build/watch-2.dill');
     final sources = File('${dill.path}.sources');
     const flags = ['-DKEY=two\nlines', '-DVERSION=1'];
     const otherFlags = ['-DKEY=two\nlines', '-DVERSION=2'];
@@ -45,6 +46,9 @@ void main() {
       dill.writeAsStringSync('kernel');
       sources.writeAsStringSync('sources');
     }
+
+    dropKernelOfOtherFlags(dill, otherFlags);
+    fingerprintOf(dill).deleteSync();
 
     // Nobody knows the flags, as after an older hottest.
     compile();

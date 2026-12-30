@@ -48,7 +48,10 @@ void dropKernelOfOtherFlags(File dill, List<String> compileFlags) {
       file.deleteSync();
     }
   }
-  fingerprint.writeAsStringSync(flags);
+  // Something like flutter clean can delete the directory during a watch.
+  fingerprint
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(flags);
 }
 
 /// How much the time of a changed file can lag behind the clock. Windows tells
