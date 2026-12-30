@@ -58,8 +58,33 @@ import 'package:test/test.dart';
       expect(fileAnnotationArguments('@Timeout.none\nlibrary;\n'), ', timeout: Timeout.none');
     });
 
+    test('leaves out the import prefix, which the entrypoint does not know', () {
+      const source = '''
+@t.Timeout(Duration(minutes: 2))
+@t.Tags(['t.slow', "t.io"])
+@t.Skip('see t.Skip')
+library;
+
+import 'package:test/test.dart' as t;
+''';
+      expect(
+        fileAnnotationArguments(source),
+        ", timeout: Timeout(Duration(minutes: 2)), tags: Tags(['t.slow', \"t.io\"]).tags.toList(), skip: Skip('see t.Skip').reason ?? true",
+      );
+      expect(fileAnnotationArguments('@t.Timeout.factor(2)\nlibrary;\n'), ', timeout: Timeout.factor(2)');
+      expect(fileAnnotationArguments('@t.Timeout.none\nlibrary;\n'), ', timeout: Timeout.none');
+      expect(
+        fileAnnotationArguments(
+          r'@$t.Skip()'
+          '\nlibrary;\n',
+        ),
+        ', skip: Skip().reason ?? true',
+      );
+    });
+
     test('leaves out annotations that name constants', () {
       expect(fileAnnotationArguments('@Timeout(kLongTimeout)\nlibrary;\n'), '');
+      expect(fileAnnotationArguments('@t.Timeout(t.kLongTimeout)\nlibrary;\n'), '');
     });
 
     test('only reads the library annotations', () {

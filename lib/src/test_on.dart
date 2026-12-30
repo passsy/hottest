@@ -5,7 +5,7 @@ import 'package:test_api/backend.dart';
 // ignore: implementation_imports
 import 'package:test_api/src/backend/operating_system.dart';
 
-final _testOn = RegExp(r'''^\s*@TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
+final _testOn = RegExp(r'''^\s*@(?:[\w$]+\.)?TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
 
 /// Whether a test file with [source] runs on the Dart VM of this host,
 /// by its `@TestOn` annotation, like `dart test` decides before it loads

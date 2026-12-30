@@ -11,6 +11,7 @@
   `--watch` notices it too.
 - The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
 - Fixed `--tags` and `--exclude-tags` being ignored in Dart projects ([#92](https://github.com/passsy/hottest/issues/92)).
+- Fixed `@Tags`, `@Skip`, `@Timeout` and `@TestOn` being ignored on test files that import `package:test` or `package:flutter_test` with a prefix, like `@t.Tags(['slow'])` ([#109](https://github.com/passsy/hottest/issues/109)).
 
 ## 0.4.0
 

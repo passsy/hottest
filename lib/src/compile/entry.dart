@@ -142,7 +142,7 @@ Future<({File file, String content})> writeEntry(List<String> testFiles, {requir
 /// The arguments of `declareFile` that the entry has from the annotations in the
 /// [source] of a test file: `@TestOn`, `@Timeout`, `@Skip` and `@Tags`.
 String declareArguments(String source) {
-  final annotation = RegExp(r'''^@TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
+  final annotation = RegExp(r'''^@(?:[\w$]+\.)?TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
   final testOn = annotation.firstMatch(source)?.group(2);
   return '${testOn == null ? '' : ', testOn: ${jsonEncode(testOn)}'}${fileAnnotationArguments(source)}';
 }

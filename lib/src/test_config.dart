@@ -30,7 +30,7 @@ String? testConfigJson(String yaml) {
   });
 }
 
-final _annotation = RegExp(r'^@(Timeout|Skip|Tags)\b', multiLine: true);
+final _annotation = RegExp(r'^@(?:[\w$]+\.)?(Timeout|Skip|Tags)\b', multiLine: true);
 final _strings = RegExp(r'''(['"])(?:\\.|(?!\1).)*\1''');
 final _identifiers = RegExp('[A-Za-z_][A-Za-z0-9_]*');
 const _literalNames = {
@@ -54,12 +54,14 @@ const _literalNames = {
 ///
 /// The entrypoint evaluates them, so only annotations of literals are
 /// copied; one that names a constant of the test file would not compile.
+/// The import prefix in `@t.Tags(['slow'])` is left out, the entrypoint
+/// does not have it.
 String fileAnnotationArguments(String source) {
   final header = source.split(RegExp(r'^\s*(library\b|import\b|part\b|void\s+main\b)', multiLine: true)).first;
   final arguments = StringBuffer();
   for (final match in _annotation.allMatches(header)) {
     final name = match.group(1)!;
-    final expression = _balanced(header, match.start + 1);
+    final expression = _balanced(header, match.end - name.length);
     if (expression == null || !_isLiteral(expression)) {
       continue;
     }

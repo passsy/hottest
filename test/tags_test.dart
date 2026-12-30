@@ -25,6 +25,16 @@ library;
 import 'package:test/test.dart';
 
 void main() => test('slow file', () {});
+''')
+      ..write('test/prefixed_test.dart', '''
+@t.Tags(['slow'])
+@t.Timeout.none
+@t.TestOn('vm')
+library;
+
+import 'package:test/test.dart' as t;
+
+void main() => t.test('slow prefixed file', () {});
 ''');
 
     final included = await fixture.run(['--tags=slow', '--tags=network']);
@@ -41,6 +51,7 @@ void main() => test('slow file', () {});
       'online': passed,
       'remote download': passed,
       'slow file': passed,
+      'slow prefixed file': passed,
     }, reason: unfiltered.combined);
   });
 

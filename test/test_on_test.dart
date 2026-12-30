@@ -1,3 +1,4 @@
+import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/test_on.dart';
 import 'package:test/test.dart';
 
@@ -10,6 +11,7 @@ void main() {
     expect(runsOnThisVm("@TestOn('browser')\nlibrary;\n"), isFalse);
     expect(runsOnThisVm('@TestOn("js")\n'), isFalse);
     expect(runsOnThisVm("@TestOn('chrome || firefox')\n"), isFalse);
+    expect(runsOnThisVm("@t.TestOn('browser')\n"), isFalse);
   });
 
   test('runs files for the vm or this host', () {
@@ -20,5 +22,10 @@ void main() {
 
   test('leaves the decision to the worker for an invalid selector', () {
     expect(runsOnThisVm("@TestOn('(((')\n"), isTrue);
+  });
+
+  test('passes the selector to the worker without the import prefix', () {
+    expect(declareArguments("@TestOn('vm')\nlibrary;\n"), ', testOn: "vm"');
+    expect(declareArguments("@t.TestOn('vm')\nlibrary;\n"), ', testOn: "vm"');
   });
 }
