@@ -2,16 +2,17 @@ import 'package:test/test.dart';
 
 import 'src/e2e.dart';
 
-/// Declares three tests and records each call of its `main()`.
-const _threeTests = '''
+/// Records each call of `main()` and each test body.
+const _mixedTags = '''
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
 
 void main() {
   recordRun('main');
-  test('a', () {}, tags: 'slow');
-  test('b', () {}, tags: 'slow');
-  test('c', () {}, tags: 'slow');
+  test('a', () => recordRun('a'), tags: 'slow');
+  test('x', () => recordRun('x'));
+  test('b', () => recordRun('b'), tags: 'slow');
+  test('c', () => recordRun('c'), tags: 'slow');
 }
 ''';
 
@@ -62,24 +63,25 @@ void main() => test('slow file', () {});
   });
 
   group('--isolation=test declares a test file once per test', () {
-    Future<void> expectOneDeclarationPerTest({List<String> args = const [], String header = '', String? config}) async {
+    Future<void> expectOneDeclarationPerTest({bool onlySlow = false, String header = '', String? config}) async {
       final fixture = await Fixture.dart('hottest_declare_once_');
       addTearDown(fixture.dispose);
       fixture
         ..write('lib/runs.dart', Fixture.runsLibrary)
-        ..write('test/a_test.dart', '$header$_threeTests');
+        ..write('test/a_test.dart', '$header$_mixedTags');
       if (config != null) {
         fixture.write('dart_test.yaml', config);
       }
 
-      final result = await fixture.run(['--isolation=test', '--workers=1', ...args]);
-      expect(result.tests, {'a': passed, 'b': passed, 'c': passed}, reason: result.combined);
-      expect(fixture.runCounts(), {'main': _listingCalls + 3});
+      final result = await fixture.run(['--isolation=test', '--workers=1', if (onlySlow) '--tags=slow']);
+      final expected = ['a', if (!onlySlow) 'x', 'b', 'c'];
+      expect(result.tests, {for (final name in expected) name: passed}, reason: result.combined);
+      expect(fixture.runCounts(), {'main': _listingCalls + expected.length, for (final name in expected) name: 1});
     }
 
     test('without tag flags', () => expectOneDeclarationPerTest());
 
-    test('with --tags', () => expectOneDeclarationPerTest(args: ['--tags=slow']));
+    test('with --tags', () => expectOneDeclarationPerTest(onlySlow: true));
 
     test('with @TestOn', () => expectOneDeclarationPerTest(header: "@TestOn('vm')\nlibrary;\n\n"));
 
@@ -90,12 +92,13 @@ void main() => test('slow file', () {});
     });
   });
 
-  test('--isolation=test finds tests that main() declares in another order', () async {
-    final fixture = await Fixture.dart('hottest_declare_order_');
-    addTearDown(fixture.dispose);
-    fixture
-      ..write('lib/runs.dart', Fixture.runsLibrary)
-      ..write('test/a_test.dart', '''
+  group('--isolation=test finds tests that main() declares in another order', () {
+    Future<void> checkOrder({required bool withTags}) async {
+      final fixture = await Fixture.dart('hottest_declare_order_');
+      addTearDown(fixture.dispose);
+      fixture
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('test/a_test.dart', '''
 import 'dart:isolate';
 
 import 'package:fixture/runs.dart';
@@ -106,15 +109,23 @@ void main() {
   // The isolate of a test is named after its file.
   final names = Isolate.current.debugName == 'main' ? ['a', 'b'] : ['b', 'a'];
   for (final name in names) {
-    test(name, () => recordRun(name));
+    test(name, () {
+      recordRun(name);
+      if (name == 'b') fail('b fails');
+    }, tags: 'slow');
   }
 }
 ''');
 
-    final result = await fixture.run(['--isolation=test', '--workers=1']);
-    expect(result.tests, {'a': passed, 'b': passed}, reason: result.combined);
-    // Each test declares the file again, as another one is at its position.
-    expect(fixture.runCounts(), {'main': _listingCalls + 2 * 2, 'a': 1, 'b': 1});
+      final result = await fixture.run(['--isolation=test', '--workers=1', if (withTags) '--tags=slow']);
+      expect(result.tests, {'a': passed, 'b': failed}, reason: result.combined);
+      // Only the position filter needs a second declaration when the order changes.
+      final callsPerTest = withTags ? 1 : 2;
+      expect(fixture.runCounts(), {'main': _listingCalls + 2 * callsPerTest, 'a': 1, 'b': 1});
+    }
+
+    test('without tag flags', () => checkOrder(withTags: false));
+    test('with --tags', () => checkOrder(withTags: true));
   });
 
   test(

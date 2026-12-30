@@ -830,6 +830,15 @@ final Metadata _projectConfig = () {
   );
 }();
 
+/// When spawning an isolate or engine to run a single test in per-test
+/// isolation, the target test's position in its file so [_RecordingDeclarer]
+/// can skip registering the other tests of that file.
+int? _singleTestPosition;
+
+/// Whether [declareFile] looked only for the test at [_singleTestPosition],
+/// so tests of the file can be missing.
+bool _declaredFiltered = false;
+
 /// Declares the tests of the test file at [path] in a group named after it.
 ///
 /// Every file gets a declarer of its own, as with dart test, so its main can
@@ -842,15 +851,6 @@ final Metadata _projectConfig = () {
 ///
 /// [testOn], [timeout], [skip] and [tags] come from the file's library
 /// annotations, the project's dart_test.yaml applies below them.
-/// When spawning an isolate or engine to run a single test in per-test
-/// isolation, the target test's position in its file so [_RecordingDeclarer]
-/// can skip registering the other tests of that file.
-int? _singleTestPosition;
-
-/// Whether [declareFile] looked only for the test at [_singleTestPosition],
-/// so tests of the file can be missing.
-bool _declaredFiltered = false;
-
 Future<void> declareFile(
   String path,
   Future<void> Function() declare, {
@@ -1424,8 +1424,8 @@ Future<void> _runWorker(
       }
     }
     if (local == null && filtered && _undeclarable[file] == null) {
-      // Filtering missed (e.g. dynamic test name or tag-specific test_on);
-      // fall back to full unfiltered declaration.
+      // The test name or declaration order may have changed since listing.
+      // Declare the full file to find the test by name.
       _singleTestPosition = null;
       suite = await declare();
       ofFile = testsOfFile[file];
