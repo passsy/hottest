@@ -2112,7 +2112,15 @@ final class ReadRecorder extends IOOverrides {
   ///
   /// Asks the disk each time, as a test can put a symlink where it had a file.
   bool _leadsInside(String path) {
-    File file = super.createFile(path);
+    // A trailing separator makes even a no-follow lookup follow the link.
+    var end = path.length;
+    while (end > 1 && (path[end - 1] == '/' || (_isWindows && path[end - 1] == r'\'))) {
+      if (_isWindows && end == 3 && _windowsAbsolute.hasMatch(path)) {
+        break;
+      }
+      end--;
+    }
+    File file = super.createFile(path.substring(0, end));
     if (!file.isAbsolute || _isBelowRoot(path)) {
       return false;
     }

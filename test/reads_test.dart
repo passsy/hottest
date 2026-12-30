@@ -119,6 +119,9 @@ void main() {
       for (final path in ['project/d.txt', 'project/missing/new.txt', 'file', 'later', '/project/d.txt']) {
         expect(canReuseWith(root, () => File('$temp/$path')), isFalse, reason: path);
       }
+      for (final path in ['later/', 'later//']) {
+        expect(canReuseWith(root, () => Directory('$temp/$path').existsSync()), isFalse, reason: path);
+      }
       expect(canReuseWith(root, () => Directory('$temp/project').existsSync()), isFalse);
       expect(canReuseWith(root, () => Directory('$temp/project/new').createSync()), isFalse);
     });
