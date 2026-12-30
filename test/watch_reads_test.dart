@@ -86,6 +86,28 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('notices saves in a directory that was replaced by a copy', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('fixtures/users/one.json', '1')
+      ..write('test/none_test.dart', Fixture.quietTest())
+      ..write('test/json_test.dart', _test('json', body: "File('fixtures/users/one.json').readAsStringSync();"));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    for (final (index, path) in ['fixtures/users', 'fixtures'].indexed) {
+      await _pause();
+      Directory('${fixture.root}/$path').renameSync('${fixture.temp.path}/moved$index');
+      fixture.write('fixtures/users/one.json', '1');
+      await watch.settle();
+      fixture.write('fixtures/users/one.json', '2');
+      expect(await watch.settle(), {'json': 1}, reason: watch.log);
+      fixture.write('fixtures/users/one.json', '1');
+      expect(await watch.settle(), {'json': 1}, reason: watch.log);
+    }
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('declares the tests that a file lists again', () async {
     final fixture = await _fixture();
     fixture
