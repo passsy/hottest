@@ -102,6 +102,12 @@ String overallStateText({
   return '  => ${parts.join(', ')}';
 }
 
+/// Says that the selectors of `--tags` and `--exclude-tags` leave no test.
+String noTagMatchText({required List<String> tags, required List<String> excludeTags}) {
+  final selectors = [for (final tag in tags) '--tags="$tag"', for (final tag in excludeTags) '--exclude-tags="$tag"'];
+  return 'No tests ran, no test is left with ${selectors.join(' ')}';
+}
+
 /// Prints why the [broken] test files don't compile, or for those of
 /// [undeclarable], why their main threw.
 void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const {}}) {

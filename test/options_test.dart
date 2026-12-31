@@ -87,4 +87,17 @@ void main() {
       throwsA(isA<UsageException>()),
     );
   });
+
+  test('--tags and --exclude-tags take boolean selectors', () {
+    final options = Options.parse(['--tags=slow && !network,ui', '-x', 'flaky || broken']);
+    expect(options.tags, ['slow && !network', 'ui']);
+    expect(options.excludeTags, ['flaky || broken']);
+  });
+
+  test('--tags and --exclude-tags reject invalid selectors', () {
+    expect(() => Options.parse(['--tags=slow', '--tags=a &&']), throwsA(isA<UsageException>()));
+    expect(() => Options.parse(['--tags=']), throwsA(isA<UsageException>()));
+    expect(() => Options.parse(['-t', 'a b']), throwsA(isA<UsageException>()));
+    expect(() => Options.parse(['--exclude-tags=a &&']), throwsA(isA<UsageException>()));
+  });
 }

@@ -32,6 +32,9 @@ import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
+/// The exit code of `dart test` and `flutter test` when no test ran.
+const noTestsRanExitCode = 79;
+
 Future<int> runOnce(Options options) async {
   // The short log and the live view link to failure logs.
   final session = Session.start(options, needsLogs: isInteractiveTerminal() || printsShortLog);
@@ -396,6 +399,9 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
   final isInteractive = isInteractiveTerminal();
+  // Not when only --name or the shard leaves nothing to run. A test file that
+  // --skip-unchanged left out has matching tests.
+  final tagsLeaveNone = options.selectsTags && pool.declarations.isEmpty && unchanged.files.isEmpty && failed == 0;
   final passed = results.length + broken.length + tearDownFailures.length - failed - flaky - skipped;
   final summary = summaryLine(
     passed: passed,
@@ -406,7 +412,9 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     workers: pool.workersUsed,
     color: isInteractive,
   );
-  if (options.skipUnchanged) {
+  if (tagsLeaveNone) {
+    stderr.writeln(noTagMatchText(tags: options.tags, excludeTags: options.excludeTags));
+  } else if (options.skipUnchanged) {
     final reused = unchanged.files.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
     final state = overallStateText(
       passed: passed + unchanged.passed,
@@ -471,6 +479,9 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     for (final reason in hookReruns) {
       stdout.writeln('  $reason');
     }
+  }
+  if (tagsLeaveNone) {
+    return noTestsRanExitCode;
   }
   return failed == 0 ? 0 : 1;
 }
