@@ -20,11 +20,14 @@ List<TestId> testIds(List<Declaration> tests) {
   ];
 }
 
+/// File positions covered by each (file, setup name), excluding the end.
+typedef SetupRanges = Map<(String, String), ({int first, int end})>;
+
 /// The tests a worker declared.
 ///
 /// [undeclarable] are the files whose main threw, also alone in a fresh
 /// engine or isolate, with the error, see worker.dart.
-typedef Declared = ({List<Declaration> tests, Map<String, String> undeclarable});
+typedef Declared = ({List<Declaration> tests, Map<String, String> undeclarable, SetupRanges setupRanges});
 
 /// Counts the results of all workers, see [TestResult.seq].
 int resultSeq = 0;
@@ -35,7 +38,9 @@ class TestResult {
     this.errors,
     this.output, {
     this.isolationDependent = false,
-    this.skipped = false,
+    bool skipped = false,
+    this.blockedBy,
+    this.recheckSetup = false,
     this.setUpAllMs = 0,
     this.ranAlone = false,
     this.passedAlone = false,
@@ -48,7 +53,7 @@ class TestResult {
     this.worker,
     this.at,
     this.seq,
-  });
+  }) : skipped = skipped || blockedBy != null;
 
   /// For `HOTTEST_PROFILE`: when the test ended, in milliseconds since epoch.
   final int? at;
@@ -66,11 +71,17 @@ class TestResult {
   /// CPU time of the thread that ran the test, null where it can't be read.
   final int? cpuMs;
 
-  /// The part of [ms] its file's setUpAll took, when this test ran first.
+  /// Time spent in setup before this test, excluded from [ms].
   final int setUpAllMs;
   final List<String> errors;
   final String? output;
   final bool skipped;
+
+  /// The setUpAll that failed before this test could run.
+  final String? blockedBy;
+
+  /// Setup failed while diagnosing an earlier test failure.
+  final bool recheckSetup;
 
   /// Failed, then passed on a rerun in a fresh engine or isolate, see
   /// [ranAlone] and [infraFailure] for how it first ran.
@@ -103,7 +114,7 @@ class TestResult {
   /// file, see [differingSettings].
   final List<String> differingSettings;
 
-  bool get passed => errors.isEmpty;
+  bool get passed => errors.isEmpty && blockedBy == null;
 
   TestOutcome get outcome {
     if (skipped) {

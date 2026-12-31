@@ -61,9 +61,13 @@ class FailureLogs {
     _deleteQuietly(File('$directory/$base.recheck.log'));
   }
 
-  /// Removes any `tearDownAll` failure log for [testFile].
-  void clearTearDownFailure(String testFile) {
-    _deleteQuietly(File('$directory/${_tearDownBaseName(testFile)}.log'));
+  // The next declaration may have removed the hook altogether.
+  final _hookLogs = <String, Set<String>>{};
+
+  void clearHookFailures(String testFile) {
+    for (final name in _hookLogs.remove(testFile) ?? const <String>{}) {
+      _deleteQuietly(File('$directory/$name'));
+    }
   }
 
   /// Removes any `tearDownAll` crash log for [testFile].
@@ -82,7 +86,7 @@ class FailureLogs {
       keep
         ..add('$base.log')
         ..add('$base.recheck.log')
-        ..add('$tearDownBase.log')
+        ..addAll(_hookLogs[test.file] ?? const <String>{})
         ..add('$tearDownBase.crash.log');
     }
     _deleteLogs((name) => !keep.contains(name));
@@ -204,14 +208,23 @@ class FailureLogs {
     return _write(logFile, buffer.toString());
   }
 
-  /// Writes a `tearDownAll` failure log for [testFile] and returns its display
+  /// Writes a hook failure log for [testFile] and returns its display
   /// path, or null when it could not be written and was printed instead.
-  String? writeTearDownFailure({required String testFile, required List<String> errors}) {
-    final logFile = File('$directory/${_tearDownBaseName(testFile)}.log');
+  String? writeHookFailure({
+    required String testFile,
+    required String name,
+    required List<String> errors,
+    required bool setup,
+    bool flaky = false,
+  }) {
+    final kind = setup ? 'setUpAll' : 'tearDownAll';
+    final fileName = '${_fileSlug(testFile, maxLength: 50)}__${kind}_${stableHash([testFile, name])}.log';
+    (_hookLogs[testFile] ??= {}).add(fileName);
+    final logFile = File('$directory/$fileName');
     final buffer = StringBuffer()
       ..writeln('File:      $testFile')
-      ..writeln('Phase:     tearDownAll')
-      ..writeln('Status:    FAILED')
+      ..writeln('Phase:     $name')
+      ..writeln(flaky ? 'Status:    FLAKY (passed on recheck)' : 'Status:    FAILED')
       ..writeln('Timestamp: ${now().toIso8601String()}')
       ..writeln('Rerun:     ${_rerunCommand(testFile, '')}')
       ..writeln()

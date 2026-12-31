@@ -421,6 +421,51 @@ void main() {
       });
     });
 
+    for (final isolation in ['file', 'test']) {
+      test('group hooks that end after their timeout run nothing further with --isolation=$isolation', () async {
+        final bodies = File('${fixture.root}/late_bodies_$isolation');
+        fixture
+          ..write('lib/late_hook.dart', Fixture.largeCoverageLibrary)
+          ..write('test/late_hooks_test.dart', '''
+@Timeout(Duration(milliseconds: 300))
+library;
+
+import 'dart:io';
+import 'package:fixture/late_hook.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('cleanup', () {
+    tearDownAll(() => Future<void>.delayed(const Duration(milliseconds: 350)));
+    test('one', () => expect(covered(), 1));
+  });
+  test('between', () => File(r'${bodies.path}').writeAsStringSync('b', mode: FileMode.append));
+  group('setup', () {
+    setUpAll(() => Future<void>.delayed(const Duration(milliseconds: 350)));
+    test('blocked', () => File(r'${bodies.path}').writeAsStringSync('x', mode: FileMode.append));
+  });
+}
+''');
+        final run = await fixture.run([
+          '--workers=1',
+          '--coverage',
+          '--isolation=$isolation',
+          'test/late_hooks_test.dart',
+        ]);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(run.tests, {
+          'cleanup one': (result: 'success', skipped: false),
+          'cleanup (tearDownAll)': (result: 'failure', skipped: false),
+          'between': (result: 'success', skipped: false),
+          'setup (setUpAll)': (result: 'failure', skipped: false),
+          'setup blocked': (result: 'success', skipped: true),
+        }, reason: run.combined);
+        expect(bodies.readAsStringSync(), 'b');
+        final lcov = File('${fixture.root}/coverage/lcov.info').readAsStringSync();
+        expect(lcov, contains('SF:lib/late_hook.dart\nDA:1,1\nDA:3,1\n'));
+      });
+    }
+
     test('--coverage counts passing reruns and leaves out the alone-rechecks of failures', () async {
       fixture.delete('.flaky_first_marker');
       final lcov = File('${fixture.root}/coverage/lcov.info');
@@ -446,6 +491,62 @@ void main() {
       expect(state, contains('DA:9,0'));
       expect(state, contains('DA:13,1'));
     });
+
+    for (final isolation in ['file', 'test']) {
+      test('streaming into stdout in setUpAll or a test does not suppress hooks with --isolation=$isolation', () async {
+        final marker = 'stdout_teardown_$isolation';
+        fixture.delete(marker);
+        fixture
+          ..write('test/stdout_stream_setup_${isolation}_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final controller = StreamController<List<int>>();
+  setUpAll(() {
+    unawaited(stdout.addStream(controller.stream));
+    controller.add('from setup\\n'.codeUnits);
+  });
+  test('one', () {});
+  test('two', () {});
+}
+''')
+          ..write('test/stdout_stream_teardown_${isolation}_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final controller = StreamController<List<int>>();
+  tearDownAll(() {
+    File('$marker').writeAsStringSync('ran');
+    throw StateError('cleanup failed');
+  });
+  test('opens stream', () {
+    unawaited(stdout.addStream(controller.stream));
+    controller.add('from test\\n'.codeUnits);
+  });
+}
+''');
+        final run = await fixture.run([
+          '--workers=1',
+          '--isolation=$isolation',
+          'test/stdout_stream_setup_${isolation}_test.dart',
+          'test/stdout_stream_teardown_${isolation}_test.dart',
+        ]);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(File('${fixture.root}/$marker').readAsStringSync(), 'ran');
+        expect(run.tests, {
+          'one': passed,
+          'two': passed,
+          'opens stream': passed,
+          '(tearDownAll)': failed,
+        }, reason: run.combined);
+        expect(run.stdout, contains('cleanup failed'));
+        expect(run.stdout, isNot(contains('crashed')));
+      });
+    }
   });
 }
 

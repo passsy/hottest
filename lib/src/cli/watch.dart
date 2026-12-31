@@ -547,7 +547,7 @@ Future<({String? filter, bool restart})> _watchSession(
   };
   // Failures persist through partial runs.
   final failedTests = <TestId>{};
-  final failedTearDowns = <String>{};
+  final failedHooks = <({String file, String name, bool setup})>{};
   final testOutcomes = <TestId, TestOutcome>{};
 
   // Set once the initial run completes, from when on the prompt is shown.
@@ -650,7 +650,7 @@ Future<({String? filter, bool restart})> _watchSession(
     filter: filter,
     selectsTags: options.selectsTags,
     outcomes: testOutcomes,
-    failedTearDowns: failedTearDowns,
+    failedHooks: failedHooks,
     unloadedFiles: {...broken.keys, ...pool.undeclarable.keys}.length,
   );
 
@@ -829,13 +829,16 @@ Future<({String? filter, bool restart})> _watchSession(
     final keys = testIds(pool.declarations);
     final ran = {for (final index in results.keys) keys[index]};
     final ranFiles = {for (final index in results.keys) pool.declarations[index].file};
-    final tearDownFailures = takeTearDownFailures();
-    reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
+    final suiteHooks = pool.hooks.take();
+    final reported = suiteHooks.where((h) => h.preventsReuse).toList();
+    final failures = reported.where((h) => h.failed).toList();
+    final flakyHooks = reported.length - failures.length;
+    for (final file in ranFiles) {
+      failureLogs.clearHookFailures(file);
+    }
+    reportHookFailures(reported, pool.declarations, results, failureLogs: failureLogs);
     final crashedTearDowns = reportTearDownCrashes(failureLogs: failureLogs);
     for (final file in ranFiles) {
-      if (!tearDownFailures.containsKey(file)) {
-        failureLogs.clearTearDownFailure(file);
-      }
       if (!crashedTearDowns.contains(file)) {
         failureLogs.clearTearDownCrash(file);
       }
@@ -844,20 +847,20 @@ Future<({String? filter, bool restart})> _watchSession(
       saved!.finish(
         declarations: pool.declarations,
         results: results,
-        uncertain: {...broken.keys, ...pool.undeclarable.keys, ...tearDownFailures.keys, ...crashedTearDowns},
+        uncertain: {...broken.keys, ...pool.undeclarable.keys, ...reported.map((h) => h.file), ...crashedTearDowns},
         reads: reads,
         graph: graph,
         reused: reused,
       );
     }
-    final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
+    final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + failures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;
     final summary = summaryLine(
-      passed: results.length + tearDownFailures.length - failed - flaky - skipped,
+      passed: results.length + failures.length - failed - flaky - skipped,
       failed: failed,
       skipped: skipped,
-      flaky: flaky,
+      flaky: flaky + flakyHooks,
       took: stopwatch.elapsed,
       workers: pool.workersUsed,
       color: isInteractiveTerminal(),
@@ -914,9 +917,9 @@ Future<({String? filter, bool restart})> _watchSession(
         for (final MapEntry(key: index, value: result) in results.entries)
           if (result.outcome == TestOutcome.failed) keys[index],
       ]);
-    failedTearDowns
-      ..removeAll(ranFiles)
-      ..addAll(tearDownFailures.keys);
+    failedHooks
+      ..removeWhere((h) => ranFiles.contains(h.file))
+      ..addAll(failures.map((h) => (file: h.file, name: h.name, setup: h.setup)));
     if (files != null && !isInterrupted) {
       final matching = {
         for (final (index, name) in names.indexed)
@@ -925,7 +928,7 @@ Future<({String? filter, bool restart})> _watchSession(
       final matchingFiles = {for (final id in matching) id.file};
       final notRun = [
         ...failedTests.where((it) => matching.contains(it) && !ran.contains(it)),
-        ...failedTearDowns.where((it) => matchingFiles.contains(it) && !ranFiles.contains(it)),
+        ...failedHooks.where((h) => matchingFiles.contains(h.file) && !ranFiles.contains(h.file)),
       ];
       if (notRun.isNotEmpty) {
         prompt.log(
@@ -1669,7 +1672,7 @@ String formatWatchOverallState({
   required String? filter,
   required bool selectsTags,
   required Map<TestId, TestOutcome> outcomes,
-  required Set<String> failedTearDowns,
+  required Set<({String file, String name, bool setup})> failedHooks,
   required int unloadedFiles,
 }) {
   final keys = testIds(tests);
@@ -1698,14 +1701,15 @@ String formatWatchOverallState({
     }
   }
   final selectedFiles = {for (final id in matching) id.file};
-  final tearDowns = failedTearDowns.intersection(selectedFiles).length;
+  final hooks = failedHooks.where((h) => selectedFiles.contains(h.file));
   return overallStateText(
     passed: passed,
     failed: failed,
     skipped: skipped,
     flaky: flaky,
     unloaded: unloadedFiles,
-    tearDowns: tearDowns,
+    setUps: hooks.where((h) => h.setup).length,
+    tearDowns: hooks.where((h) => !h.setup).length,
     noMatch: tests.isNotEmpty || selectsTags,
   );
 }

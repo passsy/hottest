@@ -337,7 +337,7 @@ In an interactive terminal, exited workers disappear from the table and count to
 
 **CPU** shows active cores divided by available cores, so `16.4/32` means 16.4 cores in use out of 32. It counts hottest, its workers, and the programs your tests start. `machine 78%` next to it is the whole machine, including other apps, or the container when it has a CPU limit. Scaling goes by that number. When the worker count changes, the view shows the reason for 10 seconds. Memory is shown in GB—physical footprint on macOS (including compressed pages, like Activity Monitor), the larger of working set and private commit on Windows, and resident memory (RSS) on Linux. The total includes the coordinator, sampled workers, and their subprocesses, so shared pages can count more than once. **AGE** is the time spent on the current test (shown on wider terminals).
 
-Each failed test shows up above the live view with the path of its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. In `--isolation=file`, a failed test then runs again alone. That run gets its own `.recheck.log`. Failures of `tearDownAll` get a log too, listed after the run. Files that don't compile or load have no log, their errors are printed in full. A new run empties the folder, unless another one in the same project still runs. `--watch` always empties it when it starts, and removes the logs of a test once it passes.
+Each failed test shows up above the live view with the path of its log in `build/hottest/failures/`, which holds the errors, the output and a command to rerun the test. In `--isolation=file`, a failed test then runs again alone. That run gets its own `.recheck.log`. Failures of `setUpAll` and `tearDownAll` get their own logs, listed after the run. Files that don't compile or load have no log, their errors are printed in full. A new run empties the folder, unless another one in the same project still runs. `--watch` always empties it when it starts, and removes the logs of a test once it passes.
 
 When the output is redirected, hottest prints a short log for scripts and coding agents, unless it detects CI. A failure is the test and its log file, which has the errors, the output and a command to rerun it. Startup steps get a line when they take 2 s or more, and longer runs one every 30 s with how far they are. Every 30 s, a test gets one when it runs for more than 30 s and twice as long as usual:
 
@@ -350,7 +350,25 @@ Result: ✗ 1 failed  ✓ 95 passed  in 1.8s, now running the failed test alone 
 ✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
 ```
 
-Before failed tests run again alone, `Result:` counts only tests. A `tearDownAll` timeout counts against the last test. If `tearDownAll` throws, hottest reports it at the end. `Result:` excludes files that fail to compile or declare their tests. Hottest reports those files at the end, or before the tests in `--watch`.
+Hottest shows `setUpAll` and `tearDownAll` under their group names in the live view and timeline.
+Each hook has its own duration and uses the group's timeout (30 seconds by default).
+A slow setup no longer adds to the first test's time.
+With `Timeout.none`, file isolation still has a safety limit for stalled workers.
+
+- If `setUpAll` throws, the group's tests cannot run.
+  With file isolation, hottest retries them together once in a fresh engine or isolate after the file finishes.
+  If setup recovers, hottest reports it as flaky and shows the original error.
+  If setup still fails, the report lists the blocked tests as skipped and names the failed hook.
+- If `tearDownAll` fails, the run fails and completed test results stand.
+- If a hook times out, hottest stops the worker.
+  A timed-out setup blocks the rest of its group without another attempt.
+  Cleanup in the stopped worker cannot be guaranteed.
+  Unaffected siblings can still run.
+- JSON reports mark passing hooks as hidden.
+  JUnit includes their time in the suite and lists only failed or flaky hooks as test cases.
+  With `--isolation=test`, repeated runs of a group's hook share one entry with their combined time.
+
+Before failed tests run again alone, `Result:` counts only tests. `Result:` excludes files that fail to compile or declare their tests. Hottest reports those files at the end, or before the tests in `--watch`.
 
 Coding agents should use `hottest --skip-unchanged --isolation=test` while they work on the code or run only some tests. It runs the tests of a file in parallel and does not run failed tests a second time. At the end, one `hottest --skip-unchanged` runs the tests of a file in order, like `flutter test`. It runs all selected files again then, as a result only counts for the mode it ran with and replaces the one of the other mode.
 
