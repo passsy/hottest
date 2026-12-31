@@ -101,6 +101,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
+    failureLogs?.retainTests(const [], complete: const {}, readAt: readAt);
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
