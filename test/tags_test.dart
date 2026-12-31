@@ -92,10 +92,30 @@ library;
 import 'package:test/test.dart' as t;
 
 void main() => t.test('slow prefixed file', () {});
+''')
+      ..write('test/set_tags_test.dart', '''
+@Tags({'slow', 'network'})
+library;
+
+import 'package:test/test.dart';
+
+void main() => test('slow network set file', () {});
+''')
+      ..write('test/prefixed_set_tags_test.dart', '''
+@t.Tags({'slow', 'network'})
+library;
+
+import 'package:test/test.dart' as t;
+
+void main() => t.test('slow network prefixed set file', () {});
 ''');
 
     final included = await fixture.run(['--tags=slow', '--tags=network']);
-    expect(included.tests, {'remote download': passed}, reason: included.combined);
+    expect(included.tests, {
+      'remote download': passed,
+      'slow network set file': passed,
+      'slow network prefixed set file': passed,
+    }, reason: included.combined);
     final excluded = await fixture.run(['--exclude-tags=slow', '--exclude-tags=network']);
     expect(excluded.tests, {'fast': passed}, reason: excluded.combined);
 
@@ -108,7 +128,9 @@ void main() => t.test('slow prefixed file', () {});
       'online': passed,
       'remote download': passed,
       'slow file': passed,
+      'slow network set file': passed,
       'slow prefixed file': passed,
+      'slow network prefixed set file': passed,
       'skipped prefixed file': skipped,
     }, reason: unfiltered.combined);
   });

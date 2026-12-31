@@ -50,6 +50,19 @@ import 'package:test/test.dart' as t;
     expect(fileMetadata("@t.Timeout(Duration(milliseconds: _5)) library; import 'test.dart' as t;"), isEmpty);
   });
 
+  test('reads set literals in Tags and ignores maps and non-literal elements', () {
+    expect(fileMetadata("@Tags({'slow'}) library;"), {
+      'tags': ['slow'],
+    });
+    expect(fileMetadata("@t.Tags({'slow', 'io'}) library; import 'test.dart' as t;"), {
+      'tags': ['slow', 'io'],
+    });
+    expect(fileMetadata("@Tags({'a': 'b'}) library;"), isEmpty);
+    expect(fileMetadata("@t.Tags({'a': 'b'}) library; import 'test.dart' as t;"), isEmpty);
+    expect(fileMetadata("@Tags({'slow', other}) library;"), isEmpty);
+    expect(fileMetadata("@t.Tags({'slow', other}) library; import 'test.dart' as t;"), isEmpty);
+  });
+
   test('distinguishes prefixes from named constructors', () {
     expect(fileMetadata("@t.Timeout.factor(1.5) library; import 'test.dart' as t;"), {
       'timeout': 'Timeout.factor(1.5)',

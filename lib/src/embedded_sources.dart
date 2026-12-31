@@ -2544,13 +2544,9 @@ Map<String, Object> fileMetadata(String source) {
         if (args != null && args.isEmpty) result['skip'] = true;
         if (value is StringLiteral && value.stringValue != null) result['skip'] = value.stringValue!;
       case 'Tags':
-        if (value is ListLiteral) {
-          final tags = value.elements
-              .whereType<StringLiteral>()
-              .map((it) => it.stringValue)
-              .whereType<String>()
-              .toList();
-          if (tags.length == value.elements.length) result['tags'] = tags;
+        if (value case ListLiteral(:final elements) || SetOrMapLiteral(:final elements)) {
+          final tags = elements.whereType<StringLiteral>().map((it) => it.stringValue).whereType<String>().toList();
+          if (tags.length == elements.length) result['tags'] = tags;
         }
       case 'Timeout.none':
         result['timeout'] = 'Timeout.none';
