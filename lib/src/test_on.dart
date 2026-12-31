@@ -5,20 +5,17 @@ import 'package:test_api/backend.dart';
 // ignore: implementation_imports
 import 'package:test_api/src/backend/operating_system.dart';
 
-final _testOn = RegExp(r'''^\s*@TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
-
-/// Whether a test file with [source] runs on the Dart VM of this host,
+/// Whether a test file runs on the Dart VM of this host,
 /// by its `@TestOn` annotation, like `dart test` decides before it loads
 /// the file. A browser-only file often imports libraries the VM can't
 /// compile, so it must be left out before compiling.
-bool runsOnThisVm(String source) {
-  final match = _testOn.firstMatch(source);
-  if (match == null) {
+bool runsOnThisVm(String? testOn) {
+  if (testOn == null) {
     return true;
   }
   final PlatformSelector selector;
   try {
-    selector = PlatformSelector.parse(match.group(2)!);
+    selector = PlatformSelector.parse(testOn);
   } on FormatException {
     // The worker reports it when it declares the file.
     return true;
