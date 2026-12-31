@@ -499,6 +499,43 @@ void main() {
     expect(File('${fixture.root}/$watchPath').readAsStringSync(), contains('Expected: <2>'));
   });
 
+  test('a watch next to a run deletes the old logs of files that the run does not cover', () async {
+    final fixture = await Fixture.dart('hottest_partial_overlap_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+void main() => test('waits', () async {
+  File('started').writeAsStringSync('');
+  while (!File('go').existsSync()) {
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+});
+''')
+      ..write('test/b_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('is fixed', () {});
+''');
+    final run = fixture.runLocal(['--workers=1', 'test/a_test.dart']);
+    while (!File('${fixture.root}/started').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    final logs = FailureLogs(directory: '${fixture.root}/build/hottest/failures');
+    final ofRun = logs.writeTearDownFailure(testFile: 'test/a_test.dart', errors: ['error'])!;
+    final old = logs.writeTearDownFailure(testFile: 'test/b_test.dart', errors: ['error'])!;
+
+    final watch = await fixture.watch(['--workers=1', '--name=is fixed']);
+    await watch.next('Watching ');
+    expect(File(ofRun).existsSync(), isTrue);
+    expect(File(old).existsSync(), isFalse);
+
+    fixture.write('go', '');
+    final result = await run;
+    expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('an interactive run links every failure to its log instead of printing it', testOn: 'posix', () async {
     final fixture = await Fixture.dart('hottest_tty_failures_');
     addTearDown(fixture.dispose);

@@ -47,6 +47,10 @@ class Session {
       if (options.watch) {
         // The run still links to its logs.
         logs = taken.isEmpty ? 'failures' : 'failures-watch';
+        if (taken.isNotEmpty) {
+          // Nobody else replaces the old logs of the other files.
+          FailureLogs(covers: (file) => scope.covers(file) && !taken.any((other) => other.covers(file))).clearAll();
+        }
       } else if (needsLogs) {
         if (taken.isNotEmpty) {
           // Claim only our files, even if the other session ends before us.
