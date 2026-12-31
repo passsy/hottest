@@ -412,7 +412,14 @@ class ResourceMonitor {
         if (pressureCounts.isNotEmpty) 'memoryPressureCounts': pressureCounts,
       },
       'samples': [for (final sample in samples) sample.toJson()],
-      'tests': [for (final entry in tests) entry.toJson()],
+      'tests': [
+        for (final entry in tests)
+          if (!entry.hook) entry.toJson(),
+      ],
+      'hooks': [
+        for (final entry in tests)
+          if (entry.hook) entry.toJson(),
+      ],
     };
   }
 }

@@ -769,6 +769,17 @@ Future<void> main(List<String> args) async {
       totalMemoryBytes: availableMemoryBytes(),
       tests: const [
         TestTimelineEntry(
+          name: 'test/a_test.dart (setUpAll)',
+          file: 'test/a_test.dart',
+          worker: 0,
+          hook: true,
+          startMs: 0,
+          endMs: 10,
+          ms: 10,
+          cpuMs: null,
+          outcome: 'passed',
+        ),
+        TestTimelineEntry(
           name: 'test/a_test.dart passes',
           file: 'test/a_test.dart',
           worker: 0,
@@ -787,7 +798,8 @@ Future<void> main(List<String> args) async {
     expect(meta['peakSystemCpuCores'], isA<num>());
     expect(meta['peakSystemMemoryBytes'], greaterThan(0));
     expect(meta['minAvailableMemoryBytes'], greaterThan(0));
-    expect(encoded['tests']! as List, hasLength(1));
+    expect((encoded['tests']! as List).single, containsPair('name', 'test/a_test.dart passes'));
+    expect((encoded['hooks']! as List).single, containsPair('name', 'test/a_test.dart (setUpAll)'));
     final firstSample = (encoded['samples']! as List).first as Map;
     expect(firstSample['systemMemoryBytes'], greaterThan(0));
     expect(firstSample['availableMemoryBytes'], greaterThan(0));
