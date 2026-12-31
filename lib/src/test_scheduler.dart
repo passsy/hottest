@@ -126,22 +126,16 @@ class TestScheduler implements Scheduler {
     return total;
   }
 
-  /// Keeps the remaining tests of [file] on the worker that owns it: no
-  /// helpers and no tail balancing.
-  void keepTogether(String file) {
+  /// Keeps the remaining tests of [file] on the worker of [slot], which reported
+  /// the tear down: no helpers and no tail balancing. It finishes that tear down
+  /// before it starts its next test, another worker would not wait for it.
+  void keepTogether(String file, {required int slot}) {
     if (!_keepTogether.add(file)) {
       return;
     }
-    final tests = _files[file];
-    if (tests == null || tests.activeSlots.length <= 1) {
-      return;
-    }
-    final kept = tests.owner ?? tests.activeSlots.first;
-    tests.owner = kept;
-    for (final slot in tests.activeSlots.toList()) {
-      if (slot != kept) {
-        _owned.remove(slot);
-        tests.activeSlots.remove(slot);
+    for (final other in [...?_files[file]?.activeSlots]) {
+      if (other != slot) {
+        _release(other);
       }
     }
   }
@@ -333,7 +327,6 @@ class TestScheduler implements Scheduler {
     _release(slot);
     _owned[slot] = file;
     tests.activeSlots.add(slot);
-    tests.owner ??= slot;
     (_visited[slot] ??= {}).add(file);
   }
 
@@ -343,9 +336,6 @@ class TestScheduler implements Scheduler {
       final tests = _files[previous];
       if (tests != null) {
         tests.activeSlots.remove(slot);
-        if (tests.owner == slot) {
-          tests.owner = tests.activeSlots.firstOrNull;
-        }
         if (tests.activeSlots.isEmpty && tests.claimed && tests.remaining.isNotEmpty) {
           tests.claimed = false;
           _unclaimed.insert(0, previous);
@@ -453,7 +443,6 @@ class _FileQueue {
   final List<int> remaining;
   bool claimed = false;
   bool reported = false;
-  int? owner;
   final Set<int> activeSlots = {};
   ({int ms, int unknown}) left = (ms: 0, unknown: 0);
 }

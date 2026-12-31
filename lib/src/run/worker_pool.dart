@@ -1021,7 +1021,7 @@ class WorkerPool {
               // The round trip, as thousands of tiny tests take mostly that.
               if (scheduler is TestScheduler) {
                 if (result.tearsDown) {
-                  scheduler.keepTogether(file);
+                  scheduler.keepTogether(file, slot: slot);
                 }
                 scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, reported: result.reported);
               } else {

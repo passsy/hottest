@@ -313,7 +313,7 @@ void main() {
     );
     expect(scheduler.nextBatch(0), [0]);
     scheduler
-      ..keepTogether('server_test.dart')
+      ..keepTogether('server_test.dart', slot: 0)
       ..finished(0, ms: 5000);
     // Even though server_test.dart dominates remainingMs, worker 1 does not
     // join as a helper and claims other_test.dart instead.
@@ -373,7 +373,7 @@ void main() {
     expect(scheduler.isDrained, isTrue);
   });
 
-  test('late keepTogether evicts helpers so only the owner takes remaining tests', () {
+  test('late keepTogether leaves the remaining tests to the worker that reported the tear down', () {
     final scheduler = TestScheduler(
       {
         'mixed_test.dart': [0, 1, 2, 3, 4],
@@ -386,12 +386,12 @@ void main() {
     // Worker 1 joins after test 0 (e.g. from a group without tearDownAll).
     expect(scheduler.nextBatch(1), [1]);
     expect(scheduler.nextBatch(0), [2]);
-    // Test 2 discovers an addTearDown in a later group's setUpAll.
-    scheduler.keepTogether('mixed_test.dart');
-    // Evicted helper worker 1 gets nothing more from mixed_test.dart.
-    expect(scheduler.nextBatch(1), isEmpty);
-    expect(scheduler.nextBatch(0), [3]);
-    expect(scheduler.nextBatch(0), [4]);
+    // Test 1 discovers an addTearDown in a later group's setUpAll. Its worker
+    // still tears down, so the first one must not go on with this file.
+    scheduler.keepTogether('mixed_test.dart', slot: 1);
+    expect(scheduler.nextBatch(0), isEmpty);
+    expect(scheduler.nextBatch(1), [3]);
+    expect(scheduler.nextBatch(1), [4]);
     expect(scheduler.isDrained, isTrue);
   });
 
@@ -407,7 +407,7 @@ void main() {
     // Unreported: cannot release slot 0 while test 1 remains.
     expect(scheduler.tryReleaseSlot(0), isFalse);
     scheduler
-      ..keepTogether('server_test.dart')
+      ..keepTogether('server_test.dart', slot: 0)
       ..finished(0, ms: 1000);
     // Pinned by keepTogether: still cannot release slot 0 while test 1 remains.
     expect(scheduler.tryReleaseSlot(0), isFalse);
