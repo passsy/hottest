@@ -27,7 +27,16 @@ typedef SetupRanges = Map<(String, String), ({int first, int end})>;
 ///
 /// [undeclarable] are the files whose main threw, also alone in a fresh
 /// engine or isolate, with the error, see worker.dart.
-typedef Declared = ({List<Declaration> tests, Map<String, String> undeclarable, SetupRanges setupRanges});
+///
+/// [setUps] has the positions of the tests that run each `setUpAll` of a file,
+/// without skipped ones. [tearingDown] are the files with a `tearDownAll`.
+typedef Declared = ({
+  List<Declaration> tests,
+  Map<String, String> undeclarable,
+  SetupRanges setupRanges,
+  Map<String, List<Set<int>>> setUps,
+  Set<String> tearingDown,
+});
 
 /// Counts the results of all workers, see [TestResult.seq].
 int resultSeq = 0;

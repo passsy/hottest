@@ -10,7 +10,6 @@ class History {
     final loaded = _readTimings();
     timingsByFile = loaded.files;
     failedPositions = loaded.failed;
-    tearingDown = loaded.tearingDown;
   }
 
   static const _timingsVersion = 1;
@@ -29,11 +28,6 @@ class History {
   /// Positional indices of tests that failed when they last ran, per file.
   Map<String, Set<int>> failedPositions = {};
   final Map<String, Set<int>> _dirtyFailed = {};
-
-  /// Test files that registered a `tearDownAll` or an `addTearDown` in
-  /// `setUpAll` when they last ran, kept on one worker under `--isolation=test`.
-  Set<String> tearingDown = {};
-  final Map<String, bool> _dirtyTearingDown = {};
 
   /// Expected duration in milliseconds of test [position] in [file], or null.
   int? timingMs(String file, int position) {
@@ -74,8 +68,6 @@ class History {
     Map<String, Map<int, int>> passedMs, {
     Map<String, Map<int, int?>> failedMs = const {},
     Map<String, Set<int>> ranPositions = const {},
-    Set<String> tearingDownFiles = const {},
-    Set<String> notTearingDownFiles = const {},
   }) {
     for (final MapEntry(key: file, value: count) in declaredCounts.entries) {
       if (count <= 0 || count > _maxTestsPerFile) {
@@ -124,16 +116,6 @@ class History {
         _dirtyFailed[file] = nextFailed;
       }
     }
-    for (final file in tearingDownFiles) {
-      tearingDown.add(file);
-      _dirtyTearingDown[file] = true;
-    }
-    for (final file in notTearingDownFiles) {
-      if (!tearingDownFiles.contains(file)) {
-        tearingDown.remove(file);
-        _dirtyTearingDown[file] = false;
-      }
-    }
   }
 
   void save() {
@@ -149,43 +131,31 @@ class History {
       }
     }
     mergedFailed.removeWhere((file, _) => !merged.containsKey(file));
-    final mergedTearingDown = onDisk.tearingDown;
-    for (final MapEntry(key: file, value: tearsDown) in _dirtyTearingDown.entries) {
-      if (tearsDown) {
-        mergedTearingDown.add(file);
-      } else {
-        mergedTearingDown.remove(file);
-      }
-    }
-    mergedTearingDown.removeWhere((file) => !merged.containsKey(file));
     final payload = <String, Object?>{
       'version': _timingsVersion,
       'files': merged,
       if (mergedFailed.isNotEmpty)
         'failed': {for (final MapEntry(:key, :value) in mergedFailed.entries) key: (value.toList()..sort())},
-      if (mergedTearingDown.isNotEmpty) 'tearingDown': (mergedTearingDown.toList()..sort()),
     };
     _writeAtomically(_timingsFile, jsonEncode(payload));
     _dirtyTimings.clear();
     _dirtyFailed.clear();
-    _dirtyTearingDown.clear();
     timingsByFile = merged;
     failedPositions = mergedFailed;
-    tearingDown = mergedTearingDown;
   }
 
-  ({Map<String, List<int?>> files, Map<String, Set<int>> failed, Set<String> tearingDown}) _readTimings() {
+  ({Map<String, List<int?>> files, Map<String, Set<int>> failed}) _readTimings() {
     if (!_timingsFile.existsSync()) {
-      return (files: {}, failed: {}, tearingDown: {});
+      return (files: {}, failed: {});
     }
     try {
       final decoded = jsonDecode(_timingsFile.readAsStringSync());
       if (decoded is! Map<String, Object?> || decoded['version'] != _timingsVersion) {
-        return (files: {}, failed: {}, tearingDown: {});
+        return (files: {}, failed: {});
       }
       final files = decoded['files'];
       if (files is! Map<String, Object?>) {
-        return (files: {}, failed: {}, tearingDown: {});
+        return (files: {}, failed: {});
       }
       final result = <String, List<int?>>{};
       for (final MapEntry(key: file, value: raw) in files.entries) {
@@ -193,7 +163,7 @@ class History {
           continue;
         }
         final list = <int?>[];
-        bool valid = true;
+        var valid = true;
         for (final item in raw) {
           if (item == null) {
             list.add(null);
@@ -227,18 +197,9 @@ class History {
           }
         }
       }
-      final tearingDown = <String>{};
-      final rawTearingDown = decoded['tearingDown'];
-      if (rawTearingDown is List) {
-        for (final item in rawTearingDown) {
-          if (item is String && result.containsKey(item)) {
-            tearingDown.add(item);
-          }
-        }
-      }
-      return (files: result, failed: failed, tearingDown: tearingDown);
+      return (files: result, failed: failed);
     } on Object {
-      return (files: {}, failed: {}, tearingDown: {});
+      return (files: {}, failed: {});
     }
   }
 

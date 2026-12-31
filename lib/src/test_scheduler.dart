@@ -45,9 +45,9 @@ abstract interface class Scheduler {
 ///
 /// Keeps a file's tests on one worker while other files remain, so each worker
 /// process reuses its JIT-compiled code for that file's imports. A file stays
-/// on its claiming worker until its first test reports, and permanently when it
-/// tears down a shared resource (`tearDownAll` or `addTearDown` inside
-/// `setUpAll`). Other files recruit only enough sticky helpers
+/// on one worker while it may hold a resource that two workers can't share:
+/// always with a `tearDownAll` or an `addTearDown` in a `setUpAll`, otherwise
+/// until each of its `setUpAll` ran once, which happens first. Other files recruit only enough sticky helpers
 /// (`ceil(leftMs / evenShareMs)`) when they exceed an even share across
 /// workers, and balance by per-worker share at the tail.
 class TestScheduler implements Scheduler {
@@ -56,8 +56,9 @@ class TestScheduler implements Scheduler {
   /// took last time, null for a new one.
   ///
   /// [declared] are the files each slot declared at startup, which that worker
-  /// already loaded and JIT-compiled. [keepTogether] are files already known to
-  /// tear down a `setUpAll` resource, kept on one worker from the start.
+  /// already loaded and JIT-compiled. [keepTogether] are files known to tear
+  /// down, kept on one worker from the start. [setUps] has the tests that run
+  /// each `setUpAll` of a file. Only running it tells whether it tears down.
   TestScheduler(
     Map<String, List<int>> testsByFile, {
     required this._expectedMs,
@@ -66,11 +67,13 @@ class TestScheduler implements Scheduler {
     this.onPick,
     Set<String> priority = const {},
     Set<String> keepTogether = const {},
+    Map<String, List<Set<int>>> setUps = const {},
   }) : _declared = {...declared},
        _priority = {...priority},
        _keepTogether = {...keepTogether},
        _files = {
-         for (final MapEntry(:key, :value) in testsByFile.entries) key: _FileQueue([...value]),
+         for (final MapEntry(:key, :value) in testsByFile.entries)
+           key: _FileQueue.setUpAllFirst(value, setUps[key] ?? const []),
        },
        _unclaimed = testsByFile.keys.toList(),
        _left = testsByFile.values.fold(0, (sum, tests) => sum + tests.length) {
@@ -140,7 +143,7 @@ class TestScheduler implements Scheduler {
     }
   }
 
-  bool _canShare(String file, _FileQueue tests) => tests.reported && !_keepTogether.contains(file);
+  bool _canShare(String file, _FileQueue tests) => tests.setUps.isEmpty && !_keepTogether.contains(file);
 
   /// Makes unfinished work available even if the worker owned a pinned file.
   void releaseExitedSlot(int slot) {
@@ -307,17 +310,12 @@ class TestScheduler implements Scheduler {
     _notify();
   }
 
-  /// Only a worker that reached the test or its hooks [reported] whether
-  /// the file tears down. Static skips and synthetic failures keep it pinned.
+  /// Only a worker that reached the test or its hooks [reported] whether its
+  /// setUpAll tears down, not one that crashed.
   @override
   void finished(int index, {required int ms, bool reported = true}) {
     _finished = (ms: _finished.ms + ms, count: _finished.count + 1);
-    if (reported) {
-      final file = _fileOf[index];
-      if (file != null) {
-        _files[file]?.reported = true;
-      }
-    }
+    _files[_fileOf[index]]?.setUps.removeWhere((tests) => tests.remove(index) && (reported || tests.isEmpty));
     _notify();
   }
 
@@ -438,11 +436,29 @@ class TestScheduler implements Scheduler {
 }
 
 class _FileQueue {
-  _FileQueue(this.remaining);
+  _FileQueue(this.remaining, this.setUps);
+
+  /// [tests] with one test of each of the [setUps] first. Those without a
+  /// selected test never run.
+  factory _FileQueue.setUpAllFirst(List<int> tests, List<Set<int>> setUps) {
+    final selected = tests.toSet();
+    final pending = setUps.map(selected.intersection).where((it) => it.isNotEmpty).toList();
+    final notCovered = [...pending];
+    final first = <int>{};
+    for (final index in tests) {
+      if (notCovered.any((it) => it.contains(index))) {
+        first.add(index);
+        notCovered.removeWhere((it) => it.contains(index));
+      }
+    }
+    return _FileQueue([...first, ...tests.where((it) => !first.contains(it))], pending);
+  }
 
   final List<int> remaining;
+
+  /// The tests of each `setUpAll` that did not run yet.
+  final List<Set<int>> setUps;
   bool claimed = false;
-  bool reported = false;
   final Set<int> activeSlots = {};
   ({int ms, int unknown}) left = (ms: 0, unknown: 0);
 }

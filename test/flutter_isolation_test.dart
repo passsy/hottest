@@ -119,6 +119,30 @@ void main() {
       expect(workers, orderedEquals(List.generate(workers.length, (index) => index)));
     });
 
+    test('a file without its own setUpAll is shared before its first test ends under --isolation=test', () async {
+      const file = 'test/shared_test.dart';
+      fixture.write(file, r'''
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  for (int i = 0; i < 2; i++) {
+    test('meets the other worker $i', () async {
+      final dir = Directory('shared-workers')..createSync();
+      File('${dir.path}/$pid').createSync();
+      final elapsed = Stopwatch()..start();
+      while (dir.listSync().length < 2 && elapsed.elapsed < const Duration(seconds: 20)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(dir.listSync(), hasLength(2));
+    });
+  }
+}
+''');
+      final run = await fixture.run(['--isolation=test', '--workers=2', file]);
+      expect(run.exitCode, 0, reason: run.combined);
+    });
+
     /// Per-file isolation, the default, and `--isolation=test`.
     const modes = {
       'file isolation': <String>[],

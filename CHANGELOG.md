@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- With `--isolation=test`, hottest keeps a file on one worker once it detects `tearDownAll` or `addTearDown` inside `setUpAll`. This prevents tests from competing for resources such as a fixed port.
+- With `--isolation=test`, a file with a `tearDownAll`, or an `addTearDown` inside a `setUpAll`, runs on one worker again. Two workers could start its server or database at the same time. A file with other `setUpAll`s runs in parallel once each of them ran.
 - Several hottest can run in one project at the same time. Two that started together could run each other's tests, and one said `✓ 0 passed`. `build/hottest/failures/` now keeps the failure logs of tests that did not run, instead of being emptied by each run.
 - `--watch` exits with an error when another one already watches some of the same test files or folders.
 - Fixed a killed run whose compiler finished later replacing the newer kernel of the next run.

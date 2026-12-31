@@ -120,6 +120,10 @@ class WorkerPool {
 
   final hooks = HookResults();
   final _setupRanges = SetupRanges();
+
+  /// See [Declared].
+  final _setUps = <String, List<Set<int>>>{};
+  final _tearingDown = <String>{};
   final HookLocations hookLocations = {};
 
   /// The tests by name with where they are declared, see [_locate].
@@ -188,9 +192,13 @@ class WorkerPool {
   /// counts once.
   List<Declaration> _merge(List<Declared> declared) {
     _setupRanges.clear();
+    _setUps.clear();
+    _tearingDown.clear();
     final byFile = <String, List<Declaration>>{};
     for (final it in declared) {
       _setupRanges.addAll(it.setupRanges);
+      _setUps.addAll(it.setUps);
+      _tearingDown.addAll(it.tearingDown);
       final ofWorker = <String, List<Declaration>>{};
       for (final declaration in it.tests) {
         (ofWorker[declaration.file] ??= []).add(declaration);
@@ -566,9 +574,13 @@ class WorkerPool {
         workers: slots,
         declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
         priority: failedFiles,
-        keepTogether: {
+        keepTogether: _tearingDown,
+        setUps: {
           for (final file in files)
-            if (_history.tearingDown.contains(file)) file,
+            file: [
+              for (final positions in _setUps[file] ?? const <Set<int>>[])
+                {for (final position in positions) _firstOfFile[file]! + position},
+            ],
         },
       );
     } else {
@@ -1709,9 +1721,6 @@ class WorkerPool {
     final passedMs = <String, Map<int, int>>{};
     final failedMs = <String, Map<int, int?>>{};
     final ranPositions = <String, Set<int>>{};
-    final tearingDownFiles = <String>{};
-    final ranTests = <String>{};
-    final incompleteFiles = <String>{};
     for (final MapEntry(key: index, value: result) in results.entries) {
       final file = declarations[index].file;
       final first = _firstOfFile[file];
@@ -1720,14 +1729,6 @@ class WorkerPool {
       }
       final position = index - first;
       (ranPositions[file] ??= {}).add(position);
-      if (result.tearsDown) {
-        tearingDownFiles.add(file);
-      }
-      if (result.infraFailure || result.blockedBy != null || (!result.reported && !result.skipped)) {
-        incompleteFiles.add(file);
-      } else if (result.reported) {
-        ranTests.add(file);
-      }
       // Under per-test isolation every test pays its own setUpAll; under file
       // isolation setUpAll runs once per file and worker.
       final ms = result.ms + (_options.isolatePerTest ? result.setUpAllMs : 0);
@@ -1744,24 +1745,7 @@ class WorkerPool {
       }
       (passedMs[file] ??= {})[position] = max(0, ms);
     }
-    final notTearingDownFiles = <String>{
-      // Tests left out by tags are not declared, so _countOfFile misses them and
-      // what they tear down.
-      if (!_options.selectsTags)
-        for (final file in ranTests)
-          if (!incompleteFiles.contains(file) &&
-              !tearingDownFiles.contains(file) &&
-              ranPositions[file]!.length == _countOfFile[file])
-            file,
-    };
-    _history.recordTimings(
-      _countOfFile,
-      passedMs,
-      failedMs: failedMs,
-      ranPositions: ranPositions,
-      tearingDownFiles: tearingDownFiles,
-      notTearingDownFiles: notTearingDownFiles,
-    );
+    _history.recordTimings(_countOfFile, passedMs, failedMs: failedMs, ranPositions: ranPositions);
   }
 
   /// Reloads [delta] into every worker. False when a worker rejected it.
