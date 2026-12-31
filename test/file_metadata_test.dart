@@ -33,6 +33,23 @@ import 'package:test/test.dart' as t;
     expect(fileMetadata('@Timeout.none // (\nlibrary;'), {'timeout': 'Timeout.none'});
   });
 
+  test('reads hex and digit-separated Duration timeout literals', () {
+    expect(fileMetadata('@Timeout(Duration(milliseconds: 60_000)) library;'), {
+      'timeout': 'Timeout(Duration(milliseconds: 60_000))',
+    });
+    expect(fileMetadata("@t.Timeout(Duration(milliseconds: 60_000)) library; import 'test.dart' as t;"), {
+      'timeout': 'Timeout(Duration(milliseconds: 60_000))',
+    });
+    expect(fileMetadata('@Timeout(Duration(milliseconds: 0xEA60)) library;'), {
+      'timeout': 'Timeout(Duration(milliseconds: 0xEA60))',
+    });
+    expect(fileMetadata("@t.Timeout(Duration(milliseconds: 0xEA60)) library; import 'test.dart' as t;"), {
+      'timeout': 'Timeout(Duration(milliseconds: 0xEA60))',
+    });
+    expect(fileMetadata('@Timeout(Duration(milliseconds: _5)) library;'), isEmpty);
+    expect(fileMetadata("@t.Timeout(Duration(milliseconds: _5)) library; import 'test.dart' as t;"), isEmpty);
+  });
+
   test('distinguishes prefixes from named constructors', () {
     expect(fileMetadata("@t.Timeout.factor(1.5) library; import 'test.dart' as t;"), {
       'timeout': 'Timeout.factor(1.5)',

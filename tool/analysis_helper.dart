@@ -120,7 +120,7 @@ bool _durationArgument(AstNode argument) {
   return const {'days', 'hours', 'minutes', 'seconds', 'milliseconds', 'microseconds'}.contains(name.lexeme) &&
       colon?.lexeme == ':' &&
       colon?.next == argument.endToken &&
-      argument.endToken.type == TokenType.INT;
+      argument.childEntities.last is IntegerLiteral;
 }
 
 /// Whether [source] parses without an error.
