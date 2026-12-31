@@ -55,7 +55,7 @@ Usage: hottest [options] [paths...]
 Without paths, it runs all tests in test/. Paths may name test files or folders anywhere in the project, like e2e/.
 
 "hottest" runs tests in two modes. "--isolation=file" (default) runs the tests of a file one after another, exactly like "dart test" / "flutter test", with shared memory in the same isolate.
-"hottest --isolation=test" runs each test in its own isolate. This prevents accidental shared memory between tests and allows the worker threads to run all tests in parallel.
+"hottest --isolation=test" runs each test in its own isolate. This prevents accidental shared memory between tests and allows the workers to run all tests in parallel.
 Neither mode is "better". Try both and use whichever makes the tests in your project run faster.
 ''';
 
