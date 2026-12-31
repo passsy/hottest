@@ -5,7 +5,7 @@ import 'package:hottest/src/project/sdk.dart';
 
 /// The analyzer of the project, see [Analysis].
 Analysis analysisFor(Sdk sdk) {
-  return projectAnalysis ??= Analysis(
+  return Analysis(
     dart: '${sdk.dartSdk}/bin/dart${Platform.isWindows ? '.exe' : ''}',
     dartVersion: File('${sdk.dartSdk}/version').readAsStringSync().trim(),
     packageConfig: packageConfigPath,
@@ -13,5 +13,3 @@ Analysis analysisFor(Sdk sdk) {
     cacheDirectory: '$cacheRoot/analysis',
   );
 }
-
-Analysis? projectAnalysis;

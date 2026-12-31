@@ -34,11 +34,12 @@ Future<({FrontendServer compiler, File entry, Map<String, String> broken, bool i
   Options options,
   List<String> testFiles, {
   required File entry,
+  Map<String, String> arguments = const {},
 }) async {
   final broken = <String, String>{};
   while (true) {
     final files = testFiles.where((it) => !broken.containsKey(it)).toList();
-    final (file: _, :content) = await writeEntry(files, sdk: sdk, entry: entry);
+    final (file: _, :content) = await writeEntry(files, sdk: sdk, entry: entry, arguments: arguments);
     final compiler = await FrontendServer.start(sdk, dill, options);
     try {
       await compiler.compile(entry);

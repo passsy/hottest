@@ -27,6 +27,7 @@ import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
+import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/saved_results.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -96,7 +97,9 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
-  var testFiles = session.selectedFiles ?? selectTestFiles(options);
+  final analysis = analysisFor(sdk);
+  final arguments = await selectTestFiles(options, analysis).whenComplete(analysis.close);
+  List<String> testFiles = arguments.keys.toList();
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
@@ -128,7 +131,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     unchanged = const UnchangedFiles();
   }
   final compileStart = DateTime.now();
-  await writeEntry(testFiles, sdk: sdk, entry: session.files.entry);
+  await writeEntry(testFiles, sdk: sdk, entry: session.files.entry, arguments: arguments);
   final dill = session.files.dill(options.dillSuffix);
   final fingerprintFile = fingerprintOf(dill);
   final sourcesFile = session.files.sources(options.dillSuffix);
@@ -169,7 +172,14 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
-    final compiled = await compileTestFiles(sdk, dill, options, testFiles, entry: session.files.entry);
+    final compiled = await compileTestFiles(
+      sdk,
+      dill,
+      options,
+      testFiles,
+      entry: session.files.entry,
+      arguments: arguments,
+    );
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();
@@ -361,7 +371,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     status.clear();
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
-  if (failureLogs == null || session.selectedFiles != null) {
+  if (failureLogs == null || session.sharesLogs) {
     reportFailures(pool.declarations, results, flutter: sdk.isFlutter, failureLogs: failureLogs);
   }
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());

@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/test_config.dart';
 import 'package:hottest/src/test_on.dart';
@@ -13,8 +15,33 @@ final Map<String, String>? testConfigEnvironment = () {
   return json == null ? null : {'HOTTEST_TEST_CONFIG': json};
 }();
 
-/// The test files to run, relative to the project.
-List<String> selectTestFiles(Options options) {
+class TestAnnotationException extends UsageException {
+  TestAnnotationException(super.message);
+}
+
+/// Test files relative to the project and their declareFile arguments.
+/// Selection and compilation must agree on the annotations, even on a
+/// retry that leaves out files that did not compile.
+Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) async {
+  final selected = <String, String>{};
+  for (final file in testFilePaths(options).toList()..sort()) {
+    final source = File(file).readAsStringSync();
+    if (!mayHaveMetadata(source)) {
+      selected[file] = '';
+      continue;
+    }
+    final metadata = await analysis.fileMetadata(source);
+    if (metadata == null) {
+      throw TestAnnotationException('Cannot read test annotations in $file: ${analysis.problem}');
+    }
+    if (runsOnThisVm(metadata['testOn'] as String?)) selected[file] = declareArguments(metadata);
+  }
+  return selected;
+}
+
+/// The test files of the paths and folders in [options], also those whose
+/// annotations leave them out here.
+Set<String> testFilePaths(Options options) {
   final files = <String>{};
   for (final path in options.paths.map(withForwardSlashes)) {
     final normalized = projectPath(path);
@@ -33,14 +60,39 @@ List<String> selectTestFiles(Options options) {
           .where((p) => p.endsWith('_test.dart')),
     );
   }
-  return files.difference(excludedFiles(options)).where((file) => runsOnThisVm(File(file).readAsStringSync())).toList()
-    ..sort();
+  return files.difference(excludedFiles(options));
 }
 
 /// The files of `--exclude`, named like the paths, so that
 /// `--exclude ./test/a_test.dart` matches too.
 Set<String> excludedFiles(Options options) {
   return {for (final exclude in options.excludes.map(withForwardSlashes)) _orAsIs(projectPath, exclude)};
+}
+
+/// Avoid starting the analyzer for ordinary files. Only the helper decides
+/// whether a mention in the source is really a library annotation.
+bool mayHaveMetadata(String source) {
+  if (!source.contains('@')) return false;
+  for (final name in const ['Tags', 'Skip', 'Timeout', 'TestOn']) {
+    for (final match in name.allMatches(source)) {
+      // Allow whitespace and comments before arguments or a named
+      // constructor, but skip longer names like TimeoutException.
+      if (match.end == source.length) continue;
+      final next = source[match.end];
+      if ('(./'.contains(next) || next.trim().isEmpty) return true;
+    }
+  }
+  return false;
+}
+
+String declareArguments(Map<String, Object?> metadata) {
+  final arguments = StringBuffer();
+  for (final MapEntry(:key, :value) in metadata.entries) {
+    // JSON literals are also Dart literals once interpolation is escaped.
+    final expression = key == 'timeout' ? value : jsonEncode(value).replaceAll(r'$', r'\$');
+    arguments.write(', $key: $expression');
+  }
+  return arguments.toString();
 }
 
 /// [path], a test file or folder given on the command line, as hottest names

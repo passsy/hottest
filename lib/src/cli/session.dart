@@ -14,7 +14,7 @@ import 'package:hottest/src/report/failure_logs.dart';
 /// tests, and on Windows the second can't write a kernel that the workers of
 /// the first map.
 class Session {
-  Session._(this.files, this._lock, this.failureLogs, this.selectedFiles);
+  Session._(this.files, this._lock, this.failureLogs, this.sharesLogs);
 
   /// Joins the sessions of this project, until [end] or the end of the process.
   ///
@@ -42,7 +42,7 @@ class Session {
           if (other.logs == 'failures') other.scope,
       ];
       var reserved = scope;
-      List<String>? selectedFiles;
+      bool sharesLogs = false;
       String? logs;
       if (options.watch) {
         // The run still links to its logs.
@@ -54,9 +54,9 @@ class Session {
       } else if (needsLogs) {
         if (taken.isNotEmpty) {
           // Claim only our files, even if the other session ends before us.
-          selectedFiles = selectTestFiles(options);
+          sharesLogs = true;
           reserved = TestScope({
-            for (final file in selectedFiles)
+            for (final file in testFilePaths(options))
               if (!taken.any((other) => other.covers(file))) file,
           });
         }
@@ -81,11 +81,8 @@ class Session {
         );
         final failureLogs = logs == null
             ? null
-            : FailureLogs(
-                directory: '$outDir/$logs',
-                covers: selectedFiles == null ? reserved.covers : reserved.paths.contains,
-              );
-        return Session._(SessionFiles(name), lock, failureLogs, selectedFiles);
+            : FailureLogs(directory: '$outDir/$logs', covers: sharesLogs ? reserved.paths.contains : reserved.covers);
+        return Session._(SessionFiles(name), lock, failureLogs, sharesLogs);
       }
     } finally {
       starting.release();
@@ -99,8 +96,8 @@ class Session {
   /// Where failures go, null when only the output has them.
   final FailureLogs? failureLogs;
 
-  /// Already selected when a run had to split its logs with another session.
-  final List<String>? selectedFiles;
+  /// Whether another session keeps the logs of some of this run's files.
+  final bool sharesLogs;
 
   /// Whether the next session starts from the kernel of this one. Those of
   /// the others would only take space, a kernel has a few hundred megabytes.

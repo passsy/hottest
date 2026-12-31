@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/session.dart';
 import 'package:hottest/src/compile/entry.dart';
@@ -31,6 +32,9 @@ import 'package:hottest/src/run/watch_rerun.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
+
+// Keep the helper across watch session restarts.
+Analysis? _watchAnalysis;
 
 /// Keeps compiler and workers alive and hot reloads source changes.
 ///
@@ -295,12 +299,12 @@ Future<({String? filter, bool restart})> _watchSession(
   });
 
   var phase = Stopwatch()..start();
-  final testFiles = selectTestFiles(options);
+  final analysis = _watchAnalysis ??= analysisFor(sdk)..warmUp();
+  final arguments = await selectTestFiles(options, analysis);
+  final testFiles = arguments.keys.toList();
   final saved = options.skipUnchanged ? SavedResults(sdk, options, packages, initialFilter) : null;
   final candidates = saved?.begin(testFiles) ?? const UnchangedFiles();
   final compileStart = DateTime.now();
-  // Started now, it answers on the first save.
-  final analysis = analysisFor(sdk)..warmUp();
   dropKernelOfOtherFlags(dill, compileFlags(sdk, options));
   status.show('compiling ${testFiles.length} test files');
   final (:compiler, :entry, :broken, :isEntryIntact) = await compileTestFiles(
@@ -309,6 +313,7 @@ Future<({String? filter, bool restart})> _watchSession(
     options,
     testFiles,
     entry: own.files.entry,
+    arguments: arguments,
   );
   saved?.compiled(compiler.sourcePaths);
   status.clear();
@@ -1031,9 +1036,12 @@ Future<({String? filter, bool restart})> _watchSession(
       if (!File(path).existsSync()) path,
   };
 
-  Set<String> selectedTests() {
+  Future<Set<String>> selectedTests() async {
     try {
-      return selectTestFiles(options).map(pathOf).toSet();
+      return (await selectTestFiles(options, analysis)).keys.map(pathOf).toSet();
+    } on TestAnnotationException catch (error) {
+      prompt.log(error.message);
+      return knownTests;
     } on Exception {
       // A test file given on the command line is gone. Keep the current tests.
       return knownTests;
@@ -1042,7 +1050,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   /// Notes the test files that are [gone], and of [paths] those that are new
   /// or did not compile when the session started.
-  void findOtherTestFiles(Set<String> paths, Set<String> gone) {
+  Future<void> findOtherTestFiles(Set<String> paths, Set<String> gone) async {
     if (paths.any(
       (it) => !gone.contains(it) && brokenContents.containsKey(it) && brokenContents[it] != _contentOf(it),
     )) {
@@ -1055,7 +1063,7 @@ Future<({String? filter, bool restart})> _watchSession(
     if (gone.isEmpty && !hasNew) {
       return;
     }
-    final selected = selectedTests();
+    final selected = await selectedTests();
     hasOtherTestFiles |=
         selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
   }
@@ -1151,7 +1159,7 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         changed.clear();
         final gone = goneTests();
-        findOtherTestFiles(pending, gone);
+        await findOtherTestFiles(pending, gone);
         // The compiler still has the gone ones, but can't read them again.
         pending.removeWhere((it) => gone.contains(it) || !it.endsWith('.dart'));
         // Only files the tests compile from matter, a new file is in an
@@ -1440,7 +1448,7 @@ Future<({String? filter, bool restart})> _watchSession(
   watchNewRoots();
   // A test directory can come back between selection and the first watch.
   // Check the selection itself so excluded files never trigger a restart.
-  if (directoryWatches != null && isRestart && selectedTests().any((path) => !knownTests.contains(path))) {
+  if (directoryWatches != null && isRestart && (await selectedTests()).any((path) => !knownTests.contains(path))) {
     restartForTestFiles();
   }
 
