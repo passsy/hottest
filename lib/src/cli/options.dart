@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
+import 'package:boolean_selector/boolean_selector.dart';
 import 'package:hottest/src/arguments.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -72,6 +73,20 @@ class UsageException implements Exception {
   UsageException(this.message);
 
   final String message;
+}
+
+/// The boolean selectors of `--[option]`, which the workers parse again. An
+/// invalid one is reported here, before the tests compile.
+List<String> _selectors(Arguments args, String option) {
+  final selectors = args.all(option);
+  for (final selector in selectors) {
+    try {
+      BooleanSelector.parse(selector);
+    } on FormatException catch (error) {
+      throw UsageException('--$option takes a selector like "slow && !network", got "$selector": ${error.message}');
+    }
+  }
+  return selectors;
 }
 
 /// How strictly workers isolate test state:
@@ -178,8 +193,8 @@ class Options {
       dartDefines: args.all('dart-define'),
       dartFlags: value('dart-flags'),
       name: value('name'),
-      tags: args.all('tags'),
-      excludeTags: args.all('exclude-tags'),
+      tags: _selectors(args, 'tags'),
+      excludeTags: _selectors(args, 'exclude-tags'),
       forceCompile: args.flag('force-compile'),
       skipUnchanged: skipUnchanged,
       watch: watch,

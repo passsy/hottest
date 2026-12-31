@@ -13,6 +13,7 @@
 - Fixed `--tags` and `--exclude-tags` being ignored in Dart projects ([#92](https://github.com/passsy/hottest/issues/92)).
 - Fixed `@Tags`, `@Skip`, `@Timeout` and `@TestOn` being ignored on test files that import `package:test` or `package:flutter_test` with a prefix, like `@t.Tags(['slow'])` ([#109](https://github.com/passsy/hottest/issues/109)).
 - Fixed `@Skip` reasons with an unmatched parenthesis or in triple quotes being ignored or stopping the run.
+- An invalid `--tags` or `--exclude-tags` selector prints a usage error and exits with 64 before compiling, instead of crashing the workers ([#108](https://github.com/passsy/hottest/issues/108)).
 - Fixed hottest exiting 0 when `--tags` and `--exclude-tags` leave no test to run ([#107](https://github.com/passsy/hottest/issues/107)).
   It exits 79, like `dart test` and `flutter test`.
 - `--isolation=test` runs `main()` of a test file once per test instead of twice with `--tags`, `--exclude-tags`, `@TestOn`, or `test_on` or `tags` in `dart_test.yaml` ([#110](https://github.com/passsy/hottest/issues/110)).

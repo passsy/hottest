@@ -113,6 +113,29 @@ void main() => t.test('slow prefixed file', () {});
     }, reason: unfiltered.combined);
   });
 
+  test('an invalid --tags selector is a usage error', () async {
+    final fixture = await Fixture.dart('hottest_tags_invalid_');
+    addTearDown(fixture.dispose);
+
+    final result = await fixture.run(['--tags=a &&']);
+    expect(result.exitCode, 64, reason: result.combined);
+    expect(result.stderr, '--tags takes a selector like "slow && !network", got "a &&": Expected expression.\n');
+    expect(result.stdout, isEmpty);
+  });
+
+  test('an invalid --exclude-tags selector is a usage error', () async {
+    final fixture = await Fixture.dart('hottest_exclude_tags_invalid_');
+    addTearDown(fixture.dispose);
+
+    final result = await fixture.run(['--exclude-tags=a &&']);
+    expect(result.exitCode, 64, reason: result.combined);
+    expect(
+      result.stderr,
+      '--exclude-tags takes a selector like "slow && !network", got "a &&": Expected expression.\n',
+    );
+    expect(result.stdout, isEmpty);
+  });
+
   group('tags that leave no test to run', () {
     /// With a single test, tagged `fast`.
     Future<Fixture> createFixture() async {
