@@ -6,6 +6,9 @@
   A failed setup blocks the group's tests.
   A failed cleanup leaves completed results intact.
   Thanks to @akzarma for [#98](https://github.com/passsy/hottest/pull/98).
+- On Linux, `--watch` notices saves again in a directory that was deleted and created again, for example by switching branches ([#87](https://github.com/passsy/hottest/issues/87)).
+- `--watch` no longer quits when an asset is missing at a restart.
+  It shows the error and goes on once the asset is back.
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
 - Fixed `--skip-unchanged` missing file changes or test failures when paths use symlinks or different capitalization ([#94](https://github.com/passsy/hottest/issues/94)).
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
@@ -15,6 +18,7 @@
   `--watch` notices it too.
 - The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
 - Fixed `--tags` and `--exclude-tags` being ignored in Dart projects ([#92](https://github.com/passsy/hottest/issues/92)).
+- An invalid `--tags` or `--exclude-tags` selector prints a usage error and exits with 64 before compiling, instead of crashing the workers ([#108](https://github.com/passsy/hottest/issues/108)).
 - Fixed hottest exiting 0 when `--tags` and `--exclude-tags` leave no test to run ([#107](https://github.com/passsy/hottest/issues/107)).
   It exits 79, like `dart test` and `flutter test`.
 - `--isolation=test` runs `main()` of a test file once per test instead of twice with `--tags`, `--exclude-tags`, `@TestOn`, or `test_on` or `tags` in `dart_test.yaml` ([#110](https://github.com/passsy/hottest/issues/110)).

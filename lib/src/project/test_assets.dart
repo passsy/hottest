@@ -117,11 +117,7 @@ Set<String> withVariantDirectories(Iterable<String> directories) {
 
 // An empty asset directory has no entry in the bundle yet.
 Iterable<String> _declaredDirectories(File pubspec) sync* {
-  if (!pubspec.existsSync()) {
-    return;
-  }
-  final spec = loadYaml(pubspec.readAsStringSync());
-  final flutter = spec is Map ? spec['flutter'] : null;
+  final flutter = _flutterSection(pubspec);
   final assets = flutter is Map ? flutter['assets'] : null;
   if (assets is List) {
     for (final asset in assets) {
@@ -129,6 +125,104 @@ Iterable<String> _declaredDirectories(File pubspec) sync* {
       if (path is String && path.endsWith('/')) {
         yield withoutSlash(pubspec.absolute.uri.resolveUri(Uri.file(path)).toFilePath());
       }
+    }
+  }
+}
+
+Object? _flutterSection(File pubspec) {
+  if (!pubspec.existsSync()) {
+    return null;
+  }
+  final spec = loadYaml(pubspec.readAsStringSync());
+  return spec is Map ? spec['flutter'] : null;
+}
+
+Iterable<String> _stringsIn(Object? yaml) sync* {
+  if (yaml is String) {
+    yield yaml;
+  } else if (yaml is Iterable) {
+    yield* yaml.expand(_stringsIn);
+  } else if (yaml is Map) {
+    yield* yaml.values.expand(_stringsIn);
+  }
+}
+
+/// What can make a bundle that failed succeed: the pubspecs and what they
+/// declare. Unlike [assetFingerprint] it needs no bundle, and covers files
+/// that are missing.
+String _declaredInputs(AssetPackages packages) {
+  final lines = [_declarations(packages)];
+  final variants = <String, Set<String>>{};
+  for (final path in ['pubspec.yaml', ...packages.pubspecs]) {
+    final pubspec = File(path);
+    // Assets, fonts and shaders. Other strings name no file, now or later.
+    for (final declared in _stringsIn(_flutterSection(pubspec))) {
+      final relative = declared.replaceAll('/', Platform.pathSeparator);
+      for (final file in {
+        '${withSeparator(pubspec.absolute.parent.path)}$relative',
+        ...packages._candidates(declared),
+      }) {
+        if (Directory(file).existsSync()) {
+          for (final directory in withVariantDirectories([file])) {
+            lines.add('$directory:${fileStamp(File(directory))}');
+            lines.addAll([for (final it in _neighbors(directory)) '$it:${fileStamp(File(it))}']);
+          }
+        } else {
+          // Flutter accepts a variant even when the base asset is missing.
+          final parent = File(file).parent.path;
+          final directories = variants.putIfAbsent(parent, () => withVariantDirectories([parent]));
+          for (final directory in directories) {
+            final asset = '${withSeparator(directory)}${baseName(file)}';
+            if (File(asset).existsSync()) {
+              lines.add('$asset:${fileStamp(File(asset))}');
+            }
+          }
+        }
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+/// Flutter could not bundle the assets, for example as one is missing.
+class AssetBundleError extends ProcessException {
+  AssetBundleError(super.executable, super.arguments, super.message, super.errorCode, this._packages, this._inputs);
+
+  final AssetPackages _packages;
+
+  /// From before Flutter started, to notice a change while it ran.
+  final String _inputs;
+
+  /// Completes once the pubspecs or the declared assets changed and then
+  /// stayed the same for a moment, as files can come back one by one. Stops
+  /// looking after [cancelled].
+  Future<void> inputsChanged({required Future<void> cancelled}) {
+    final changed = Completer<void>();
+    String? last;
+    final timer = Timer.periodic(const Duration(milliseconds: 200), (timer) {
+      final inputs = _inputsNow();
+      final isSettled = inputs != null && inputs == last;
+      if (isSettled && inputs != _inputs) {
+        timer.cancel();
+        changed.complete();
+      }
+      last = inputs;
+    });
+    unawaited(cancelled.whenComplete(timer.cancel));
+    return changed.future;
+  }
+
+  /// Null while a file goes away, or a pubspec is only half edited.
+  String? _inputsNow() {
+    try {
+      if (!File(packageConfigPath).existsSync()) {
+        return null;
+      }
+      return _declaredInputs(_packages);
+    } on FileSystemException {
+      return null;
+    } on YamlException {
+      return null;
     }
   }
 }
@@ -209,6 +303,7 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   if (bundledFingerprint() == before && File('$testAssetsDirectory/AssetManifest.bin').existsSync()) {
     return false;
   }
+  final inputs = _declaredInputs(packages);
   // Flutter can miss deleted or backdated assets while the manifest exists.
   // Invalidate the fingerprint first in case the rebuild fails.
   final fingerprintFile = File(_bundledFingerprintPath);
@@ -240,7 +335,7 @@ Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   }
   final output = '${result.stdout}\n${result.stderr}'.trim();
   if (!manifest.existsSync() || !output.contains('Does not exist')) {
-    throw ProcessException(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode);
+    throw AssetBundleError(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode, packages, inputs);
   }
   final fingerprint = _afterBundle(packages, previous, before, cutoff, rootStamp);
   if (fingerprint != null) {
