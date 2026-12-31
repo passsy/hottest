@@ -283,8 +283,12 @@ String? _afterBundle(AssetPackages packages, List<String> previous, String befor
 
 /// The [assetFingerprint] of the last bundle, empty without one.
 String bundledFingerprint() {
-  final file = File(_bundledFingerprintPath);
-  return file.existsSync() ? file.readAsStringSync() : '';
+  try {
+    return File(_bundledFingerprintPath).readAsStringSync();
+  } on FileSystemException {
+    // None yet, or another hottest in this project replaces it right now.
+    return '';
+  }
 }
 
 bool assetsUpToDate(AssetPackages packages) => bundledFingerprint() == assetFingerprint(packages);
@@ -298,9 +302,6 @@ const _bundledFingerprintPath = '$outDir/assets.fingerprint';
 /// shaders for the tester, assets of dev dependencies included.
 Future<bool> ensureTestAssets(Sdk sdk, AssetPackages packages) async {
   if (!sdk.isFlutter) {
-    return false;
-  }
-  if (_isBundled(packages)) {
     return false;
   }
   // Another hottest in this project can bundle them right now.
