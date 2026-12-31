@@ -45,6 +45,30 @@ void main() {
       expect(File(login).existsSync(), isFalse);
     });
 
+    test('keeps the logs of a test whose name has a line like the one with the file', () {
+      final test = _declaration('test/cart/parser_test.dart', 'parses\nFile: test/login/input.txt');
+      final failure = logs.writeFailure(
+        test: test,
+        result: TestResult(1, const ['error'], null),
+        isolation: Isolation.file,
+        flutter: false,
+      )!;
+      final recheck = logs.writeRecheck(
+        test: test,
+        retry: TestResult(1, const ['error'], null),
+        flutter: false,
+        becameFlaky: false,
+        passedAlone: false,
+      )!;
+
+      FailureLogs(directory: logs.directory, covers: const TestScope({'test/login'}).covers).clearAll();
+      expect(File(failure).existsSync(), isTrue);
+      expect(File(recheck).existsSync(), isTrue);
+      FailureLogs(directory: logs.directory, covers: const TestScope({'test/cart'}).covers).clearAll();
+      expect(File(failure).existsSync(), isFalse);
+      expect(File(recheck).existsSync(), isFalse);
+    });
+
     test('writes failure and separate recheck file, and clears both on pass', () {
       logs.clearAll();
       final dir = Directory('${temp.path}/failures');

@@ -107,6 +107,7 @@ class FailureLogs {
       return true;
     }
     try {
+      // The first such line, a test name or an error can have one too.
       final file = RegExp('^File: +(.+)\$', multiLine: true).firstMatch(log.readAsStringSync())?.group(1);
       return file == null || covers(file);
     } on FileSystemException {
@@ -135,8 +136,8 @@ class FailureLogs {
     final logFile = File('$directory/$base.log');
     final unit = flutter ? 'engine' : 'isolate';
     final buffer = StringBuffer()
-      ..writeln('Test:      $file "$name"')
       ..writeln('File:      $file')
+      ..writeln('Test:      $file "$name"')
       ..writeln('Status:    FAILED')
       ..writeln('Duration:  ${formatDuration(Duration(milliseconds: result.ms))}')
       ..writeln('Isolation: ${isolation.name} ($unit)');
@@ -184,8 +185,8 @@ class FailureLogs {
         ? 'SKIPPED ON RECHECK'
         : 'FAILED ON RECHECK';
     final buffer = StringBuffer()
-      ..writeln('Test:      $file "$name"')
       ..writeln('File:      $file')
+      ..writeln('Test:      $file "$name"')
       ..writeln('Status:    $status')
       ..writeln('Duration:  ${formatDuration(Duration(milliseconds: retry.ms))}')
       ..writeln('Isolation: fresh $unit');
