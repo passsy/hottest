@@ -269,6 +269,9 @@ void main() => test('list', () => expect(Directory('test').listSync(), isNotEmpt
       final fixture = await _fixture();
       const file = 'test/teardown_timeout_test.dart';
       fixture.write(file, '''
+@Timeout(Duration(milliseconds: 300))
+library;
+
 import 'dart:async';
 import 'dart:io';
 import 'package:test/test.dart';

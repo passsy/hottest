@@ -908,6 +908,9 @@ void main() {
   test('a tearDownAll timeout does not fail the next test that has not started', () async {
     const file = 'test/teardown_blocks_next_test.dart';
     fixture.write(file, '''
+@Timeout(Duration(milliseconds: 300))
+library;
+
 import 'dart:async';
 import 'package:test/test.dart';
 
