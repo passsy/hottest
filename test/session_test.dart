@@ -79,12 +79,10 @@ void main() {
     logs.add(File('${fixture.root}/${_logIn('${run.stdout}')}'));
     expect([for (final log in logs) log.existsSync()], [true, true, true]);
 
-    final watched = logs.first.readAsStringSync();
     final mixed = await fixture.runLocal(['--workers=1']);
     expect(mixed.exitCode, 1, reason: '${mixed.stdout}${mixed.stderr}');
-    expect(mixed.stdout, contains('a is broken'));
-    expect(mixed.stdout, contains(_logIn('${run.stdout}')));
-    expect(logs.first.readAsStringSync(), watched);
+    expect(mixed.stdout, allOf(contains(_logIn(a.log)), contains(_logIn(b.log)), contains(_logIn('${run.stdout}'))));
+    expect([for (final log in logs) log.existsSync()], [true, true, true]);
 
     fixture.write('test/a_test.dart', _failing('a').replaceFirst('throw', '// throw'));
     await a.nextSummary(passed: 2);

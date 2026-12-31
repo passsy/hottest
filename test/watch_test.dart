@@ -14,6 +14,80 @@ import 'src/hottest_binary.dart';
 /// change hot reloads into the workers, the tests run again on the new code,
 /// and every rerun starts each file with fresh statics.
 void main() {
+  test('a fixed setUpAll leaves the summary and loses its log', () async {
+    final fixture = await Fixture.dart('hottest_watch_setup_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('lib/a.dart', 'bool ready() => false;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/a.dart';
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() {
+    if (!ready()) throw StateError('broken');
+  });
+  test('a', () {});
+}
+''');
+    List<File> setUpLogs() => Directory(
+      '${fixture.root}/build/hottest/failures',
+    ).listSync().whereType<File>().where((file) => file.path.contains('__setUpAll_')).toList();
+
+    final watch = await fixture.watch(['--workers=1']);
+    expect(await watch.next('  done: '), contains('1 setUpAll failed'));
+    await watch.next('Watching ');
+    expect(setUpLogs(), hasLength(1), reason: watch.log);
+
+    fixture.write('lib/a.dart', 'bool ready() => true;\n');
+    expect(await watch.nextSummary(passed: 1), isNot(contains('setUpAll failed')));
+    expect(setUpLogs(), isEmpty, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  for (final isolation in ['file', 'test']) {
+    test('a hanging setUpAll after hot reload still blocks its group once with --isolation=$isolation', () async {
+      final fixture = await Fixture.dart('hottest_watch_hang_${isolation}_');
+      addTearDown(fixture.dispose);
+      final attempts = File('${fixture.temp.resolveSymbolicLinksSync()}/attempts');
+      fixture
+        ..write('lib/hang.dart', 'bool shouldHang() => false;\n')
+        ..write('test/hang_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:fixture/hang.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('hanging', () {
+    setUpAll(() async {
+      if (!shouldHang()) return;
+      File(r'${attempts.path}').writeAsStringSync('x', mode: FileMode.append);
+      await Completer<void>().future;
+    });
+    test('one', () {});
+    test('two', () {});
+    test('three', () {});
+  }, timeout: const Timeout(Duration(milliseconds: 300)));
+  test('sibling', () {});
+}
+''');
+      final watch = await fixture.watch(['--workers=1', '--isolation=$isolation', 'test/hang_test.dart']);
+      await watch.nextSummary(passed: 4);
+      await watch.next('Watching ');
+
+      fixture.write('lib/hang.dart', 'bool shouldHang() => true;\n');
+      await watch.next(RegExp(r'hang\.dart changed \(compiled in \d+ms, reloaded in \d+ms\)'));
+      final done = await watch.next('  done: ');
+      expect(done, contains('1 passed'), reason: watch.log);
+      expect(done, contains('3 skipped'), reason: watch.log);
+      expect(done, contains('1 setUpAll failed'), reason: watch.log);
+      expect(attempts.readAsStringSync(), 'x', reason: watch.log);
+      expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
+      expect(await watch.quit(), 0, reason: watch.log);
+    });
+  }
+
   test('watch reports unavailable annotations and discovers prefixed annotations after a save', () async {
     final fixture = await Fixture.dart('hottest_watch_annotations_');
     addTearDown(fixture.dispose);
@@ -72,7 +146,7 @@ void main() {
     }
     await watch.next('Watching ');
 
-    // A one-shot run prints its own errors and leaves the watch's logs alone.
+    // A one-shot run links its own log and leaves those of other tests alone.
     final result = await Process.run(
       Platform.resolvedExecutable,
       [...await HottestBinary.command, '--name=b'],
@@ -82,7 +156,7 @@ void main() {
       stdoutEncoding: utf8,
     );
     expect(result.exitCode, 1, reason: '${result.stderr}');
-    expect(result.stdout, allOf(contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))));
+    expect(result.stdout, contains(RegExp(r'build/hottest/failures/\S+__b_\w+\.log')));
     expect(File('${fixture.root}/$path').readAsStringSync(), contains('Expected: <2>'));
 
     fixture.write('lib/a.dart', 'int a() => 3;\nint b() => 2;\n');

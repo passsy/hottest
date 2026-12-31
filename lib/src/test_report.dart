@@ -55,7 +55,7 @@ class TestReport {
           'parentID': null,
           'name': '',
           'metadata': _metadata(skipped: false),
-          'testCount': tests.length,
+          'testCount': tests.where((t) => !t.hook).length,
           'line': null,
           'column': null,
           'url': null,
@@ -93,7 +93,7 @@ class TestReport {
           'testID': testId,
           'result': test.failed ? 'failure' : 'success',
           'skipped': test.outcome == TestOutcome.skipped,
-          'hidden': false,
+          'hidden': test.hidden,
         }, time);
       }
     }
@@ -103,20 +103,23 @@ class TestReport {
 
   /// JUnit XML with one `testsuite` per test file.
   String toJUnitXml() {
+    // JUnit has no hidden test cases. Keep successful hooks in suite time.
+    final visible = tests.where((t) => !t.hidden);
     final buffer = StringBuffer('<?xml version="1.0" encoding="UTF-8"?>\n');
     final total = tests.fold(Duration.zero, (sum, it) => sum + it.duration);
     buffer.writeln(
-      '<testsuites tests="${tests.length}" failures="$failures" skipped="$skipped" time="${_seconds(total)}">',
+      '<testsuites tests="${visible.length}" failures="$failures" skipped="$skipped" time="${_seconds(total)}">',
     );
     for (final MapEntry(key: file, value: tests) in _byFile.entries) {
       final report = TestReport(tests);
       final time = tests.fold(Duration.zero, (sum, it) => sum + it.duration);
       buffer.writeln(
-        '  <testsuite name="${_xml(file)}" tests="${tests.length}" failures="${report.failures}" '
+        '  <testsuite name="${_xml(file)}" tests="${tests.where((t) => !t.hidden).length}" failures="${report.failures}" '
         'skipped="${report.skipped}" time="${_seconds(time)}">',
       );
       final className = file.replaceAll(RegExp(r'\.dart$'), '').replaceAll('/', '.');
       for (final test in tests) {
+        if (test.hidden) continue;
         final location = test.line == null ? '' : ' file="${_xml(file)}" line="${test.line}"';
         buffer.write(
           '    <testcase classname="${_xml(className)}" name="${_xml(test.name)}" '
@@ -173,6 +176,7 @@ class TestRecord {
     required this.name,
     required this.outcome,
     required this.duration,
+    this.hook = false,
     this.url,
     this.line,
     this.column,
@@ -187,6 +191,7 @@ class TestRecord {
   /// The full name without the file, groups and test joined by spaces.
   final String name;
 
+  final bool hook;
   final TestOutcome outcome;
   final Duration duration;
 
@@ -204,6 +209,8 @@ class TestRecord {
   final String? flakyStatement;
 
   String get _flakyMessage => ['flaky', ?flakyStatement].join(': ');
+
+  bool get hidden => hook && outcome == TestOutcome.passed;
 
   bool get failed => outcome == TestOutcome.failed;
 }

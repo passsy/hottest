@@ -18,6 +18,7 @@ import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/history.dart';
+import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
@@ -117,6 +118,10 @@ class WorkerPool {
 
   List<String> get _names => [for (final it in declarations) it.name];
 
+  final hooks = HookResults();
+  final _setupRanges = SetupRanges();
+  final HookLocations hookLocations = {};
+
   /// The tests by name with where they are declared, see [_locate].
   Future<Map<(String, String), Declaration>>? _located;
 
@@ -182,8 +187,10 @@ class WorkerPool {
   /// tests of a file follow each other. A file several workers declared
   /// counts once.
   List<Declaration> _merge(List<Declared> declared) {
+    _setupRanges.clear();
     final byFile = <String, List<Declaration>>{};
     for (final it in declared) {
+      _setupRanges.addAll(it.setupRanges);
       final ofWorker = <String, List<Declaration>>{};
       for (final declaration in it.tests) {
         (ofWorker[declaration.file] ??= []).add(declaration);
@@ -252,7 +259,9 @@ class WorkerPool {
       for (final chunk in chunks)
         Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, chunk, locate: true).then((locating) async {
           try {
-            return (await locating.ready).tests;
+            final tests = (await locating.ready).tests;
+            hookLocations.addAll(locating.hookLocations);
+            return tests;
           } finally {
             await locating.exit();
           }
@@ -290,6 +299,26 @@ class WorkerPool {
   /// declares a file when it gets its first test of it.
   Future<Worker> _spawn({Set<String> shard = const {}}) async {
     final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
+    worker.hooks = hooks;
+    final clock = timelineClock;
+    if (clock != null) {
+      worker.onHook = (hook, elapsed, failed) {
+        final end = clock.elapsedMicroseconds;
+        timeline.add(
+          TestTimelineEntry(
+            name: '${hook.file} ${hook.name}',
+            file: hook.file,
+            worker: worker.id.value,
+            hook: true,
+            startMs: max(0, end - elapsed.inMicroseconds) / 1000,
+            endMs: end / 1000,
+            ms: elapsed.inMilliseconds,
+            cpuMs: null,
+            outcome: failed ? 'failed' : 'passed',
+          ),
+        );
+      };
+    }
     _allWorkers.add(worker);
     return worker;
   }
@@ -625,11 +654,13 @@ class WorkerPool {
     // run failure checks in 2ms engines/isolates instead of booting fresh
     // processes.
     final retryWorkers = <Worker>[];
-    // Last test index run on each slot's main worker, to attach a tearDownAll
-    // timeout failure if CLOSE_ENGINE hangs at the end of a drive.
-    final lastIndexOnSlot = <int, int>{};
     // Tests that crashed their worker once, see driveSlot.
     final crashRetried = <int>{};
+    // Finish the file (including unaffected siblings) before retrying only
+    // the blocked tests together in a fresh engine. Never retry a hook alone.
+    final blocked = <String, Map<int, String>>{};
+    final retryingSetup = <String>{};
+    final blockedAfterExit = <int, String>{};
     final totalMemoryBytes = _sdk.isFlutter ? availableMemoryBytes() : null;
 
     // Whether [worker] has to make room before it runs more engines, see
@@ -663,44 +694,6 @@ class WorkerPool {
         // Crashed in a tearDownAll: what ran before counts.
         await _salvageCoverage(worker);
       }
-      if (!closed) {
-        final lastIdx = lastIndexOnSlot[slot];
-        if (lastIdx != null) {
-          final prev = results[lastIdx];
-          if (prev != null && prev.passed) {
-            final timedOut = results[lastIdx] = TestResult(
-              prev.ms,
-              ['tearDownAll timed out while closing file engine'],
-              worker.log,
-              infraFailure: true,
-              setUpAllMs: prev.setUpAllMs,
-              cpuMs: prev.cpuMs,
-              processCpuMs: prev.processCpuMs,
-              worker: prev.worker,
-              at: prev.at,
-              seq: prev.seq,
-            );
-            final logPath = failureLogs?.writeFailure(
-              test: declarations[lastIdx],
-              occurrence: occurrences[lastIdx],
-              result: timedOut,
-              isolation: isolation,
-              flutter: _sdk.isFlutter,
-            );
-            if (logPath != null) {
-              final (file, testName) = (declarations[lastIdx].file, declarations[lastIdx].testName);
-              progress.rechecked(
-                file,
-                testName,
-                status: 'tearDownAll timed out',
-                flaky: false,
-                failureLog: logPath,
-                occurrence: occurrences[lastIdx],
-              );
-            }
-          }
-        }
-      }
       return closed && !worker.hasExited && !worker.isKilled;
     }
 
@@ -724,7 +717,7 @@ class WorkerPool {
       // any retry spawns another engine of the same file, and tells what it
       // read before the run ends.
       if (!await closeFileEngine(slot)) {
-        // Timed out or crashed in tearDownAll (reported via tearDownCrashes).
+        // A tearDownAll timeout or crash is reported for its file.
         // After a cancelled run, the next one starts the workers it needs.
         if (keepsWorkers && !isCancelled()) {
           final replacement = _workers[slot] = await _spawn(shard: _replacementShard(slot));
@@ -877,8 +870,22 @@ class WorkerPool {
           worker.enginesSpawned += isolation == Isolation.test ? batch.length : (worker.lastFile == batchFile ? 0 : 1);
           final fileBefore = worker.lastFile;
           worker.lastFile = batchFile;
-          final pending = worker.runBatch(batch.map(_address).toList());
+          worker.progress = progress;
+          final running = worker.runBatch([
+            for (final index in batch)
+              if (!blockedAfterExit.containsKey(index)) _address(index),
+          ]);
+          var nextResult = 0;
+          final pending = [
+            for (final index in batch)
+              if (blockedAfterExit.containsKey(index))
+                Future.value(TestResult(0, const [], null, blockedBy: blockedAfterExit[index]))
+              else
+                running[nextResult++],
+          ];
           var hung = false;
+          // Tests to run again elsewhere, once this worker can't run anymore.
+          final requeued = <int>[];
           // Its engine ended without telling which fonts it loaded, so the rest
           // of its file gets a new process, see isReplaced in worker.dart.
           var engineEnded = false;
@@ -889,24 +896,49 @@ class WorkerPool {
               final index = batch[i];
               final (file, name) = (declarations[index].file, declarations[index].testName);
               live?.timeline?.start(slot);
-              progress.started(worker.id, file, name, expected: expected(index));
-              final spanStartUs = timelineClock?.elapsedMicroseconds;
               final roundTrip = Stopwatch()..start();
+              int? spanStartUs;
+              void started() {
+                // In file isolation a later group can have expensive setup
+                // too. Estimate its other tests from the body alone.
+                if (isolation == Isolation.file) {
+                  roundTrip.reset();
+                }
+                spanStartUs = timelineClock?.elapsedMicroseconds;
+                progress.started(worker.id, file, name, expected: expected(index));
+              }
+
+              var timedOutTearDown = false;
               TestResult onHung(Duration limit) {
                 hung = true;
+                // It can go on while its coverage is collected.
+                worker.cancelBatch();
+                final hook = worker.recordHookTimeout();
+                if (hook != null) {
+                  timedOutTearDown = !hook.setup;
+                  return TestResult(0, const [], null, blockedBy: hook.setup ? hook.name : null);
+                }
                 return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true);
               }
 
               final maxLimit = isolation == Isolation.test ? null : sharedLimit(_historyTimingMs(index));
-              final result = await untilHung(pending[i], declarations[index].timeoutMs, onHung, maxLimit: maxLimit);
+              final result = await worker.waitForPhase(
+                pending[i],
+                hardLimit(declarations[index].timeoutMs, maxLimit: maxLimit),
+                onHung,
+                resume: started,
+              );
               final spanEndUs = timelineClock?.elapsedMicroseconds;
-              if (result.notRun || worker.isKilled) {
-                // The tearDownAll of the file before crashed the worker, see
-                // tearDownCrashes. This test and the rest of the batch run in
-                // its replacement, as if nothing happened. Those of a cancelled
-                // run, which killed the worker, run in the next one.
+              if (result.notRun || worker.isKilled || timedOutTearDown) {
+                // An earlier tearDownAll can keep this test from starting.
+                // Run these tests in a replacement worker, or in the next
+                // run if this one was cancelled.
                 live?.timeline?.cancel(slot);
                 progress.stopped(worker.id);
+                if (timedOutTearDown) {
+                  requeued.addAll(batch.sublist(i));
+                  break;
+                }
                 scheduler.giveBack(batch.sublist(i));
                 if (!worker.hasExited && !worker.isKilled) {
                   // Skipped by the worker, as are the ones after it.
@@ -918,7 +950,16 @@ class WorkerPool {
                 break;
               }
               // Its worker crashed under it, not after it passed.
-              final crashed = !hung && worker.hasExited && result.infraFailure;
+              final crashed = !hung && worker.hasExited && result.infraFailure && result.blockedBy == null;
+              // A replacement worker must not attempt the same blocking setup
+              // once per remaining test. Unrelated groups still run normally.
+              final range = _setupRanges[(file, result.blockedBy)];
+              if (range != null && (hung || worker.hasExited || result.infraFailure)) {
+                final offset = _firstOfFile[file]!;
+                for (var position = range.first; position < min(range.end, _countOfFile[file]!); position++) {
+                  blockedAfterExit[offset + position] = result.blockedBy!;
+                }
+              }
               // Every test already runs alone, so a test that crashed its worker
               // runs once more in the replacement; crashing again fails it.
               if (crashed && isolation == Isolation.test) {
@@ -930,7 +971,21 @@ class WorkerPool {
                   break;
                 }
               }
-              if (spanStartUs != null && spanEndUs != null) {
+              if (isolation == Isolation.file &&
+                  !retryingSetup.contains(file) &&
+                  result.blockedBy != null &&
+                  !blockedAfterExit.containsKey(index)) {
+                (blocked[file] ??= {})[index] = result.blockedBy!;
+                live?.timeline?.cancel(slot);
+                progress.stopped(worker.id);
+                continue;
+              }
+              final setup = blocked[file]?[index];
+              if (setup != null && result.blockedBy == null && !result.infraFailure) {
+                hooks.get(file, setup, setup: true).flaky = true;
+              }
+              final start = spanStartUs;
+              if (start != null && spanEndUs != null) {
                 Map<String, Object>? schedule;
                 if (decision != null) {
                   final estimate = expectedMs(index);
@@ -950,7 +1005,7 @@ class WorkerPool {
                     file: file,
                     worker: worker.id.value,
                     schedule: schedule,
-                    startMs: spanStartUs / 1000,
+                    startMs: start / 1000,
                     endMs: spanEndUs / 1000,
                     ms: result.ms,
                     cpuMs: result.cpuMs,
@@ -959,9 +1014,8 @@ class WorkerPool {
                 );
               }
               results[index] = result;
-              lastIndexOnSlot[slot] = index;
               // The round trip, as thousands of tiny tests take mostly that.
-              scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
+              scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
               live?.finishTest(
                 slot,
                 file,
@@ -996,23 +1050,39 @@ class WorkerPool {
               engineEnded = _isolateFonts && result.infraFailure && !hung;
               if (hung || engineEnded || worker.hasExited) {
                 // The rest of the batch never ran in it.
-                scheduler.giveBack(batch.sublist(i + 1));
+                requeued.addAll(batch.sublist(i + 1));
                 break;
               }
             }
           } finally {
             windows?.endFile(batchFile);
           }
-          final isGone = worker.hasExited || worker.isKilled;
-          if (!hung && !engineEnded && !isGone) {
-            _snapshotCoverage(worker);
+          final deferred = blocked[batchFile];
+          final finishedFile =
+              batch.last == byFile[batchFile]!.last &&
+              (deferred?.containsKey(batch.last) == true || results.containsKey(batch.last));
+          if (deferred != null && finishedFile && !retryingSetup.contains(batchFile)) {
+            retryingSetup.add(batchFile);
+            requeued.addAll(deferred.keys);
+            if (!hung && !worker.hasExited && !worker.isKilled) {
+              await closeFileEngine(slot);
+            }
           }
-          if (hung || engineEnded || isGone) {
+          final isGone = worker.hasExited || worker.isKilled;
+          final needsReplacement = hung || engineEnded || isGone;
+          if (!needsReplacement) {
+            _snapshotCoverage(worker);
+          } else {
             // Hung or crashed: replace the worker. The test already failed.
             // An idle one exits, so its tearDownAll cleans up. The tests that
             // passed in it before keep their coverage.
             await _salvageCoverage(worker, forceCompile: engineEnded);
             await (worker.isIdle ? worker.exit() : worker.kill());
+          }
+          if (requeued.isNotEmpty) {
+            scheduler.giveBack(requeued);
+          }
+          if (needsReplacement) {
             if (isCancelled() || (!keepsWorkers && scheduler.isDrained)) {
               return;
             }
@@ -1241,11 +1311,19 @@ class WorkerPool {
           windows?.startFile(file);
           try {
             final running = worker.runBatch([_address(index)]).single;
-            return await untilHung(
+            return await worker.waitForPhase(
               running,
-              declarations[index].timeoutMs,
-              (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true),
-              maxLimit: rerunLimit(_historyTimingMs(index)),
+              hardLimit(declarations[index].timeoutMs, maxLimit: rerunLimit(_historyTimingMs(index))),
+              (limit) {
+                final hook = worker.recordHookTimeout();
+                return TestResult(
+                  limit.inMilliseconds,
+                  hook == null ? [hungMessage(limit)] : hook.errors.toList(),
+                  worker.log,
+                  recheckSetup: hook?.setup == true,
+                  infraFailure: true,
+                );
+              },
             );
           } finally {
             windows?.endFile(file);
@@ -1272,6 +1350,16 @@ class WorkerPool {
             differingSettings: differingSettings,
           );
           final (file, name) = (declarations[index].file, declarations[index].testName);
+          if (retry.recheckSetup && failureLog == null) {
+            progress.message(
+              [
+                '$file "$name" could not run again',
+                ...retry.errors,
+                if (retry.output?.isNotEmpty == true) retry.output!,
+              ].join('\n'),
+            );
+            return;
+          }
           progress.rechecked(
             file,
             name,
@@ -1616,7 +1704,11 @@ class WorkerPool {
       (ranPositions[file] ??= {}).add(position);
       // Under per-test isolation every test pays its own setUpAll; under file
       // isolation setUpAll runs once per file and worker.
-      final ms = _options.isolatePerTest ? result.ms : result.ms - result.setUpAllMs;
+      final ms = result.ms + (_options.isolatePerTest ? result.setUpAllMs : 0);
+      if (result.blockedBy != null) {
+        (failedMs[file] ??= {})[position] = null;
+        continue;
+      }
       if (result.outcome == TestOutcome.failed) {
         (failedMs[file] ??= {})[position] = result.infraFailure ? null : max(0, ms);
         continue;

@@ -22,6 +22,7 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/report/file_reports.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
@@ -30,18 +31,13 @@ import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/saved_results.dart';
 import 'package:hottest/src/run/worker_pool.dart';
-import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
 
 /// The exit code of `dart test` and `flutter test` when no test ran.
 const noTestsRanExitCode = 79;
 
 Future<int> runOnce(Options options) async {
-  // The short log and the live view link to failure logs.
-  final session = Session.start(options, needsLogs: isInteractiveTerminal() || printsShortLog);
-  if (session.failureLogs == null && printsShortLog) {
-    printsLog = true;
-  }
+  final session = Session.start(options);
   // Until the first test runs, which can take a while on a cold start.
   final status = StatusLine(stdout, onlySlow: printsShortLog);
   try {
@@ -55,7 +51,8 @@ Future<int> runOnce(Options options) async {
 }
 
 Future<int> _runOnce(Options options, StatusLine status, Session session) async {
-  final failureLogs = session.failureLogs;
+  // The short log and the live view link to them, the long log has the errors.
+  final failureLogs = isInteractiveTerminal() || printsShortLog ? FailureLogs(covers: session.scope.covers) : null;
   final total = Stopwatch()..start();
   // Hottest itself lives in the cache too, the kernels only after a run.
   // Before this run stores its own, see where it fills the package kernels.
@@ -97,6 +94,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
+  final readAt = DateTime.now();
   final analysis = analysisFor(sdk);
   final arguments = await selectTestFiles(options, analysis).whenComplete(analysis.close);
   List<String> testFiles = arguments.keys.toList();
@@ -248,7 +246,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  failureLogs?.clearAll();
+  failureLogs?.retainTests(pool.declarations, readAt: readAt, selectsTags: options.selectsTags);
   // The compiler lists sources for the whole program. The VM knows which
   // test imports which. If it is unavailable, keep the full list.
   Future<ImportGraph?> imports() async {
@@ -371,14 +369,18 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     status.clear();
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
-  if (failureLogs == null || session.sharesLogs) {
-    reportFailures(pool.declarations, results, flutter: sdk.isFlutter, failureLogs: failureLogs);
+  if (failureLogs == null) {
+    reportFailures(pool.declarations, results, flutter: sdk.isFlutter);
   }
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
-  final tearDownFailures = takeTearDownFailures();
-  reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
+  final suiteHooks = pool.hooks.take();
+  final reported = suiteHooks.where((h) => h.preventsReuse).toList();
+  final failures = reported.where((h) => h.failed).toList();
+  final flakyHooks = reported.length - failures.length;
+  failureLogs?.clearHookFailures({for (final index in results.keys) pool.declarations[index].file});
+  reportHookFailures(reported, pool.declarations, results, failureLogs: failureLogs);
   final crashed = reportTearDownCrashes(failureLogs: failureLogs);
-  final uncertain = {...broken.keys, ...tearDownFailures.keys, ...crashed, ...pool.crashRetriedFiles};
+  final uncertain = {...broken.keys, ...reported.map((h) => h.file), ...crashed, ...pool.crashRetriedFiles};
   plain?.finish(
     declarations: pool.declarations,
     selected: selectTests(pool.declarations, options.name, files: null, options: options),
@@ -401,10 +403,10 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     results,
     broken,
     flutter: sdk.isFlutter,
-    tearDownFailures: tearDownFailures,
+    hooks: suiteHooks,
+    hookLocations: pool.hookLocations,
   );
-  final failed =
-      results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length + tearDownFailures.length;
+  final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length + failures.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
@@ -412,12 +414,12 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   // Not when only --name or the shard leaves nothing to run. A test file that
   // --skip-unchanged left out has matching tests.
   final tagsLeaveNone = options.selectsTags && pool.declarations.isEmpty && unchanged.files.isEmpty && failed == 0;
-  final passed = results.length + broken.length + tearDownFailures.length - failed - flaky - skipped;
+  final passed = results.length + broken.length + failures.length - failed - flaky - skipped;
   final summary = summaryLine(
     passed: passed,
     failed: failed,
     skipped: skipped,
-    flaky: flaky,
+    flaky: flaky + flakyHooks,
     took: total.elapsed,
     workers: pool.workersUsed,
     color: isInteractive,
@@ -428,10 +430,11 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     final reused = unchanged.files.isEmpty ? '' : '  (${unchanged.describeSkipped()})';
     final state = overallStateText(
       passed: passed + unchanged.passed,
-      failed: failed - broken.length - tearDownFailures.length,
+      failed: failed - broken.length - failures.length,
       skipped: skipped + unchanged.skipped,
       flaky: flaky,
-      tearDowns: tearDownFailures.length,
+      setUps: failures.where((h) => h.setup).length,
+      tearDowns: failures.where((h) => !h.setup).length,
       noMatch: options.name != null,
       unloaded: broken.length,
     );
@@ -467,6 +470,13 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
       stdout.writeln('  ${e.key.padRight(18)} ${e.value}ms');
     }
     stdout.writeln('  ${'sum of test time'.padRight(18)} ${testMs}ms');
+    for (final setup in [true, false]) {
+      final times = suiteHooks.where((h) => h.setup == setup);
+      if (times.isEmpty) continue;
+      final duration = times.fold(Duration.zero, (sum, h) => sum + h.duration);
+      final label = setup ? 'sum of setUpAll' : 'sum of tearDownAll';
+      stdout.writeln('  ${label.padRight(18)} ${duration.inMilliseconds}ms');
+    }
     final cpuMs = results.values.fold<int>(0, (sum, r) => sum + (r.cpuMs ?? 0));
     if (cpuMs > 0) {
       final testsMs = phases['tests'] ?? 0;

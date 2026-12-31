@@ -5,7 +5,6 @@ import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/project_lock.dart';
 import 'package:hottest/src/project/test_files.dart';
-import 'package:hottest/src/report/failure_logs.dart';
 
 /// A run or a `--watch` in this project, with files in [outDir] that no other
 /// one uses while it is there.
@@ -14,13 +13,13 @@ import 'package:hottest/src/report/failure_logs.dart';
 /// tests, and on Windows the second can't write a kernel that the workers of
 /// the first map.
 class Session {
-  Session._(this.files, this._lock, this.failureLogs, this.sharesLogs);
+  Session._(this.files, this.scope, this._lock);
 
   /// Joins the sessions of this project, until [end] or the end of the process.
   ///
   /// Throws a [UsageException] for a `--watch` of tests that another one
-  /// already watches. A run reserves logs only for files that are still free.
-  factory Session.start(Options options, {bool needsLogs = true}) {
+  /// already watches.
+  factory Session.start(Options options) {
     final scope = TestScope.of(options);
     Directory(outDir).createSync(recursive: true);
     // Two that start at once see each other, and nobody takes the look at a
@@ -28,40 +27,12 @@ class Session {
     final starting = ProjectLock.wait(File('$outDir/sessions.lock'));
     try {
       final others = _running();
-      final overlapping = others.where((it) => it.scope.overlap(scope) != null).toList();
       if (options.watch) {
-        for (final other in overlapping.where((it) => it.isWatch)) {
+        for (final other in others.where((it) => it.isWatch && it.scope.overlap(scope) != null)) {
           throw UsageException(
             '${other.scope.overlap(scope)} is already watched by another hottest (pid ${other.pid}, ${other.scope.paths.join(' ')}).\n'
             'Quit it first, or run the tests once without --watch.',
           );
-        }
-      }
-      final taken = [
-        for (final other in overlapping)
-          if (other.logs == 'failures') other.scope,
-      ];
-      var reserved = scope;
-      bool sharesLogs = false;
-      String? logs;
-      if (options.watch) {
-        // The run still links to its logs.
-        logs = taken.isEmpty ? 'failures' : 'failures-watch';
-        if (taken.isNotEmpty) {
-          // Nobody else replaces the old logs of the other files.
-          FailureLogs(covers: (file) => scope.covers(file) && !taken.any((other) => other.covers(file))).clearAll();
-        }
-      } else if (needsLogs) {
-        if (taken.isNotEmpty) {
-          // Claim only our files, even if the other session ends before us.
-          sharesLogs = true;
-          reserved = TestScope({
-            for (final file in testFilePaths(options))
-              if (!taken.any((other) => other.covers(file))) file,
-          });
-        }
-        if (reserved.paths.isNotEmpty) {
-          logs = 'failures';
         }
       }
       final base = options.watch ? 'watch' : SessionFiles.firstRun.name;
@@ -74,15 +45,11 @@ class Session {
         File('$outDir/$name.json').writeAsStringSync(
           jsonEncode({
             'pid': pid,
-            'paths': [...reserved.paths],
-            'excludes': [...reserved.excludes],
-            'logs': logs,
+            'paths': [...scope.paths],
+            'excludes': [...scope.excludes],
           }),
         );
-        final failureLogs = logs == null
-            ? null
-            : FailureLogs(directory: '$outDir/$logs', covers: sharesLogs ? reserved.paths.contains : reserved.covers);
-        return Session._(SessionFiles(name), lock, failureLogs, sharesLogs);
+        return Session._(SessionFiles(name), scope, lock);
       }
     } finally {
       starting.release();
@@ -91,13 +58,8 @@ class Session {
 
   /// `entry` or `watch` for the first of its kind, `entry-2` for the second.
   final SessionFiles files;
+  final TestScope scope;
   final ProjectLock _lock;
-
-  /// Where failures go, null when only the output has them.
-  final FailureLogs? failureLogs;
-
-  /// Whether another session keeps the logs of some of this run's files.
-  final bool sharesLogs;
 
   /// Whether the next session starts from the kernel of this one. Those of
   /// the others would only take space, a kernel has a few hundred megabytes.
@@ -194,7 +156,6 @@ List<_Running> _running() {
         isWatch: name.startsWith('watch'),
         pid: json['pid'] as int,
         scope: TestScope({...(json['paths'] as List).cast<String>()}, {...(json['excludes'] as List).cast<String>()}),
-        logs: json['logs'] as String?,
       ));
     } on FileSystemException {
       // From an older hottest, which does not say what it runs.
@@ -203,4 +164,4 @@ List<_Running> _running() {
   return sessions;
 }
 
-typedef _Running = ({bool isWatch, int pid, TestScope scope, String? logs});
+typedef _Running = ({bool isWatch, int pid, TestScope scope});

@@ -19,6 +19,7 @@ import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/directory_watches.dart';
@@ -300,6 +301,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   var phase = Stopwatch()..start();
   final analysis = _watchAnalysis ??= analysisFor(sdk)..warmUp();
+  final readAt = DateTime.now();
   final arguments = await selectTestFiles(options, analysis);
   final testFiles = arguments.keys.toList();
   final saved = options.skipUnchanged ? SavedResults(sdk, options, packages, initialFilter) : null;
@@ -497,13 +499,14 @@ Future<({String? filter, bool restart})> _watchSession(
   };
   // Failures persist through partial runs.
   final failedTests = <TestId>{};
-  final failedTearDowns = <String>{};
+  final failedHooks = <({String file, String name, bool setup})>{};
   final testOutcomes = <TestId, TestOutcome>{};
 
   // Set once the initial run completes, from when on the prompt is shown.
   bool isWatching = false;
   // Runs write per-test failure logs here instead of dumping stack traces.
-  final failureLogs = own.failureLogs!..clearAll();
+  final failureLogs = FailureLogs(covers: own.scope.covers)
+    ..retainTests(pool.declarations, readAt: readAt, selectsTags: options.selectsTags);
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
   final interruptStreaks = InterruptStreaks();
@@ -599,7 +602,7 @@ Future<({String? filter, bool restart})> _watchSession(
     filter: filter,
     selectsTags: options.selectsTags,
     outcomes: testOutcomes,
-    failedTearDowns: failedTearDowns,
+    failedHooks: failedHooks,
     unloadedFiles: {...broken.keys, ...pool.undeclarable.keys}.length,
   );
 
@@ -778,35 +781,31 @@ Future<({String? filter, bool restart})> _watchSession(
     final keys = testIds(pool.declarations);
     final ran = {for (final index in results.keys) keys[index]};
     final ranFiles = {for (final index in results.keys) pool.declarations[index].file};
-    final tearDownFailures = takeTearDownFailures();
-    reportTearDownFailures(tearDownFailures, failureLogs: failureLogs);
+    final suiteHooks = pool.hooks.take();
+    final reported = suiteHooks.where((h) => h.preventsReuse).toList();
+    final failures = reported.where((h) => h.failed).toList();
+    final flakyHooks = reported.length - failures.length;
+    failureLogs.clearHookFailures(ranFiles);
+    reportHookFailures(reported, pool.declarations, results, failureLogs: failureLogs);
     final crashedTearDowns = reportTearDownCrashes(failureLogs: failureLogs);
-    for (final file in ranFiles) {
-      if (!tearDownFailures.containsKey(file)) {
-        failureLogs.clearTearDownFailure(file);
-      }
-      if (!crashedTearDowns.contains(file)) {
-        failureLogs.clearTearDownCrash(file);
-      }
-    }
     if (initial && canSave && !cancellation.isCancelled) {
       saved!.finish(
         declarations: pool.declarations,
         results: results,
-        uncertain: {...broken.keys, ...pool.undeclarable.keys, ...tearDownFailures.keys, ...crashedTearDowns},
+        uncertain: {...broken.keys, ...pool.undeclarable.keys, ...reported.map((h) => h.file), ...crashedTearDowns},
         reads: reads,
         graph: graph,
         reused: reused,
       );
     }
-    final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + tearDownFailures.length;
+    final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + failures.length;
     final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;
     final summary = summaryLine(
-      passed: results.length + tearDownFailures.length - failed - flaky - skipped,
+      passed: results.length + failures.length - failed - flaky - skipped,
       failed: failed,
       skipped: skipped,
-      flaky: flaky,
+      flaky: flaky + flakyHooks,
       took: stopwatch.elapsed,
       workers: pool.workersUsed,
       color: isInteractiveTerminal(),
@@ -863,9 +862,9 @@ Future<({String? filter, bool restart})> _watchSession(
         for (final MapEntry(key: index, value: result) in results.entries)
           if (result.outcome == TestOutcome.failed) keys[index],
       ]);
-    failedTearDowns
-      ..removeAll(ranFiles)
-      ..addAll(tearDownFailures.keys);
+    failedHooks
+      ..removeWhere((h) => ranFiles.contains(h.file))
+      ..addAll(failures.map((h) => (file: h.file, name: h.name, setup: h.setup)));
     if (files != null && !isInterrupted) {
       final matching = {
         for (final (index, name) in names.indexed)
@@ -874,7 +873,7 @@ Future<({String? filter, bool restart})> _watchSession(
       final matchingFiles = {for (final id in matching) id.file};
       final notRun = [
         ...failedTests.where((it) => matching.contains(it) && !ran.contains(it)),
-        ...failedTearDowns.where((it) => matchingFiles.contains(it) && !ranFiles.contains(it)),
+        ...failedHooks.where((h) => matchingFiles.contains(h.file) && !ranFiles.contains(h.file)),
       ];
       if (notRun.isNotEmpty) {
         prompt.log(
@@ -932,7 +931,7 @@ Future<({String? filter, bool restart})> _watchSession(
   /// Forgets the results of tests that are gone.
   void forgetUndeclared() {
     final declared = testIds(pool.declarations).toSet();
-    failureLogs.retainTests(pool.declarations);
+    failureLogs.retainTests(pool.declarations, readAt: DateTime.now(), selectsTags: options.selectsTags);
     knownFailures.retainTests(pool.declarations, unloaded: {...broken.keys, ...pool.undeclarable.keys});
     testOutcomes.removeWhere((name, _) => !declared.contains(name));
   }
@@ -1618,7 +1617,7 @@ String formatWatchOverallState({
   required String? filter,
   required bool selectsTags,
   required Map<TestId, TestOutcome> outcomes,
-  required Set<String> failedTearDowns,
+  required Set<({String file, String name, bool setup})> failedHooks,
   required int unloadedFiles,
 }) {
   final keys = testIds(tests);
@@ -1647,14 +1646,15 @@ String formatWatchOverallState({
     }
   }
   final selectedFiles = {for (final id in matching) id.file};
-  final tearDowns = failedTearDowns.intersection(selectedFiles).length;
+  final hooks = failedHooks.where((h) => selectedFiles.contains(h.file));
   return overallStateText(
     passed: passed,
     failed: failed,
     skipped: skipped,
     flaky: flaky,
     unloaded: unloadedFiles,
-    tearDowns: tearDowns,
+    setUps: hooks.where((h) => h.setup).length,
+    tearDowns: hooks.where((h) => !h.setup).length,
     noMatch: tests.isNotEmpty || selectsTags,
   );
 }

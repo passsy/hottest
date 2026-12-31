@@ -23,25 +23,6 @@ class TestAnnotationException extends UsageException {
 /// Selection and compilation must agree on the annotations, even on a
 /// retry that leaves out files that did not compile.
 Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) async {
-  final selected = <String, String>{};
-  for (final file in testFilePaths(options).toList()..sort()) {
-    final source = File(file).readAsStringSync();
-    if (!mayHaveMetadata(source)) {
-      selected[file] = '';
-      continue;
-    }
-    final metadata = await analysis.fileMetadata(source);
-    if (metadata == null) {
-      throw TestAnnotationException('Cannot read test annotations in $file: ${analysis.problem}');
-    }
-    if (runsOnThisVm(metadata['testOn'] as String?)) selected[file] = declareArguments(metadata);
-  }
-  return selected;
-}
-
-/// The test files of the paths and folders in [options], also those whose
-/// annotations leave them out here.
-Set<String> testFilePaths(Options options) {
   final files = <String>{};
   for (final path in options.paths.map(withForwardSlashes)) {
     final normalized = projectPath(path);
@@ -60,7 +41,20 @@ Set<String> testFilePaths(Options options) {
           .where((p) => p.endsWith('_test.dart')),
     );
   }
-  return files.difference(excludedFiles(options));
+  final selected = <String, String>{};
+  for (final file in files.difference(excludedFiles(options)).toList()..sort()) {
+    final source = File(file).readAsStringSync();
+    if (!mayHaveMetadata(source)) {
+      selected[file] = '';
+      continue;
+    }
+    final metadata = await analysis.fileMetadata(source);
+    if (metadata == null) {
+      throw TestAnnotationException('Cannot read test annotations in $file: ${analysis.problem}');
+    }
+    if (runsOnThisVm(metadata['testOn'] as String?)) selected[file] = declareArguments(metadata);
+  }
+  return selected;
 }
 
 /// The files of `--exclude`, named like the paths, so that

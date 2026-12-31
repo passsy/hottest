@@ -2,10 +2,14 @@
 
 ## Unreleased
 
-- Several hottest can run in one project at the same time. Two that started together could run each other's tests, and one said `✓ 0 passed`. Failure logs of other test files now stay until you run those files again.
+- Several hottest can run in one project at the same time. Two that started together could run each other's tests, and one said `✓ 0 passed`. `build/hottest/failures/` now keeps the failure logs of tests that did not run, instead of being emptied by each run.
 - `--watch` exits with an error when another one already watches some of the same test files or folders.
 - Fixed a killed run whose compiler finished later replacing the newer kernel of the next run.
 - Fixed `--watch` running tests with the `--dart-define`s of the last watch, or the `FlutterVersion` from before a Flutter upgrade.
+- `setUpAll` and `tearDownAll` now have their own timings, timeouts and failure reports ([#115](https://github.com/passsy/hottest/pull/115)).
+  A failed setup blocks the group's tests.
+  A failed cleanup leaves completed results intact.
+  Thanks to @akzarma for [#98](https://github.com/passsy/hottest/pull/98).
 - On Linux, `--watch` notices saves again in a directory that was deleted and created again, for example by switching branches ([#87](https://github.com/passsy/hottest/issues/87)).
 - `--watch` no longer quits when an asset is missing at a restart.
   It shows the error and goes on once the asset is back.
