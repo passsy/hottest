@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:hottest/src/cli/cache.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/run_once.dart';
+import 'package:hottest/src/cli/session.dart';
 import 'package:hottest/src/cli/update.dart';
 import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
@@ -210,12 +211,10 @@ Future<void> fillPackageKernelsAfterExit(int parent, Options options) async {
     }
   }
   final sdk = Sdk.locate(options.sdk);
-  final sources = File('$outDir/entry${options.dillSuffix}.dill.sources');
+  const files = SessionFiles.firstRun;
+  final sources = files.sources(options.dillSuffix);
   if (!sources.existsSync()) {
     return;
   }
-  await PackageKernels.load(
-    sdk,
-    options,
-  )?.fill(sdk, options, entry: File('$outDir/entry.dart'), sources: sources.readAsLinesSync());
+  await PackageKernels.load(sdk, options)?.fill(sdk, options, entry: files.entry, sources: sources.readAsLinesSync());
 }

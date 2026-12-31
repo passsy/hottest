@@ -41,10 +41,8 @@ Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) 
           .where((p) => p.endsWith('_test.dart')),
     );
   }
-  // Named like the paths, so `--exclude ./test/a_test.dart` matches too.
-  final excludes = {for (final exclude in options.excludes.map(withForwardSlashes)) _orAsIs(projectPath, exclude)};
   final selected = <String, String>{};
-  for (final file in files.difference(excludes).toList()..sort()) {
+  for (final file in files.difference(excludedFiles(options)).toList()..sort()) {
     final source = File(file).readAsStringSync();
     if (!mayHaveMetadata(source)) {
       selected[file] = '';
@@ -57,6 +55,12 @@ Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) 
     if (runsOnThisVm(metadata['testOn'] as String?)) selected[file] = declareArguments(metadata);
   }
   return selected;
+}
+
+/// The files of `--exclude`, named like the paths, so that
+/// `--exclude ./test/a_test.dart` matches too.
+Set<String> excludedFiles(Options options) {
+  return {for (final exclude in options.excludes.map(withForwardSlashes)) _orAsIs(projectPath, exclude)};
 }
 
 /// Avoid starting the analyzer for ordinary files. Only the helper decides

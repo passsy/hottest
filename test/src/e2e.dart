@@ -389,6 +389,19 @@ void main() => test('none', () {
 
   Map<String, String> get _terminalEnvironment => {...localEnvironment, 'TERM': 'xterm-256color'};
 
+  /// Runs hottest with redirected output, as in a local script.
+  Future<ProcessResult> runLocal(List<String> args, {Map<String, String> extraEnvironment = const {}}) async {
+    return await Process.run(
+      Platform.resolvedExecutable,
+      _command(args),
+      workingDirectory: root,
+      environment: {...localEnvironment, ...extraEnvironment},
+      includeParentEnvironment: false,
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+  }
+
   /// Runs hottest once in a terminal, which Windows can't.
   Future<({int exitCode, String output})> runInTerminal(List<String> args, {String term = 'xterm-256color'}) async {
     final result = await Process.run(

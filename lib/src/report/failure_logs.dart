@@ -7,25 +7,6 @@ import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 
-/// Reserves the failure logs for this run until the file is closed, unless
-/// another run has them. It would delete the logs that run already linked.
-///
-/// shortcut: a watch that starts during a run still clears them, give it a
-/// folder of its own when that happens.
-RandomAccessFile? lockFailureLogs() {
-  RandomAccessFile? file;
-  try {
-    final lock = File('$outDir/failures.lock');
-    lock.parent.createSync(recursive: true);
-    file = lock.openSync(mode: FileMode.append);
-    file.lockSync();
-  } on FileSystemException {
-    file?.closeSync();
-    return null;
-  }
-  return file;
-}
-
 /// Writes per-test failure and recheck logs into `build/hottest/failures/` so
 /// failures appear as compact, clickable links above the live view and in the
 /// short log, instead of dumping stack traces. The long log of CI has none.
@@ -33,9 +14,12 @@ RandomAccessFile? lockFailureLogs() {
 /// Holds the tests that failed, also those that passed on a recheck. Files that
 /// don't compile or load get no log.
 ///
-/// Every run in a project uses the same directory, see [lockFailureLogs].
+/// All hottest of a project share the directory, and the last result of a test
+/// decides about its log: the one that saw it fail writes it, the one that saw
+/// it pass deletes it. Tests that did not run keep theirs.
 class FailureLogs {
-  FailureLogs({String? directory, this.now = DateTime.now}) : directory = directory ?? '$outDir/failures';
+  FailureLogs({String? directory, this.now = DateTime.now, this.covers = _coversAll})
+    : directory = directory ?? '$outDir/failures';
 
   /// Where failure log files are written (default `build/hottest/failures`).
   final String directory;
@@ -43,15 +27,10 @@ class FailureLogs {
   /// Clock used for timestamps inside log files, replaceable in tests.
   final DateTime Function() now;
 
-  /// Empties [directory] and ensures it exists.
-  void clearAll() {
-    try {
-      Directory(directory).createSync(recursive: true);
-    } on FileSystemException catch (error) {
-      warn('Could not create $directory: $error');
-    }
-    _deleteLogs((_) => true);
-  }
+  /// Whether a test file is one of this run, also when it is gone.
+  final bool Function(String testFile) covers;
+
+  static bool _coversAll(String testFile) => true;
 
   /// Removes any failure and recheck logs for the test [test], the one at
   /// [occurrence] of those with that name, see [nameOccurrences].
@@ -61,46 +40,71 @@ class FailureLogs {
     _deleteQuietly(File('$directory/$base.recheck.log'));
   }
 
-  // The next declaration may have removed the hook altogether.
-  final _hookLogs = <String, Set<String>>{};
-
-  void clearHookFailures(String testFile) {
-    for (final name in _hookLogs.remove(testFile) ?? const <String>{}) {
-      _deleteQuietly(File('$directory/$name'));
-    }
+  /// Removes the logs of all `setUpAll` and `tearDownAll` of [testFiles], also
+  /// of those that are gone from the code.
+  void clearHookFailures(Set<String> testFiles) {
+    _deleteLogs(
+      mayDelete: (name) => name.contains('__setUpAll_') || name.contains('__tearDownAll_'),
+      shouldDelete: (header) => !header.isOfTest && testFiles.contains(header.file),
+    );
   }
 
-  /// Removes any `tearDownAll` crash log for [testFile].
-  void clearTearDownCrash(String testFile) {
-    _deleteQuietly(File('$directory/${_tearDownBaseName(testFile)}.crash.log'));
-  }
-
-  /// Deletes log files that do not belong to any currently declared test in
-  /// [declarations] (e.g. after a test was renamed or removed in `--watch`).
-  void retainTests(List<Declaration> declarations) {
+  /// Deletes the logs of tests and test files that are gone, as a rename or a
+  /// deletion leaves them, of the files that this run [covers].
+  ///
+  /// [complete] are the files whose tests are all in [declarations]. In the
+  /// others some or all were left out, or the file did not load.
+  ///
+  /// The code was read at [readAt], a log that is newer can be of a test that
+  /// was added since.
+  void retainTests(List<Declaration> declarations, {required Set<String> complete, DateTime? readAt}) {
+    final declaring = {for (final test in declarations) test.file};
     final keep = <String>{};
     final occurrences = nameOccurrences([for (final test in declarations) test.name]);
     for (final (index, test) in declarations.indexed) {
       final base = _testBaseName(test, occurrences[index]);
-      final tearDownBase = _tearDownBaseName(test.file);
       keep
         ..add('$base.log')
-        ..add('$base.recheck.log')
-        ..addAll(_hookLogs[test.file] ?? const <String>{})
-        ..add('$tearDownBase.crash.log');
+        ..add('$base.recheck.log');
     }
-    _deleteLogs((name) => !keep.contains(name));
+    _deleteLogs(
+      mayDelete: (name) => !keep.contains(name),
+      shouldDelete: (header) {
+        final writtenAt = header.writtenAt;
+        final isNewer = readAt != null && writtenAt != null && !writtenAt.isBefore(readAt);
+        if (isNewer || !covers(header.file)) {
+          return false;
+        }
+        if (complete.contains(header.file)) {
+          return header.isOfTest || !declaring.contains(header.file);
+        }
+        return !File(header.file).existsSync();
+      },
+    );
   }
 
-  void _deleteLogs(bool Function(String name) shouldDelete) {
+  /// Reads only what [mayDelete] picks by the file name. On Windows nobody can
+  /// replace a log meanwhile.
+  void _deleteLogs({
+    required bool Function(String name) mayDelete,
+    required bool Function(_Header header) shouldDelete,
+  }) {
     try {
       final dir = Directory(directory);
       if (!dir.existsSync()) {
         return;
       }
-      for (final entity in dir.listSync()) {
-        if (entity is File && entity.path.endsWith('.log') && shouldDelete(baseName(entity.path))) {
-          _deleteQuietly(entity);
+      for (final log in dir.listSync().whereType<File>()) {
+        if (!log.path.endsWith('.log') || !mayDelete(baseName(log.path))) {
+          continue;
+        }
+        try {
+          final header = _Header.of(log.readAsStringSync());
+          if (header != null && shouldDelete(header)) {
+            _deleteQuietly(log);
+          }
+        } on FileSystemException {
+          // Another hottest just deleted or replaced it.
         }
       }
     } on FileSystemException catch (error) {
@@ -124,9 +128,8 @@ class FailureLogs {
     _deleteQuietly(File('$directory/$base.recheck.log'));
     final logFile = File('$directory/$base.log');
     final unit = flutter ? 'engine' : 'isolate';
-    final buffer = StringBuffer()
+    final buffer = _header(file)
       ..writeln('Test:      $file "$name"')
-      ..writeln('File:      $file')
       ..writeln('Status:    FAILED')
       ..writeln('Duration:  ${formatDuration(Duration(milliseconds: result.ms))}')
       ..writeln('Isolation: ${isolation.name} ($unit)');
@@ -134,7 +137,6 @@ class FailureLogs {
       buffer.writeln('Worker:    $worker');
     }
     buffer
-      ..writeln('Timestamp: ${now().toIso8601String()}')
       ..writeln('Rerun:     ${_rerunCommand(file, name)}')
       ..writeln()
       ..writeln('--- Errors ---')
@@ -170,19 +172,16 @@ class FailureLogs {
         : retry.skipped
         ? 'SKIPPED ON RECHECK'
         : 'FAILED ON RECHECK';
-    final buffer = StringBuffer()
+    final buffer = _header(file)
       ..writeln('Test:      $file "$name"')
-      ..writeln('File:      $file')
       ..writeln('Status:    $status')
       ..writeln('Duration:  ${formatDuration(Duration(milliseconds: retry.ms))}')
       ..writeln('Isolation: fresh $unit');
     if (original.existsSync()) {
       buffer.writeln('Original:  ${_displayPath(original.path)}');
     }
-    buffer
-      ..writeln('Timestamp: ${now().toIso8601String()}')
-      // Alone it passes, only the whole file shows the failure.
-      ..writeln('Rerun:     ${_rerunCommand(file, passedAlone ? '' : name)}');
+    // Alone it passes, only the whole file shows the failure.
+    buffer.writeln('Rerun:     ${_rerunCommand(file, passedAlone ? '' : name)}');
     if (diagnosis != null && diagnosis.isNotEmpty) {
       buffer
         ..writeln()
@@ -219,13 +218,10 @@ class FailureLogs {
   }) {
     final kind = setup ? 'setUpAll' : 'tearDownAll';
     final fileName = '${_fileSlug(testFile, maxLength: 50)}__${kind}_${stableHash([testFile, name])}.log';
-    (_hookLogs[testFile] ??= {}).add(fileName);
     final logFile = File('$directory/$fileName');
-    final buffer = StringBuffer()
-      ..writeln('File:      $testFile')
+    final buffer = _header(testFile)
       ..writeln('Phase:     $name')
       ..writeln(flaky ? 'Status:    FLAKY (passed on recheck)' : 'Status:    FAILED')
-      ..writeln('Timestamp: ${now().toIso8601String()}')
       ..writeln('Rerun:     ${_rerunCommand(testFile, '')}')
       ..writeln()
       ..writeln('--- Errors ---')
@@ -239,18 +235,22 @@ class FailureLogs {
     final logFile = File('$directory/${_tearDownBaseName(testFile)}.crash.log');
     final first = crashes.first;
     final times = crashes.length == 1 ? '' : ' (${crashes.length} times)';
-    final buffer = StringBuffer()
-      ..writeln('File:      $testFile')
+    final buffer = _header(testFile)
       ..writeln('Phase:     tearDownAll')
       ..writeln('Status:    WORKER CRASHED (exit code ${first.exitCode})$times')
       ..writeln('Note:      The results of its tests stand.')
-      ..writeln('Timestamp: ${now().toIso8601String()}')
       ..writeln('Rerun:     ${_rerunCommand(testFile, '')}')
       ..writeln()
       ..writeln('--- Worker Log ---')
       ..writeln(_formatOutput(first.log));
     return _write(logFile, buffer.toString());
   }
+
+  /// The first lines of every log, see [_Header]. What the user can name, like
+  /// a test, comes after them.
+  StringBuffer _header(String testFile) => StringBuffer()
+    ..writeln('File:      $testFile')
+    ..writeln('Timestamp: ${now().toUtc().toIso8601String()}');
 
   String _testBaseName(Declaration test, int occurrence) {
     final filePart = _fileSlug(test.file, maxLength: 40);
@@ -291,12 +291,22 @@ class FailureLogs {
   /// Returns the display path of [file]. Prints [content] and returns null
   /// when it can't be written, so the errors in it are not lost.
   static String? _write(File file, String content) {
+    // Another hottest can read it right now, see _deleteLogs.
+    final temporary = File('${file.path}.$pid.tmp');
     try {
       file.parent.createSync(recursive: true);
-      file.writeAsStringSync(content);
+      temporary.writeAsStringSync(content);
+      try {
+        temporary.renameSync(file.path);
+      } on FileSystemException {
+        // Windows does not replace a file that someone reads.
+        file.writeAsStringSync(content);
+        _deleteQuietly(temporary);
+      }
       return _displayPath(file.path);
     } on FileSystemException catch (error) {
-      // What is there now is old or cut off.
+      _deleteQuietly(temporary);
+      // What is there now is old.
       _deleteQuietly(file);
       warn('Could not write ${_displayPath(file.path)}: $error\n$content');
       return null;
@@ -312,6 +322,38 @@ class FailureLogs {
       // Another process or OS lock; ignore.
     }
   }
+}
+
+/// What the first lines of a log say.
+class _Header {
+  _Header._(this.file, {required this.writtenAt, required this.isOfTest});
+
+  static final _file = RegExp(r'^File: {6}(.+)$', multiLine: true);
+
+  static final _timestamp = RegExp(r'^File: .*\nTimestamp: (.*)\n');
+
+  /// Older versions had the test before the file.
+  static final _test = RegExp(r'^(File: .*\n)?(Timestamp: .*\n)?Test: ');
+
+  /// Null when [log] is none of hottest.
+  static _Header? of(String log) {
+    // The first such line, a test name or an error can have one too.
+    final file = _file.firstMatch(log)?.group(1);
+    if (file == null) {
+      return null;
+    }
+    final timestamp = _timestamp.firstMatch(log)?.group(1) ?? '';
+    return _Header._(file, writtenAt: DateTime.tryParse(timestamp), isOfTest: _test.hasMatch(log));
+  }
+
+  final String file;
+
+  /// More precise than the time of the file, which has whole seconds only on
+  /// Windows. Null in a log of an older version.
+  final DateTime? writtenAt;
+
+  /// False for a `setUpAll` or `tearDownAll`.
+  final bool isOfTest;
 }
 
 /// For each of [names], how many before it are the same. A file can declare

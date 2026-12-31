@@ -146,7 +146,7 @@ void main() {
     }
     await watch.next('Watching ');
 
-    // A one-shot run prints its own errors and leaves the watch's logs alone.
+    // A one-shot run links its own log and leaves those of other tests alone.
     final result = await Process.run(
       Platform.resolvedExecutable,
       [...await HottestBinary.command, '--name=b'],
@@ -156,7 +156,7 @@ void main() {
       stdoutEncoding: utf8,
     );
     expect(result.exitCode, 1, reason: '${result.stderr}');
-    expect(result.stdout, allOf(contains('Expected: <2>'), isNot(contains('build/hottest/failures/'))));
+    expect(result.stdout, contains(RegExp(r'build/hottest/failures/\S+__b_\w+\.log')));
     expect(File('${fixture.root}/$path').readAsStringSync(), contains('Expected: <2>'));
 
     fixture.write('lib/a.dart', 'int a() => 3;\nint b() => 2;\n');

@@ -586,6 +586,10 @@ void main() {
     await watch.nextSummary(passed: 1);
     await watch.next('Watching ');
 
+    if (!Platform.isWindows) {
+      // Something like flutter clean, Windows keeps the files that are open.
+      Directory('${fixture.root}/build').deleteSync(recursive: true);
+    }
     fixture.write('test/b_test.dart', _test('b'));
     await watch.next('Test files were added, removed or fixed, restarting.');
     await watch.nextSummary(passed: 2);

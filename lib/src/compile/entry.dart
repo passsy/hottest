@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'package:hottest/src/compile/flutter_settings.dart';
+import 'package:hottest/src/project/generated_file.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 
@@ -14,6 +15,7 @@ import 'package:hottest/src/project/sdk.dart';
 Future<({File file, String content})> writeEntry(
   List<String> testFiles, {
   required Sdk sdk,
+  required File entry,
   Map<String, String> arguments = const {},
 }) async {
   final flutter = sdk.isFlutter;
@@ -135,7 +137,6 @@ Future<({File file, String content})> writeEntry(
       ..writeln('  return runFileEngine(_main, (main) => main());')
       ..writeln('}');
   }
-  final entry = File('$outDir/entry.dart');
   final content = buffer.toString();
   writeIfChanged(entry, content);
   return (file: entry, content: content);
@@ -155,13 +156,3 @@ String? configOf(String testFile) {
   }
   return File('flutter_test_config.dart').existsSync() ? 'flutter_test_config.dart' : null;
 }
-
-/// Keeps the modification time of unchanged files, which the compile
-/// fingerprint does not cover but the frontend server does.
-void writeIfChanged(File file, String content) {
-  if (!hasContent(file, content)) {
-    file.writeAsStringSync(content);
-  }
-}
-
-bool hasContent(File file, String content) => file.existsSync() && file.readAsStringSync() == content;

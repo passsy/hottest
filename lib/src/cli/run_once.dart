@@ -5,7 +5,7 @@ import 'dart:io';
 
 import 'package:hottest/src/cli/hottest.dart';
 import 'package:hottest/src/cli/options.dart';
-import 'package:hottest/src/cli/watch.dart';
+import 'package:hottest/src/cli/session.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
@@ -37,27 +37,22 @@ import 'package:hottest/src/test_report.dart';
 const noTestsRanExitCode = 79;
 
 Future<int> runOnce(Options options) async {
-  // The short log and the live view link to failure logs. Never clear
-  // those of a watch session or another run in this project.
-  final needsLogs = isInteractiveTerminal() || printsShortLog;
-  final lock = needsLogs && !isWatchRunning() ? lockFailureLogs() : null;
-  if (lock == null && printsShortLog) {
-    printsLog = true;
-  }
-  final failureLogs = lock == null ? null : FailureLogs();
+  final session = Session.start(options);
   // Until the first test runs, which can take a while on a cold start.
   final status = StatusLine(stdout, onlySlow: printsShortLog);
   try {
-    return await _runOnce(options, status, failureLogs);
+    return await _runOnce(options, status, session);
   } finally {
     // An error that ends the run gets a line of its own, and the line's
     // timer no longer keeps the process alive.
     status.clear();
-    lock?.closeSync();
+    session.end();
   }
 }
 
-Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLogs) async {
+Future<int> _runOnce(Options options, StatusLine status, Session session) async {
+  // The short log and the live view link to them, the long log has the errors.
+  final failureLogs = isInteractiveTerminal() || printsShortLog ? FailureLogs(covers: session.scope.covers) : null;
   final total = Stopwatch()..start();
   // Hottest itself lives in the cache too, the kernels only after a run.
   // Before this run stores its own, see where it fills the package kernels.
@@ -99,12 +94,14 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
+  final readAt = DateTime.now();
   final analysis = analysisFor(sdk);
   final arguments = await selectTestFiles(options, analysis).whenComplete(analysis.close);
   List<String> testFiles = arguments.keys.toList();
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
+    failureLogs?.retainTests(const [], complete: const {}, readAt: readAt);
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
@@ -123,6 +120,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     unchanged = saved.begin(testFiles);
     testFiles = testFiles.where((it) => !unchanged.files.contains(it)).toList();
     if (testFiles.isEmpty) {
+      failureLogs?.retainTests(const [], complete: const {}, readAt: readAt);
       writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
       final state = overallStateText(passed: unchanged.passed, skipped: unchanged.skipped);
       stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
@@ -133,22 +131,13 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     unchanged = const UnchangedFiles();
   }
   final compileStart = DateTime.now();
-  await writeEntry(testFiles, sdk: sdk, arguments: arguments);
-  final dill = File('$outDir/entry${options.dillSuffix}.dill');
-  final fingerprintFile = File('${dill.path}.fingerprint');
-  final sourcesFile = File('${dill.path}.sources');
-  final flags = compileFlags(sdk, options).join(' ');
-  final isOtherFlags = fingerprintFile.existsSync() && fingerprintFile.readAsLinesSync().firstOrNull != flags;
-  if (isOtherFlags) {
-    // Compiled with other defines, whose constants an incremental compile
-    // from it would keep.
-    for (final file in [dill, sourcesFile, fingerprintFile]) {
-      if (file.existsSync()) {
-        file.deleteSync();
-      }
-    }
-  }
-  final fingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options));
+  await writeEntry(testFiles, sdk: sdk, entry: session.files.entry, arguments: arguments);
+  final dill = session.files.dill(options.dillSuffix);
+  final fingerprintFile = fingerprintOf(dill);
+  final sourcesFile = session.files.sources(options.dillSuffix);
+  final flags = compileFlags(sdk, options);
+  dropKernelOfOtherFlags(dill, flags);
+  final fingerprint = compileFingerprint(sourcesFile, flags);
   final upToDate =
       !options.forceCompile &&
       dill.existsSync() &&
@@ -183,17 +172,26 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
-    final compiled = await compileTestFiles(sdk, dill, options, testFiles, arguments: arguments);
+    final compiled = await compileTestFiles(
+      sdk,
+      dill,
+      options,
+      testFiles,
+      entry: session.files.entry,
+      arguments: arguments,
+    );
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
-    final compiledFingerprint = compileFingerprint(sourcesFile, compileFlags(sdk, options))!;
+    final compiledFingerprint = compileFingerprint(sourcesFile, flags)!;
     saved?.compiled(compiler.sourcePaths);
     final outdated = !compiled.isEntryIntact || changedWhileCompiling(compiler.sourcePaths, compileStart);
     canSave = canSave && !outdated;
-    fingerprintFile.writeAsStringSync(outdated ? flags : compiledFingerprint);
-    kernelCache.store(dill);
+    fingerprintFile.writeAsStringSync(outdated ? flagsFingerprint(flags) : compiledFingerprint);
+    if (session.isFirst) {
+      kernelCache.store(dill);
+    }
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
         // CI saves its cache right after the tests, a detached process might
@@ -202,7 +200,8 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
         if (isCachePersisted) {
           cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
         }
-      } else {
+      } else if (session.isFirst) {
+        // It compiles the files of this run after its end.
         await fillPackageKernelsInBackground();
       }
     }
@@ -210,7 +209,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
   if (canSave) {
     if (upToDate) {
       saved!.compiled(sourcesFile.readAsLinesSync());
-      canSave = fingerprint == compileFingerprint(sourcesFile, compileFlags(sdk, options));
+      canSave = fingerprint == compileFingerprint(sourcesFile, flags);
     }
     fileReads = FileReads(saved!.roots);
   }
@@ -249,7 +248,11 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  failureLogs?.clearAll();
+  failureLogs?.retainTests(
+    pool.declarations,
+    complete: options.selectsTags ? const {} : testFiles.toSet().difference(broken.keys.toSet()),
+    readAt: readAt,
+  );
   // The compiler lists sources for the whole program. The VM knows which
   // test imports which. If it is unavailable, keep the full list.
   Future<ImportGraph?> imports() async {
@@ -258,7 +261,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     }
     String absolute(String path) => File(path).absolute.uri.toFilePath();
     final graph = ImportGraph(
-      entry: absolute('$outDir/entry.dart'),
+      entry: absolute(session.files.entry.path),
       configs: {
         for (final file in testFiles)
           absolute(file): switch (sdk.isFlutter ? configOf(file) : null) {
@@ -380,6 +383,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
   final reported = suiteHooks.where((h) => h.preventsReuse).toList();
   final failures = reported.where((h) => h.failed).toList();
   final flakyHooks = reported.length - failures.length;
+  failureLogs?.clearHookFailures({for (final index in results.keys) pool.declarations[index].file});
   reportHookFailures(reported, pool.declarations, results, failureLogs: failureLogs);
   final crashed = reportTearDownCrashes(failureLogs: failureLogs);
   final uncertain = {...broken.keys, ...reported.map((h) => h.file), ...crashed, ...pool.crashRetriedFiles};
