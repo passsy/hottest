@@ -20,6 +20,7 @@ import 'package:hottest/src/reads.dart';
 import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
+import 'package:hottest/src/run/directory_watches.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/project_analysis.dart';
@@ -116,6 +117,23 @@ Future<void> runWatch(Options options) async {
           rethrow;
         }
         session = (filter: _filterFrom(line, filter), restart: line != 'q');
+      } on AssetBundleError catch (error) {
+        if (!isRestart || isQuitting) {
+          rethrow;
+        }
+        stdout.writeln(error.message);
+        const message = 'bundling the assets failed, waiting for a change of the assets or the pubspec.';
+        if (isInteractiveTerminal()) {
+          stdout.writeln('$message Enter tries again, q or Ctrl+C quits.');
+        } else {
+          stdout.writeln('${_timeOfDay()}  done: $message');
+        }
+        final typed = _nextLine(input);
+        final line = await Future.any([typed, error.inputsChanged(cancelled: typed).then((_) => '')]);
+        if (!input.isPaused) {
+          input.pause();
+        }
+        session = (filter: _filterFrom(line, filter), restart: line != 'q');
       }
       isRestart = true;
       filter = session.filter;
@@ -169,6 +187,10 @@ final hotReloads = <String>[];
 /// ran, and their directories for the new files there. Tests write some of
 /// them in every run, a restart for each would never end.
 final assetsChangedByRuns = <String>{};
+
+/// Source and asset directories kept across sessions under the read roots. A session
+/// that started while one of them was gone still notices that it is back.
+final sourceDirectories = <String>{};
 
 /// The lockfile and package config, when they restarted a session because they
 /// changed while its tests ran, as in [assetsChangedByRuns]. Until a run ends
@@ -982,9 +1004,9 @@ Future<({String? filter, bool restart})> _watchSession(
     },
   );
 
-  void onAssetChange(String path) {
+  void onAssetChange(String path, {required bool isOfRun}) {
     final directory = File(path).parent.path;
-    if (!readReruns.isOfRun(path)) {
+    if (!isOfRun) {
       assetsChangedByRuns.remove(path);
       if (!assetFiles.contains(path)) {
         assetsChangedByRuns.remove(directory);
@@ -1009,6 +1031,15 @@ Future<({String? filter, bool restart})> _watchSession(
       if (!File(path).existsSync()) path,
   };
 
+  Set<String> selectedTests() {
+    try {
+      return selectTestFiles(options).map(pathOf).toSet();
+    } on Exception {
+      // A test file given on the command line is gone. Keep the current tests.
+      return knownTests;
+    }
+  }
+
   /// Notes the test files that are [gone], and of [paths] those that are new
   /// or did not compile when the session started.
   void findOtherTestFiles(Set<String> paths, Set<String> gone) {
@@ -1024,14 +1055,9 @@ Future<({String? filter, bool restart})> _watchSession(
     if (gone.isEmpty && !hasNew) {
       return;
     }
-    try {
-      final selected = selectTestFiles(options).map(pathOf).toSet();
-      hasOtherTestFiles |=
-          selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
-    } on Exception {
-      // The only test file given on the command line is gone, or one of them
-      // just now. Its tests stay as they were.
-    }
+    final selected = selectedTests();
+    hasOtherTestFiles |=
+        selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
   }
 
   void restartForTestFiles() {
@@ -1042,15 +1068,25 @@ Future<({String? filter, bool restart})> _watchSession(
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
 
-  void onPathChange(String path, {bool isStructural = false, bool isDirectory = false, DateTime? eventAt}) {
+  /// Handles a change of [path]. When it came or went with a [replaced]
+  /// directory, that has a change of its own, which reruns what reads [path].
+  void onPathChange(
+    String path, {
+    bool isStructural = false,
+    bool isDirectory = false,
+    DateTime? eventAt,
+    String? replaced,
+  }) {
     if (done.isCompleted) {
       return;
     }
+    // A file keeps its times when its directory moves.
+    final isOfRun = readReruns.isOfRun(replaced ?? path);
     // Workers and the asset bundle cache assets, a restart rebundles them.
     // A new file in an asset directory may be a new asset.
     final isAsset = assetFiles.contains(path) || assetDirectories.contains(File(path).parent.path);
     if (isAsset) {
-      onAssetChange(path);
+      onAssetChange(path, isOfRun: isOfRun);
       return;
     }
     final target = links[inRealDirectory(path)];
@@ -1066,10 +1102,12 @@ Future<({String? filter, bool restart})> _watchSession(
     // A renamed directory is one event, without its files.
     final directory = withSeparator(File(path).absolute.path);
     final isTestDirectory = knownTests.any((it) => it.startsWith(directory));
-    final canBeRead = readReruns.add(path, isStructural: isStructural, isDirectory: isDirectory, eventAt: eventAt);
+    final canBeRead =
+        replaced == null &&
+        readReruns.add(path, isStructural: isStructural, isDirectory: isDirectory, eventAt: eventAt);
     if (isDart || isTestDirectory) {
       final file = File(path).absolute.path;
-      if (readReruns.isOfRun(path) && !(changed.contains(file) && !changedInRun.contains(file))) {
+      if (isOfRun && !(changed.contains(file) && !changedInRun.contains(file))) {
         changedInRun.add(file);
       } else {
         changedInRun.remove(file);
@@ -1266,7 +1304,53 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
-  // Directories watched one by one, where a recursive watch can't be had.
+  /// Handles the files in [directories] that changed while nothing watched
+  /// them, as [path], which is one of them or above them, came or went.
+  void onReplaced(String path, Set<String> directories) {
+    if (done.isCompleted) {
+      return;
+    }
+    // For tests that read or list something below it, and gone test files.
+    onPathChange(path, isStructural: true, isDirectory: true);
+    bool isAsCompiled(String file) {
+      final sources = {if (compiled.containsKey(file)) file, ...?sourcesOfFile[realPath(file)]};
+      return sources.isNotEmpty &&
+          sources.every((it) => _contentOf(it) == compiled[it] && !changed.contains(it) && !pending.contains(it));
+    }
+
+    // A directory above a path dependency has no readers of its own.
+    final replaced = reads.isInScope(path) ? path : null;
+    final below = withSeparator(path);
+    final files = {
+      // Not the assets, a restart would fail until they are back.
+      for (final file in {...compiled.keys, ...sourcesOfFile.keys})
+        if (file.startsWith(below) && !File(file).existsSync()) file,
+      for (final directory in directories) ..._filesIn(directory),
+    };
+    for (final file in files) {
+      if (!isAsCompiled(file)) {
+        onPathChange(file, isStructural: true, replaced: replaced);
+      }
+    }
+  }
+
+  bool isWatchErrorReported = false;
+  void onWatchError(String directory, Object error) {
+    // Linux limits how many directories a user can watch.
+    if (!isWatchErrorReported) {
+      isWatchErrorReported = true;
+      prompt.log('Can not watch ${_relative(directory)} and maybe more: $error');
+    }
+  }
+
+  // inotify watches no subdirectories, and Directory.watch on Linux then
+  // only reports the files right in a root, none in lib. Each directory
+  // of a compiled source or an asset gets a watch of its own instead,
+  // which are the only files onChange acts on.
+  final directoryWatches = Platform.isLinux
+      ? DirectoryWatches(roots: reads.roots, onEvent: onChange, onReplaced: onReplaced, onError: onWatchError)
+      : null;
+  // Watched with their subdirectories, elsewhere.
   final watchedDirectories = <String>{};
   // Those of symlinks outside them, without their subdirectories.
   final watchedParents = <String>{};
@@ -1283,25 +1367,14 @@ Future<({String? filter, bool restart})> _watchSession(
       extraDirectories: assetDirectories,
     );
     watchedRoots.addAll(roots);
-    // inotify watches no subdirectories, and Directory.watch on Linux then
-    // only reports the files right in a root, none in lib. Each directory
-    // of a compiled source or an asset gets a watch of its own instead,
-    // which are the only files onChange acts on.
-    // shortcut: a directory deleted and created again is no longer watched,
-    // a restart of the watcher watches it again.
-    if (Platform.isLinux) {
-      final directories = {
+    if (directoryWatches != null) {
+      sourceDirectories.addAll([
         for (final path in paths)
           if (!path.startsWith(generatedDirectory)) File(path).parent.path,
         ...assetDirectories,
         for (final link in links.keys) File(link).parent.path,
-      };
-      for (final directory in directories.difference(watchedDirectories)) {
-        if (Directory(directory).existsSync()) {
-          watchedDirectories.add(directory);
-          subscriptions.add(Directory(directory).watch().listen(onChange));
-        }
-      }
+      ]);
+      directoryWatches.add(sourceDirectories);
       return;
     }
     for (final root in roots.difference(watchedDirectories)) {
@@ -1320,7 +1393,6 @@ Future<({String? filter, bool restart})> _watchSession(
   };
 
   /// Watches what the tests read, where no watch above does.
-  bool isWatchErrorReported = false;
   watchReads = () {
     final directories = <String>{};
     final trees = [
@@ -1328,7 +1400,7 @@ Future<({String? filter, bool restart})> _watchSession(
         for (final root in reads.roots) (ReadKind.tree, root),
     ];
     for (final (kind, path) in reads.paths.followedBy(trees)) {
-      if (Platform.isLinux) {
+      if (directoryWatches != null) {
         final closest = _closestDirectory(kind == ReadKind.path ? File(path).parent.path : path);
         directories.add(closest);
         if (kind == ReadKind.tree && closest == path) {
@@ -1338,21 +1410,18 @@ Future<({String? filter, bool restart})> _watchSession(
         directories.addAll(reads.roots.where((it) => path == it || path.startsWith(withSeparator(it))));
       }
     }
+    if (directoryWatches != null) {
+      return directoryWatches.add(directories);
+    }
     final added = directories.difference(watchedDirectories).where((it) => Directory(it).existsSync()).toSet();
     for (final directory in added) {
       watchedDirectories.add(directory);
       subscriptions.add(
         Directory(directory)
-            .watch(recursive: !Platform.isLinux)
+            .watch(recursive: true)
             .listen(
               onChange,
-              // Linux limits how many directories a user can watch.
-              onError: (Object error) {
-                if (!isWatchErrorReported) {
-                  isWatchErrorReported = true;
-                  prompt.log('Can not watch ${_relative(directory)} and maybe more: $error');
-                }
-              },
+              onError: (Object error) => onWatchError(directory, error),
               // Deleted, it can come back.
               onDone: () => watchedDirectories.remove(directory),
             ),
@@ -1362,7 +1431,18 @@ Future<({String? filter, bool restart})> _watchSession(
   };
   onMissedChange = onPathChange;
 
+  if (directoryWatches != null) {
+    sourceDirectories.removeWhere(
+      (directory) => !reads.roots.any((root) => directory == root || directory.startsWith(withSeparator(root))),
+    );
+  }
+  final isRestart = sourceDirectories.isNotEmpty;
   watchNewRoots();
+  // A test directory can come back between selection and the first watch.
+  // Check the selection itself so excluded files never trigger a restart.
+  if (directoryWatches != null && isRestart && selectedTests().any((path) => !knownTests.contains(path))) {
+    restartForTestFiles();
+  }
 
   // A save is several file events, on macOS and on Windows. The hint is
   // printed once until it changes.
@@ -1385,6 +1465,12 @@ Future<({String? filter, bool restart})> _watchSession(
     if (name == 'pubspec.lock' || name == 'package_config.json') {
       checkDependenciesSoon();
     }
+  }
+
+  void watchDependencies(Directory directory) {
+    subscriptions.add(
+      directory.watch().listen(onDependencies, onError: (Object error) => onWatchError(directory.path, error)),
+    );
   }
 
   var quits = false;
@@ -1441,13 +1527,12 @@ Future<({String? filter, bool restart})> _watchSession(
     ..resume();
   // In a pub workspace the package's own pubspec sits apart from the lockfile.
   if (File(lockfilePath).absolute.parent.path != Directory.current.path) {
-    subscriptions.add(Directory.current.watch().listen(onDependencies));
+    watchDependencies(Directory.current);
   }
   // Absolute, as Linux names the files of a directory by the path of its first
   // watch, also for the watches of onChange.
-  subscriptions
-    ..add(File(lockfilePath).absolute.parent.watch().listen(onDependencies))
-    ..add(File(packageConfigPath).absolute.parent.watch().listen(onDependencies));
+  watchDependencies(File(lockfilePath).absolute.parent);
+  watchDependencies(File(packageConfigPath).absolute.parent);
   // After the watches and the keys, to notice both during it.
   serialize(() async {
     logRun('Watch started');
@@ -1513,6 +1598,7 @@ Future<({String? filter, bool restart})> _watchSession(
   for (final subscription in subscriptions) {
     await subscription.cancel();
   }
+  await directoryWatches?.cancel();
   await pool.exit();
   await compiler.quit();
   return (filter: requestedFilter, restart: restart && !quits);
@@ -1579,6 +1665,15 @@ String _closestDirectory(String path) {
     it = File(it).parent.path;
   }
   return it;
+}
+
+/// The paths of the files in [directory], none when it is gone.
+List<String> _filesIn(String directory) {
+  try {
+    return [for (final file in Directory(directory).listSync().whereType<File>()) file.path];
+  } on FileSystemException {
+    return const [];
+  }
 }
 
 /// The directories below [path] that are [isInScope], without hidden ones, see

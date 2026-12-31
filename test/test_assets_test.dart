@@ -195,6 +195,75 @@ void main() {
     expect(manifest.existsSync(), isFalse);
   });
 
+  _assetTest('a failed bundle waits until the missing asset is there', (packages) async {
+    File('pubspec.yaml').writeAsStringSync('flutter:\n  assets:\n    - images/a.png\n');
+    final error = await _bundleError(packages);
+    var isChanged = false;
+    final changed = error.inputsChanged(cancelled: Completer<void>().future).then((_) => isChanged = true);
+    _write('images/other.png');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(isChanged, isFalse);
+    _write('images/a.png');
+    await changed;
+  });
+
+  _assetTest('a failed bundle waits for a variant without a base asset', (packages) async {
+    File('pubspec.yaml').writeAsStringSync('flutter:\n  assets:\n    - images/a.png\n');
+    _write('images/2.0x/other.png');
+    final error = await _bundleError(packages);
+    final changed = error.inputsChanged(cancelled: Completer<void>().future);
+    _write('images/2.0x/a.png');
+    await changed;
+  });
+
+  _assetTest('a failed bundle notices a changed variant in a declared directory', (packages) async {
+    File('pubspec.yaml').writeAsStringSync('flutter:\n  assets:\n    - images/\n');
+    final variant = File(_write('images/2.0x/a.png'));
+    final error = await _bundleError(packages);
+    final changed = error.inputsChanged(cancelled: Completer<void>().future);
+    variant.writeAsStringSync('fixed');
+    await changed;
+  });
+
+  _assetTest('a failed bundle waits for the package config to come back', (packages) async {
+    File('pubspec.yaml').writeAsStringSync('flutter:\n  assets:\n    - images/a.png\n');
+    final error = await _bundleError(packages);
+    var isChanged = false;
+    final changed = error.inputsChanged(cancelled: Completer<void>().future).then((_) => isChanged = true);
+    File(packageConfigPath).deleteSync();
+    _write('images/a.png');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(isChanged, isFalse);
+    _write(packageConfigPath);
+    await changed;
+  });
+
+  _assetTest('a failed bundle waits for a font of a path package', (packages) async {
+    File('../kit/pubspec.yaml').writeAsStringSync('''
+flutter:
+  fonts:
+    - family: Kit
+      fonts:
+        - asset: packages/kit/fonts/a.ttf
+''');
+    final error = await _bundleError(packages);
+    final changed = error.inputsChanged(cancelled: Completer<void>().future);
+    _write('../kit/lib/fonts/a.ttf');
+    await changed;
+  });
+
+  _assetTest('a failed bundle waits while the pubspec is half edited', (packages) async {
+    final pubspec = File('pubspec.yaml')..writeAsStringSync('flutter:\n  assets:\n    - images/a.png\n');
+    final error = await _bundleError(packages);
+    var isChanged = false;
+    final changed = error.inputsChanged(cancelled: Completer<void>().future).then((_) => isChanged = true);
+    pubspec.writeAsStringSync('flutter: [');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(isChanged, isFalse);
+    pubspec.writeAsStringSync('flutter:\n');
+    await changed;
+  });
+
   _assetTest('counts pubspecs and the lockfile by content', (packages) {
     for (final path in ['pubspec.yaml', 'pubspec.lock', '../kit/pubspec.yaml']) {
       final file = File(path);
@@ -218,6 +287,17 @@ Sdk _flutter(List<String> writes, {String? delete}) {
     if (delete != null) '${Platform.isWindows ? 'del' : 'rm'} "${File(delete).absolute.path}"',
     'echo Does not exist',
   ]);
+}
+
+/// Of a Flutter that writes no bundle.
+Future<AssetBundleError> _bundleError(AssetPackages packages) async {
+  _write('.dart_tool/package_config.json');
+  try {
+    await ensureTestAssets(_flutterScript(['echo No file or variants found']), packages);
+  } on AssetBundleError catch (error) {
+    return error;
+  }
+  fail('bundled the assets');
 }
 
 Sdk _flutterScript(List<String> commands) {

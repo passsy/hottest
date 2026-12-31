@@ -86,6 +86,28 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('notices saves in a directory that was replaced by a copy', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('fixtures/users/one.json', '1')
+      ..write('test/none_test.dart', Fixture.quietTest())
+      ..write('test/json_test.dart', _test('json', body: "File('fixtures/users/one.json').readAsStringSync();"));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    for (final (index, path) in ['fixtures/users', 'fixtures'].indexed) {
+      await _pause();
+      Directory('${fixture.root}/$path').renameSync('${fixture.temp.path}/moved$index');
+      fixture.write('fixtures/users/one.json', '1');
+      await watch.settle();
+      fixture.write('fixtures/users/one.json', '2');
+      expect(await watch.settle(), {'json': 1}, reason: watch.log);
+      fixture.write('fixtures/users/one.json', '1');
+      expect(await watch.settle(), {'json': 1}, reason: watch.log);
+    }
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('declares the tests that a file lists again', () async {
     final fixture = await _fixture();
     fixture
@@ -148,6 +170,63 @@ Future<void> main() async {
     expect(fixture.runCounts(), {'d': 1, 'edited': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
+
+  test('settles when a test replaces a directory it lists on every run', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('fixtures/initial.txt', '')
+      ..write('test/none_test.dart', Fixture.quietTest())
+      ..write(
+        'test/list_test.dart',
+        _test(
+          'list',
+          body: r'''
+    final directory = Directory('fixtures');
+    directory.listSync();
+    directory.deleteSync(recursive: true);
+    directory.createSync();
+    File('fixtures/${DateTime.now().microsecondsSinceEpoch}.txt').writeAsStringSync('');
+''',
+        ),
+      );
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2, states: const ['done', 'outdated']);
+    await watch.settle();
+    // Replace it again now that the directory itself has a watch.
+    await _pause();
+    fixture.write('fixtures/added.txt', '');
+    expect(await watch.settle(), {'list': isPositive}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('settles when a test swaps a directory it lists on every run', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('swapped/a.txt', 'a')
+      ..write('build/other/b.txt', 'b')
+      ..write('test/none_test.dart', Fixture.quietTest())
+      ..write(
+        'test/swap_test.dart',
+        _test(
+          'swap',
+          // The files keep the times from before the run.
+          body: '''
+    Directory('swapped').listSync();
+    Directory('swapped').renameSync('build/next');
+    Directory('build/other').renameSync('swapped');
+    Directory('build/next').renameSync('build/other');
+''',
+        ),
+      );
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2, states: const ['done', 'outdated']);
+    await watch.settle();
+    // Swap it again now that the directory itself has a watch.
+    await _pause();
+    fixture.write('swapped/added.txt', '');
+    expect(await watch.settle(), {'swap': isPositive}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  }, skip: Platform.isWindows ? 'A renamed directory keeps its times there, so its test reruns forever.' : null);
 
   test('stops rerunning a test that changes what it reads', () async {
     final fixture = await _fixture();
