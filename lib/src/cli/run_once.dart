@@ -28,6 +28,7 @@ import 'package:hottest/src/report/timeline.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/file_reads.dart';
 import 'package:hottest/src/run/import_graph.dart';
+import 'package:hottest/src/run/project_analysis.dart';
 import 'package:hottest/src/run/saved_results.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
@@ -99,7 +100,9 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
 
   var phase = Stopwatch()..start();
   status.show('finding the test files');
-  List<String> testFiles = selectTestFiles(options);
+  final analysis = analysisFor(sdk);
+  final arguments = await selectTestFiles(options, analysis).whenComplete(analysis.close);
+  List<String> testFiles = arguments.keys.toList();
   if (testFiles.isEmpty) {
     status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
@@ -131,7 +134,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
     unchanged = const UnchangedFiles();
   }
   final compileStart = DateTime.now();
-  await writeEntry(testFiles, sdk: sdk);
+  await writeEntry(testFiles, sdk: sdk, arguments: arguments);
   final dill = File('$outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
   final sourcesFile = File('${dill.path}.sources');
@@ -181,7 +184,7 @@ Future<int> _runOnce(Options options, StatusLine status, FailureLogs? failureLog
       final label =>
         'compiling ${testFiles.length} test files, ${label.substring('compile ('.length, label.length - 1)}',
     });
-    final compiled = await compileTestFiles(sdk, dill, options, testFiles);
+    final compiled = await compileTestFiles(sdk, dill, options, testFiles, arguments: arguments);
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();

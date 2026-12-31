@@ -14,6 +14,38 @@ import 'src/hottest_binary.dart';
 /// change hot reloads into the workers, the tests run again on the new code,
 /// and every rerun starts each file with fresh statics.
 void main() {
+  test('watch reports unavailable annotations and discovers prefixed annotations after a save', () async {
+    final fixture = await Fixture.dart('hottest_watch_annotations_');
+    addTearDown(fixture.dispose);
+    final blocked = File('${fixture.cache}/hottest/analysis')..createSync(recursive: true);
+    fixture.write('test/a_test.dart', '''
+import 'package:test/test.dart';
+void main() => test('a', () {});
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    // This file must never reach the VM compiler.
+    fixture.write('test/browser_test.dart', '''
+@t.TestOn('browser')
+library;
+import 'package:test/test.dart' as t;
+void main() => missing();
+''');
+    await watch.next('Cannot read test annotations in test/browser_test.dart');
+    blocked.deleteSync();
+    fixture.write('test/skipped_test.dart', '''
+@t.Skip()
+library;
+import 'package:test/test.dart' as t;
+void main() => t.test('skipped', () => t.fail('should be skipped'));
+''');
+    await watch.next('Test files were added');
+    await watch.next('done: ✓ 1 passed  ○ 1 skipped');
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('in a pipe, a run is short and ends with what changed', () async {
     final fixture = await Fixture.dart('hottest_watch_log_');
     addTearDown(fixture.dispose);

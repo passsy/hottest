@@ -32,6 +32,9 @@ void main() {
     final initializers = await analysis.changedInitializers(before: 'final a = 1;', after: 'final a = 2;');
     expect(analysis.problem, isNull);
     expect(analysis.analyzer, matches(RegExp(r'^analyzer \d+\.\d+\.\d+.* of the project$')));
+    expect(await analysis.fileMetadata("@t.Tags(['slow']) library; import 'test.dart' as t;"), {
+      'tags': ['slow'],
+    });
     expect(initializers.changed, ['a']);
     expect(initializers.parses, isTrue);
     expect((await analysis.changedInitializers(before: null, after: 'final a = ;')).parses, isFalse);
@@ -68,8 +71,46 @@ void main() {
     final analysis = analysisWith('.dart_tool/package_config.json', dart: '${temp.path}/no_dart');
 
     expect((await analysis.changedInitializers(before: 'final a = 1;', after: 'final a = 1;')).parses, isNull);
+    expect(await analysis.fileMetadata('@Skip() library;'), isNull);
     expect(analysis.problem, isNotNull);
   });
+
+  test('metadata retries an exited helper once and can recover on the next request', () async {
+    final starts = File('${temp.path}/starts');
+    final dart = write('dart', '''
+#!/bin/sh
+[ "\$1" = compile ] && exec "${Platform.resolvedExecutable}" "\$@"
+echo start >> "${starts.path}"
+[ -f "${temp.path}/ready" ] && [ -f "${temp.path}/retried" ] && exec "${Platform.resolvedExecutable}" "\$@"
+[ -f "${temp.path}/ready" ] && touch "${temp.path}/retried"
+exit 130
+''');
+    Process.runSync('chmod', ['+x', dart]);
+    final analysis = analysisWith('.dart_tool/package_config.json', dart: dart);
+
+    expect(await analysis.fileMetadata('@Skip() library;'), isNull);
+    expect(starts.readAsLinesSync(), hasLength(2));
+    expect(analysis.problem, contains('exited'));
+
+    write('ready', '');
+    expect(await analysis.fileMetadata('@Skip() library;'), {'skip': true});
+    expect(starts.readAsLinesSync(), hasLength(4));
+    expect(analysis.problem, isNull);
+  }, testOn: 'posix');
+
+  test('an interrupted compile leaves no cached incompatibility', () async {
+    final dart = write('dart', '''
+#!/bin/sh
+[ "\$1" = compile ] && kill -9 "\$\$"
+exit 1
+''');
+    Process.runSync('chmod', ['+x', dart]);
+    final analysis = analysisWith('.dart_tool/package_config.json', dart: dart);
+
+    expect(await analysis.fileMetadata('@Skip() library;'), isNull);
+    expect(analysis.problem, contains('compilation interrupted'));
+    expect(Directory('${temp.path}/cache').listSync().where((it) => it.path.endsWith('.failed')), isEmpty);
+  }, testOn: 'posix');
 
   test('a helper that Ctrl+C ended gives no answer, instead of an error that ends hottest', () async {
     // Reads no more, but has not exited yet.
