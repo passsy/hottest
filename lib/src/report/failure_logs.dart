@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
@@ -45,18 +46,20 @@ class FailureLogs {
   void clearHookFailures(Set<String> testFiles) {
     _deleteLogs(
       mayDelete: (name) => name.contains('__setUpAll_') || name.contains('__tearDownAll_'),
-      shouldDelete: (header) => !header.isOfTest && testFiles.contains(header.file),
+      shouldDelete: (_, header) => !header.isOfTest && testFiles.contains(header.file),
     );
   }
 
   /// Deletes the logs of tests and test files that are gone, as a rename or a
   /// deletion leaves them, of the files that this run [covers].
   ///
-  /// [declarations] are the tests in the code at [readAt]. They can lack some
-  /// with [selectsTags], whose logs stay as long as their file exists. A log
-  /// that is newer than [readAt] can be of a test that was added since.
-  void retainTests(List<Declaration> declarations, {required DateTime readAt, required bool selectsTags}) {
-    final files = {for (final test in declarations) test.file};
+  /// [complete] are the files whose tests are all in [declarations]. In the
+  /// others some or all were left out, or the file did not load.
+  ///
+  /// The code was read at [readAt], a log that is newer can be of a test that
+  /// was added since.
+  void retainTests(List<Declaration> declarations, {required Set<String> complete, DateTime? readAt}) {
+    final declaring = {for (final test in declarations) test.file};
     final keep = <String>{};
     final occurrences = nameOccurrences([for (final test in declarations) test.name]);
     for (final (index, test) in declarations.indexed) {
@@ -67,15 +70,15 @@ class FailureLogs {
     }
     _deleteLogs(
       mayDelete: (name) => !keep.contains(name),
-      shouldDelete: (header) {
-        final isNewer = header.writtenAt?.isAfter(readAt) ?? false;
+      shouldDelete: (log, header) {
+        final isNewer = readAt != null && !log.lastModifiedSync().add(fileTimeLag).isBefore(readAt);
         if (isNewer || !covers(header.file)) {
           return false;
         }
-        if (selectsTags) {
-          return !File(header.file).existsSync();
+        if (complete.contains(header.file)) {
+          return header.isOfTest || !declaring.contains(header.file);
         }
-        return header.isOfTest || !files.contains(header.file);
+        return !File(header.file).existsSync();
       },
     );
   }
@@ -84,7 +87,7 @@ class FailureLogs {
   /// replace a log meanwhile.
   void _deleteLogs({
     required bool Function(String name) mayDelete,
-    required bool Function(_Header header) shouldDelete,
+    required bool Function(File log, _Header header) shouldDelete,
   }) {
     try {
       final dir = Directory(directory);
@@ -97,7 +100,7 @@ class FailureLogs {
         }
         try {
           final header = _Header.of(log.readAsStringSync());
-          if (header != null && shouldDelete(header)) {
+          if (header != null && shouldDelete(log, header)) {
             _deleteQuietly(log);
           }
         } on FileSystemException {
@@ -326,10 +329,9 @@ class FailureLogs {
 
 /// What the first lines of a log say.
 class _Header {
-  _Header._(this.file, this.writtenAt, {required this.isOfTest});
+  _Header._(this.file, {required this.isOfTest});
 
   static final _file = RegExp(r'^File: {6}(.+)$', multiLine: true);
-  static final _timestamp = RegExp(r'^Timestamp: (.+)$', multiLine: true);
 
   /// Older versions had the test before the file.
   static final _test = RegExp(r'^(File: .*\n)?Test: ');
@@ -338,15 +340,10 @@ class _Header {
   static _Header? of(String log) {
     // The first such line, a test name or an error can have one too.
     final file = _file.firstMatch(log)?.group(1);
-    if (file == null) {
-      return null;
-    }
-    final writtenAt = DateTime.tryParse(_timestamp.firstMatch(log)?.group(1) ?? '');
-    return _Header._(file, writtenAt, isOfTest: _test.hasMatch(log));
+    return file == null ? null : _Header._(file, isOfTest: _test.hasMatch(log));
   }
 
   final String file;
-  final DateTime? writtenAt;
 
   /// False for a `setUpAll` or `tearDownAll`.
   final bool isOfTest;

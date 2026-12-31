@@ -505,8 +505,15 @@ Future<({String? filter, bool restart})> _watchSession(
   // Set once the initial run completes, from when on the prompt is shown.
   bool isWatching = false;
   // Runs write per-test failure logs here instead of dumping stack traces.
-  final failureLogs = FailureLogs(covers: own.scope.covers)
-    ..retainTests(pool.declarations, readAt: readAt, selectsTags: options.selectsTags);
+  final failureLogs = FailureLogs(covers: own.scope.covers);
+  Set<String> completeFiles() {
+    if (options.selectsTags) {
+      return const {};
+    }
+    return testFiles.toSet().difference({...broken.keys, ...pool.undeclarable.keys});
+  }
+
+  failureLogs.retainTests(pool.declarations, complete: completeFiles(), readAt: readAt);
   // Soft-cancellation handle for the currently running pool.runAll, if any.
   RunCancellation? activeRun;
   final interruptStreaks = InterruptStreaks();
@@ -931,7 +938,7 @@ Future<({String? filter, bool restart})> _watchSession(
   /// Forgets the results of tests that are gone.
   void forgetUndeclared() {
     final declared = testIds(pool.declarations).toSet();
-    failureLogs.retainTests(pool.declarations, readAt: DateTime.now(), selectsTags: options.selectsTags);
+    failureLogs.retainTests(pool.declarations, complete: completeFiles());
     knownFailures.retainTests(pool.declarations, unloaded: {...broken.keys, ...pool.undeclarable.keys});
     testOutcomes.removeWhere((name, _) => !declared.contains(name));
   }

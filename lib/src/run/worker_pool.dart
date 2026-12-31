@@ -1032,7 +1032,7 @@ class WorkerPool {
                   isolation: isolation,
                   flutter: _sdk.isFlutter,
                 );
-              } else {
+              } else if (result.blockedBy == null) {
                 failureLogs?.clearTest(declarations[index], occurrence: occurrences[index]);
               }
               progress.finished(

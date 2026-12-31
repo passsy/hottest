@@ -119,6 +119,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     unchanged = saved.begin(testFiles);
     testFiles = testFiles.where((it) => !unchanged.files.contains(it)).toList();
     if (testFiles.isEmpty) {
+      failureLogs?.retainTests(const [], complete: const {}, readAt: readAt);
       writeFileReports(options, const [], const {}, const {}, flutter: sdk.isFlutter);
       final state = overallStateText(passed: unchanged.passed, skipped: unchanged.skipped);
       stdout.writeln('✓ nothing to run  (${unchanged.describeSkipped()})$state');
@@ -246,7 +247,11 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   markPhase('workers ready');
 
   phase = Stopwatch()..start();
-  failureLogs?.retainTests(pool.declarations, readAt: readAt, selectsTags: options.selectsTags);
+  failureLogs?.retainTests(
+    pool.declarations,
+    complete: options.selectsTags ? const {} : testFiles.toSet().difference(broken.keys.toSet()),
+    readAt: readAt,
+  );
   // The compiler lists sources for the whole program. The VM knows which
   // test imports which. If it is unavailable, keep the full list.
   Future<ImportGraph?> imports() async {
