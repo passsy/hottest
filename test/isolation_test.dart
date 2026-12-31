@@ -789,6 +789,79 @@ void main() {
     expect(run.tests.keys, ['one', 'two']);
   });
 
+  for (final isolation in ['file', 'test']) {
+    test('streaming into stdout in setUpAll does not break hooks with --isolation=$isolation', () async {
+      final marker = 'stdout_setup_cleanup_$isolation';
+      fixture.delete(marker);
+      fixture.write('test/stdout_stream_setup_${isolation}_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  final controller = StreamController<List<int>>();
+  setUpAll(() {
+    unawaited(stdout.addStream(controller.stream));
+    controller.add('from setup\\n'.codeUnits);
+  });
+  tearDownAll(() {
+    File('$marker').writeAsStringSync('x', mode: FileMode.append);
+  });
+  test('one', () {});
+  test('two', () {});
+}
+''');
+      final run = await fixture.run([
+        '--workers=1',
+        '--isolation=$isolation',
+        'test/stdout_stream_setup_${isolation}_test.dart',
+      ]);
+      expect(run.exitCode, 0, reason: run.combined);
+      expect(run.tests, {
+        'one': (result: 'success', skipped: false),
+        'two': (result: 'success', skipped: false),
+      }, reason: run.combined);
+      expect(File('$projectRoot/$marker').readAsStringSync(), isolation == 'file' ? 'x' : 'xx');
+    });
+
+    test(
+      'streaming into stdout in a test still runs and reports failing tearDownAll with --isolation=$isolation',
+      () async {
+        final marker = 'stdout_body_cleanup_$isolation';
+        fixture.delete(marker);
+        fixture.write('test/stdout_stream_teardown_${isolation}_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  final controller = StreamController<List<int>>();
+  tearDownAll(() {
+    File('$marker').writeAsStringSync('ran');
+    throw StateError('cleanup failed');
+  });
+  test('opens stream', () {
+    unawaited(stdout.addStream(controller.stream));
+    controller.add('from test\\n'.codeUnits);
+  });
+}
+''');
+        final run = await fixture.run([
+          '--workers=1',
+          '--isolation=$isolation',
+          'test/stdout_stream_teardown_${isolation}_test.dart',
+        ]);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(File('$projectRoot/$marker').readAsStringSync(), 'ran');
+        expect(run.tests, {
+          'opens stream': (result: 'success', skipped: false),
+          '(tearDownAll)': (result: 'failure', skipped: false),
+        }, reason: run.combined);
+        expect(run.stdout, contains('cleanup failed'));
+      },
+    );
+  }
+
   test('a setup error during a recheck is shown alongside the original failure', () async {
     fixture.write('test/recheck_setup_test.dart', '''
 import 'dart:io';

@@ -45,6 +45,49 @@ void main() {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  for (final isolation in ['file', 'test']) {
+    test('a hanging setUpAll after hot reload still blocks its group once with --isolation=$isolation', () async {
+      final fixture = await Fixture.dart('hottest_watch_hang_${isolation}_');
+      addTearDown(fixture.dispose);
+      final attempts = File('${fixture.temp.resolveSymbolicLinksSync()}/attempts');
+      fixture
+        ..write('lib/hang.dart', 'bool shouldHang() => false;\n')
+        ..write('test/hang_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:fixture/hang.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('hanging', () {
+    setUpAll(() async {
+      if (!shouldHang()) return;
+      File(r'${attempts.path}').writeAsStringSync('x', mode: FileMode.append);
+      await Completer<void>().future;
+    });
+    test('one', () {});
+    test('two', () {});
+    test('three', () {});
+  }, timeout: const Timeout(Duration(milliseconds: 300)));
+  test('sibling', () {});
+}
+''');
+      final watch = await fixture.watch(['--workers=1', '--isolation=$isolation', 'test/hang_test.dart']);
+      await watch.nextSummary(passed: 4);
+      await watch.next('Watching ');
+
+      fixture.write('lib/hang.dart', 'bool shouldHang() => true;\n');
+      await watch.next(RegExp(r'hang\.dart changed \(compiled in \d+ms, reloaded in \d+ms\)'));
+      final done = await watch.next('  done: ');
+      expect(done, contains('1 passed'), reason: watch.log);
+      expect(done, contains('3 skipped'), reason: watch.log);
+      expect(done, contains('1 setUpAll failed'), reason: watch.log);
+      expect(attempts.readAsStringSync(), 'x', reason: watch.log);
+      expect(watch.log, isNot(contains(RegExp('restart', caseSensitive: false))));
+      expect(await watch.quit(), 0, reason: watch.log);
+    });
+  }
+
   test('in a pipe, a run is short and ends with what changed', () async {
     final fixture = await Fixture.dart('hottest_watch_log_');
     addTearDown(fixture.dispose);

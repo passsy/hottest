@@ -446,6 +446,62 @@ void main() {
       expect(state, contains('DA:9,0'));
       expect(state, contains('DA:13,1'));
     });
+
+    for (final isolation in ['file', 'test']) {
+      test('streaming into stdout in setUpAll or a test does not suppress hooks with --isolation=$isolation', () async {
+        final marker = 'stdout_teardown_$isolation';
+        fixture.delete(marker);
+        fixture
+          ..write('test/stdout_stream_setup_${isolation}_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final controller = StreamController<List<int>>();
+  setUpAll(() {
+    unawaited(stdout.addStream(controller.stream));
+    controller.add('from setup\\n'.codeUnits);
+  });
+  test('one', () {});
+  test('two', () {});
+}
+''')
+          ..write('test/stdout_stream_teardown_${isolation}_test.dart', '''
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final controller = StreamController<List<int>>();
+  tearDownAll(() {
+    File('$marker').writeAsStringSync('ran');
+    throw StateError('cleanup failed');
+  });
+  test('opens stream', () {
+    unawaited(stdout.addStream(controller.stream));
+    controller.add('from test\\n'.codeUnits);
+  });
+}
+''');
+        final run = await fixture.run([
+          '--workers=1',
+          '--isolation=$isolation',
+          'test/stdout_stream_setup_${isolation}_test.dart',
+          'test/stdout_stream_teardown_${isolation}_test.dart',
+        ]);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(File('${fixture.root}/$marker').readAsStringSync(), 'ran');
+        expect(run.tests, {
+          'one': passed,
+          'two': passed,
+          'opens stream': passed,
+          '(tearDownAll)': failed,
+        }, reason: run.combined);
+        expect(run.stdout, contains('cleanup failed'));
+        expect(run.stdout, isNot(contains('crashed')));
+      });
+    }
   });
 }
 

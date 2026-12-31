@@ -453,6 +453,16 @@ final Pointer<Void> Function(int size) _malloc = DynamicLibrary.process()
 final void Function(Pointer<Void> pointer) _free = DynamicLibrary.process()
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('free');
 
+/// The worker process's original stdout, captured before user code can replace
+/// `IOOverrides.global`.
+Stdout? _hostStdout;
+
+Future<void> _writeHook(String type, Map<String, Object?> payload) async {
+  final output = _hostStdout ?? stdout;
+  output.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
+  await output.flush();
+}
+
 /// The engine or isolate of one file, seen from the worker.
 class _FileEngine {
   _FileEngine._(this.file, this._replies, this._iterator, this._commands, this._isolate, this._onExit, this._exited);
@@ -611,23 +621,10 @@ class _FileEngine {
         }
         commands.send([file, false, false, singleTest.index, singleTest.position, singleTest.expectedName]);
       }
-      final hasResult = await Future.any<bool>([iterator.moveNext(), exited.future.then((_) => false)]);
-      if (!hasResult) {
-        throw StateError('the engine of $file ended');
-      }
-      final message = iterator.current! as List<Object?>;
-      final type = message[0]! as String;
-      if (type == 'ERROR') {
-        throw StateError('the engine of $file failed: ${message[1]}');
-      }
-      if (type != 'RESULT') {
-        throw StateError('the engine of $file sent $type, expected RESULT');
-      }
-      final result = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
-      _takeNotes(result);
-      commands ??= result.remove('commands') as SendPort?;
-      final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited)
-        ..positions.add(singleTest.position);
+      final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited);
+      final result = await engine._next('RESULT');
+      engine._commands ??= result.remove('commands') as SendPort?;
+      engine.positions.add(singleTest.position);
       return (engine: engine, result: result);
     } catch (_) {
       onExit.close();
@@ -646,26 +643,44 @@ class _FileEngine {
 
   final ReceivePort _replies;
   final StreamIterator<Object?> _iterator;
-  final SendPort? _commands;
+  SendPort? _commands;
   final Isolate? _isolate;
   final ReceivePort _onExit;
   final Completer<void> _exited;
 
   Future<Map<String, Object?>> _next(String type) async {
-    final hasNext = await Future.any<bool>([_iterator.moveNext(), _exited.future.then((_) => false)]);
-    if (!hasNext) {
+    final message = await _nextOrExit(type);
+    if (message == null) {
       throw StateError('the engine of $file ended');
     }
-    final [got as String, payload] = _iterator.current! as List<Object?>;
-    if (got == 'ERROR') {
-      throw StateError('the engine of $file failed: $payload');
-    }
-    if (got != type) {
-      throw StateError('the engine of $file sent $got, expected $type');
-    }
-    final message = (payload! as Map<Object?, Object?>).cast<String, Object?>();
-    _takeNotes(message);
     return message;
+  }
+
+  Future<Map<String, Object?>?> _nextOrExit(String type) async {
+    while (true) {
+      final hasNext = await Future.any<bool>([_iterator.moveNext(), _exited.future.then((_) => false)]);
+      if (!hasNext) {
+        return null;
+      }
+      final message = _iterator.current! as List<Object?>;
+      final got = message[0]! as String;
+      if (got == 'HOOK_START' || got == 'HOOK_DONE') {
+        final payload = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
+        await _writeHook(got, payload);
+        (message[2] as SendPort?)?.send(null);
+        continue;
+      }
+      final payload = message[1];
+      if (got == 'ERROR') {
+        throw StateError('the engine of $file failed: $payload');
+      }
+      if (got != type) {
+        throw StateError('the engine of $file sent $got, expected $type');
+      }
+      final result = (payload! as Map<Object?, Object?>).cast<String, Object?>();
+      _takeNotes(result);
+      return result;
+    }
   }
 
   /// The positions in [file] of the tests this engine ran, in order.
@@ -690,7 +705,7 @@ class _FileEngine {
         } else {
           commands.send('EXIT');
           try {
-            bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
+            bye = await _nextOrExit('BYE');
           } on Object {
             // A tearDownAll ended the engine.
             if (!_isolateFonts) {
@@ -1021,7 +1036,7 @@ Future<void> _runWorker(
   // only that file and takes its commands from the worker's isolate instead
   // of stdin.
   final SendPort? worker = engineReplies;
-  final hostStdout = stdout;
+  _hostStdout ??= stdout;
   final engineHooks = <Object?>[];
   if (engineFile != null) {
     _declaring = {engineFile};
@@ -1264,7 +1279,7 @@ Future<void> _runWorker(
       // Only a full declaration knows the group's file positions. A
       // per-test engine may have filtered out every other test.
       final setup = group.setUpAll;
-      if (!_locate && setup != null && (engineFile == null || engineReportDeclarations)) {
+      if (setup != null && (engineFile == null || engineReportDeclarations)) {
         hookLocations.add({
           'file': file,
           'name': hookNames[setup],
@@ -1354,15 +1369,29 @@ Future<void> _runWorker(
 
   final failedSetups = <Group, String>{};
 
-  // Send hook boundaries straight to the coordinator even from a spawned
-  // engine. A blocked isolate cannot return a RESULT or BYE to its worker.
+  Future<void> sendHook(String type, Map<String, Object?> payload) async {
+    if (worker != null) {
+      final ack = ReceivePort();
+      try {
+        worker.send([type, payload, ack.sendPort]);
+        await ack.first;
+      } finally {
+        ack.close();
+      }
+      return;
+    }
+    await _writeHook(type, payload);
+  }
+
+  // Relay hook boundaries through the parent worker and wait for the flush
+  // ack before running the callback, so a bound stdout in user code cannot
+  // break hook reporting and a synchronously blocking hook is still announced.
   Future<bool> runHook(Test hook, List<Group> path, String file, {required bool setup}) async {
     // test_api gives scaffold tests a fixed 12 minutes. Use the group's
     // configured timeout independently of the test that triggered the hook.
     final limit = path.last.metadata.timeout.apply(const Duration(seconds: 30))?.inMilliseconds;
     final start = {'file': file, 'name': hookNames[hook] ?? hook.name, 'setup': setup, 'timeoutMs': limit};
-    hostStdout.writeln('${protocolPrefix}HOOK_START ${jsonEncode(start)}');
-    await hostStdout.flush();
+    await sendHook('HOOK_START', start);
     final output = StringBuffer();
     final errors = _currentErrors = <String>[];
     final startUs = developer.Timeline.now;
@@ -1379,8 +1408,7 @@ Future<void> _runWorker(
       'errors': errors,
       if (output.isNotEmpty && (errors.isNotEmpty || _profiling)) 'output': output.toString(),
     };
-    hostStdout.writeln('${protocolPrefix}HOOK_DONE ${jsonEncode(done)}');
-    await hostStdout.flush();
+    await sendHook('HOOK_DONE', done);
     return errors.isEmpty;
   }
 
