@@ -128,6 +128,28 @@ void main() {
       });
     }
 
+    test('reruns once when each new name is reported after the following run', () async {
+      int run = 0;
+      final watch = _Watch({
+        'unique': (it) {
+          run++;
+          final path = 'out_$run';
+          it.read('input.txt');
+          it.read(path);
+          it.writeUnseen(path, '');
+          if (run > 1) {
+            final previous = it.pathOf('out_${run - 1}');
+            it.afterRun = () => it.reruns.add(previous, isStructural: true);
+          }
+        },
+      });
+      // Start a second run before the first output is reported.
+      watch.duringNextRun('unique', () => watch.change('input.txt', '2'));
+      // One rerun for the input change and one for out_1.
+      expect(await watch.start({'input.txt': '1'}), {'unique': 2});
+      expect(watch.skipped, {'unique': 'out_2'});
+    });
+
     test('also when another test writes it', () async {
       final watch = _Watch({
         'a': (it) => it
@@ -418,6 +440,7 @@ class _Watch extends ReadFiles {
   bool _isDeclaring = false;
   String _running = '';
   final Map<String, void Function()> _duringNextRun = {};
+  void Function()? afterRun;
   int _unique = 0;
 
   /// How often new workers declared the tests.
@@ -560,9 +583,9 @@ class _Watch extends ReadFiles {
   });
 
   /// The workers: run the tests of [files], one after the other.
-  Future<void> _run(Set<String> files) {
+  Future<void> _run(Set<String> files) async {
     passTime(const Duration(milliseconds: 100));
-    return reruns.run(
+    await reruns.run(
       () async {
         for (final test in files.map(_nameOf)) {
           _running = test;
@@ -585,6 +608,8 @@ class _Watch extends ReadFiles {
       },
       onChange: reruns.add,
     );
+    afterRun?.call();
+    afterRun = null;
   }
 
   @override

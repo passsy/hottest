@@ -42,6 +42,7 @@ class ReadReruns {
 
   final DateTime _sessionStart;
   DateTime _runStart;
+  DateTime? _previousRunStart;
 
   /// Null until the first run ended.
   DateTime? _runEnd;
@@ -177,12 +178,13 @@ class ReadReruns {
       return body();
     }
     _isRunning = true;
-    _runStart = now();
     // Keep the startup declaration window for the first run, which follows
     // [declare] outside of this call.
     if (_runEnd != null) {
+      _previousRunStart = _runStart;
       windows.beginRun();
     }
+    _runStart = now();
     try {
       return await body();
     } finally {
@@ -384,16 +386,16 @@ class ReadReruns {
     ];
   }
 
-  /// Notes the content of read files that existed untouched since before the
-  /// run started, so future no-op rewrites are ignored without swallowing
-  /// events from this run that are still in flight.
+  /// Records existing files and their content to ignore no-op rewrites.
+  /// A creation event can arrive after the next run. Until then, keep the
+  /// file new so a different name in the same directory counts as a repeat.
   void _rememberUntouched() {
     for (final (kind, path) in reads.paths) {
       if (kind != ReadKind.path || _changes.containsKey(path) || _digests.containsKey(path)) {
         continue;
       }
       final changedAt = _changedAt(path);
-      if (changedAt == null || !changedAt.isBefore(_runStart)) {
+      if (changedAt == null || !changedAt.isBefore(_previousRunStart ?? _runStart)) {
         continue;
       }
       _older.add(path);
