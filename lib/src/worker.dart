@@ -120,7 +120,6 @@ final Map<String, String> _notDeclared = {};
 /// The files of [_notDeclared] that declared alone in a fresh engine or
 /// isolate, with the tests it declared. Their tests always run in one.
 final Map<String, List<Object?>> _engineTests = {};
-final _engineHooks = <Object?>[];
 
 /// The files whose main threw alone in a fresh engine or isolate too, with
 /// the error. Like `flutter test`, the host reports each as a failed test.
@@ -1022,6 +1021,8 @@ Future<void> _runWorker(
   // only that file and takes its commands from the worker's isolate instead
   // of stdin.
   final SendPort? worker = engineReplies;
+  final hostStdout = stdout;
+  final engineHooks = <Object?>[];
   if (engineFile != null) {
     _declaring = {engineFile};
     // Not through the worker, which waits for the result of the test. A test can
@@ -1186,7 +1187,7 @@ Future<void> _runWorker(
           _undeclarable[file] = threw;
         } else {
           _engineTests[file] = declaring.declared['tests']! as List<Object?>;
-          if (_locate) _engineHooks.addAll(declaring.declared['hooks']! as List<Object?>);
+          engineHooks.addAll(declaring.declared['hooks']! as List<Object?>);
         }
       } on Object catch (engineError, stack) {
         if (_isolateFonts) {
@@ -1215,27 +1216,29 @@ Future<void> _runWorker(
   // A group belongs to one parent, so each file gets a root of its own, once.
   final rootOf = <Group, Group>{};
   final hookNames = <Test, String>{};
-  final setupRanges = <Group, (int, int)>{};
   final hookLocations = <Map<String, Object?>>[];
   Suite build() {
     final suite = Suite(Group.root(const []), SuitePlatform(Runtime.vm));
     tests.clear();
     testsOfFile.clear();
     hookNames.clear();
-    setupRanges.clear();
     hookLocations.clear();
     final occurrences = <(String, String), int>{};
     void collect(Group group, List<Group> parents) {
       final groups = [...parents, group];
-      final first = tests.length;
+      final file = _fileOf(groups);
+      final first = testsOfFile[file]?.length ?? 0;
       // Distinguish sibling groups with the same description, even when
       // per-test isolation filters out the other groups' test bodies.
       for (final hook in [group.setUpAll, group.tearDownAll]) {
-        if (hook == null) continue;
-        final file = _fileOf(groups)!;
-        final number = occurrences.update((file, hook.name), (n) => n + 1, ifAbsent: () => 1);
+        if (hook == null) {
+          continue;
+        }
+        final number = occurrences.update((file!, hook.name), (n) => n + 1, ifAbsent: () => 1);
         final name = hookNames[hook] = number == 1 ? hook.name : '${hook.name} #$number';
-        if (_locate) hookLocations.add({'file': file, 'name': name, ..._location(hook, file)});
+        if (_locate) {
+          hookLocations.add({'file': file, 'name': name, ..._location(hook, file)});
+        }
       }
       for (final entry in group.entries) {
         if (entry is Group) {
@@ -1258,9 +1261,16 @@ Future<void> _runWorker(
         (testsOfFile[file ?? ''] ??= []).add(tests.length);
         tests.add((test: entry, groups: groups, name: '$file ${entry.name}'));
       }
-      // A file engine declares just one file, so these are file positions.
-      if (engineFile != null && !_isolatePerTest && group.setUpAll != null) {
-        setupRanges[group] = (first, tests.length);
+      // Only a full declaration knows the group's file positions. A
+      // per-test engine may have filtered out every other test.
+      final setup = group.setUpAll;
+      if (!_locate && setup != null && (engineFile == null || engineReportDeclarations)) {
+        hookLocations.add({
+          'file': file,
+          'name': hookNames[setup],
+          'first': first,
+          'end': testsOfFile[file]?.length ?? first,
+        });
       }
     }
 
@@ -1278,7 +1288,7 @@ Future<void> _runWorker(
     }
     _notDeclared.clear();
     _engineTests.clear();
-    _engineHooks.clear();
+    engineHooks.clear();
     _undeclarable.clear();
     _fileGroups.clear();
     _filePaths.clear();
@@ -1350,30 +1360,15 @@ Future<void> _runWorker(
     // test_api gives scaffold tests a fixed 12 minutes. Use the group's
     // configured timeout independently of the test that triggered the hook.
     final limit = path.last.metadata.timeout.apply(const Duration(seconds: 30))?.inMilliseconds;
-    final start = {
-      'file': file,
-      'name': hookNames[hook] ?? hook.name,
-      'setup': setup,
-      'timeoutMs': limit,
-      if (setup && setupRanges.containsKey(path.last)) ...{
-        'first': setupRanges[path.last]!.$1,
-        'end': setupRanges[path.last]!.$2,
-      },
-    };
-    stdout.writeln('${protocolPrefix}HOOK_START ${jsonEncode(start)}');
-    await stdout.flush();
+    final start = {'file': file, 'name': hookNames[hook] ?? hook.name, 'setup': setup, 'timeoutMs': limit};
+    hostStdout.writeln('${protocolPrefix}HOOK_START ${jsonEncode(start)}');
+    await hostStdout.flush();
     final output = StringBuffer();
     final errors = _currentErrors = <String>[];
     final startUs = developer.Timeline.now;
-    final running = runLive(hook, path, output);
-    errors.addAll(
-      await (limit == null
-          ? running
-          : running.timeout(
-              Duration(milliseconds: limit),
-              onTimeout: () => ['${setup ? 'setUpAll' : 'tearDownAll'} timed out after ${limit}ms'],
-            )),
-    );
+    // The coordinator owns the deadline. A local Future.timeout would
+    // leave the callback running alongside the next group in this engine.
+    errors.addAll(await runLive(hook, path, output));
     // The binding can report an error just after the live test ends.
     await Future<void>.delayed(Duration.zero);
     _currentErrors = null;
@@ -1384,8 +1379,8 @@ Future<void> _runWorker(
       'errors': errors,
       if (output.isNotEmpty && (errors.isNotEmpty || _profiling)) 'output': output.toString(),
     };
-    stdout.writeln('${protocolPrefix}HOOK_DONE ${jsonEncode(done)}');
-    await stdout.flush();
+    hostStdout.writeln('${protocolPrefix}HOOK_DONE ${jsonEncode(done)}');
+    await hostStdout.flush();
     return errors.isEmpty;
   }
 
@@ -1440,7 +1435,7 @@ Future<void> _runWorker(
     }
     send('READY', {
       'pid': pid,
-      if (_locate) 'hooks': [...hookLocations, ..._engineHooks],
+      'hooks': [...hookLocations, ...engineHooks],
       'tests': [
         for (final t in tests)
           {
@@ -1541,11 +1536,7 @@ Future<void> _runWorker(
     }
     await leaveGroupsTo(common);
 
-    String? blockedBy;
-    for (final group in groups) {
-      blockedBy = failedSetups[group];
-      if (blockedBy != null) break;
-    }
+    var blockedBy = groups.map((group) => failedSetups[group]).whereType<String>().firstOrNull;
     _initialSettings ??= flutterSettings?.call();
     _watchFonts();
     final setUpAllWatch = Stopwatch();

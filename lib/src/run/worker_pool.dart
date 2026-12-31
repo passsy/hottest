@@ -18,7 +18,7 @@ import 'package:hottest/src/report/console.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/history.dart';
-import 'package:hottest/src/run/hooks.dart';
+import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/run_limited.dart';
@@ -119,6 +119,7 @@ class WorkerPool {
   List<String> get _names => [for (final it in declarations) it.name];
 
   final hooks = HookResults();
+  final _setupRanges = SetupRanges();
   final HookLocations hookLocations = {};
 
   /// The tests by name with where they are declared, see [_locate].
@@ -186,8 +187,10 @@ class WorkerPool {
   /// tests of a file follow each other. A file several workers declared
   /// counts once.
   List<Declaration> _merge(List<Declared> declared) {
+    _setupRanges.clear();
     final byFile = <String, List<Declaration>>{};
     for (final it in declared) {
+      _setupRanges.addAll(it.setupRanges);
       final ofWorker = <String, List<Declaration>>{};
       for (final declaration in it.tests) {
         (ofWorker[declaration.file] ??= []).add(declaration);
@@ -297,7 +300,8 @@ class WorkerPool {
   Future<Worker> _spawn({Set<String> shard = const {}}) async {
     final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard);
     worker.hooks = hooks;
-    if (timelineClock case final clock?) {
+    final clock = timelineClock;
+    if (clock != null) {
       worker.onHook = (hook, elapsed, failed) {
         final end = clock.elapsedMicroseconds;
         timeline.add(
@@ -874,8 +878,8 @@ class WorkerPool {
           var nextResult = 0;
           final pending = [
             for (final index in batch)
-              if (blockedAfterExit[index] case final setup?)
-                Future.value(TestResult(0, const [], null, blockedBy: setup))
+              if (blockedAfterExit.containsKey(index))
+                Future.value(TestResult(0, const [], null, blockedBy: blockedAfterExit[index]))
               else
                 running[nextResult++],
           ];
@@ -895,7 +899,9 @@ class WorkerPool {
               void started() {
                 // In file isolation a later group can have expensive setup
                 // too. Estimate its other tests from the body alone.
-                if (isolation == Isolation.file) roundTrip.reset();
+                if (isolation == Isolation.file) {
+                  roundTrip.reset();
+                }
                 spanStartUs = timelineClock?.elapsedMicroseconds;
                 progress.started(worker.id, file, name, expected: expected(index));
               }
@@ -939,10 +945,10 @@ class WorkerPool {
               final crashed = !hung && worker.hasExited && result.infraFailure && result.blockedBy == null;
               // A replacement worker must not attempt the same blocking setup
               // once per remaining test. Unrelated groups still run normally.
-              if (result.blockedBy != null && (hung || worker.hasExited) && worker.setupRange != null) {
-                final range = worker.setupRange!;
+              final range = _setupRanges[(file, result.blockedBy)];
+              if (range != null && (hung || worker.hasExited || result.infraFailure)) {
                 final offset = _firstOfFile[file]!;
-                for (var position = range.first; position < range.end; position++) {
+                for (var position = range.first; position < min(range.end, _countOfFile[file]!); position++) {
                   blockedAfterExit[offset + position] = result.blockedBy!;
                 }
               }
@@ -968,13 +974,10 @@ class WorkerPool {
               }
               final setup = blocked[file]?[index];
               if (setup != null && result.blockedBy == null && !result.infraFailure) {
-                final hook = hooks.get(file, setup, setup: true);
-                if (!hook.flaky) {
-                  hook.flaky = true;
-                  progress.message('⚠ $file "$setup" passed on recheck (flaky)');
-                }
+                hooks.get(file, setup, setup: true).flaky = true;
               }
-              if (spanStartUs case final start? when spanEndUs != null) {
+              final start = spanStartUs;
+              if (start != null && spanEndUs != null) {
                 Map<String, Object>? schedule;
                 if (decision != null) {
                   final estimate = expectedMs(index);
@@ -1047,10 +1050,11 @@ class WorkerPool {
             windows?.endFile(batchFile);
           }
           final deferred = blocked[batchFile];
-          if (deferred != null &&
+          final finishedFile =
               batch.last == byFile[batchFile]!.last &&
-              (deferred.containsKey(batch.last) || results.containsKey(batch.last)) &&
-              retryingSetup.add(batchFile)) {
+              (deferred?.containsKey(batch.last) == true || results.containsKey(batch.last));
+          if (deferred != null && finishedFile && !retryingSetup.contains(batchFile)) {
+            retryingSetup.add(batchFile);
             scheduler.giveBack(deferred.keys.toList());
             if (!hung && !worker.hasExited && !worker.isKilled) {
               await closeFileEngine(slot);
@@ -1297,7 +1301,16 @@ class WorkerPool {
             return await worker.waitForPhase(
               running,
               hardLimit(declarations[index].timeoutMs, maxLimit: rerunLimit(_historyTimingMs(index))),
-              (limit) => TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log, infraFailure: true),
+              (limit) {
+                final hook = worker.recordHookTimeout();
+                return TestResult(
+                  limit.inMilliseconds,
+                  hook == null ? [hungMessage(limit)] : hook.errors.toList(),
+                  worker.log,
+                  recheckSetup: hook?.setup == true,
+                  infraFailure: true,
+                );
+              },
             );
           } finally {
             windows?.endFile(file);
@@ -1324,6 +1337,16 @@ class WorkerPool {
             differingSettings: differingSettings,
           );
           final (file, name) = (declarations[index].file, declarations[index].testName);
+          if (retry.recheckSetup && failureLog == null) {
+            progress.message(
+              [
+                '$file "$name" could not run again',
+                ...retry.errors,
+                if (retry.output?.isNotEmpty == true) retry.output!,
+              ].join('\n'),
+            );
+            return;
+          }
           progress.rechecked(
             file,
             name,
@@ -1669,6 +1692,10 @@ class WorkerPool {
       // Under per-test isolation every test pays its own setUpAll; under file
       // isolation setUpAll runs once per file and worker.
       final ms = result.ms + (_options.isolatePerTest ? result.setUpAllMs : 0);
+      if (result.blockedBy != null) {
+        (failedMs[file] ??= {})[position] = null;
+        continue;
+      }
       if (result.outcome == TestOutcome.failed) {
         (failedMs[file] ??= {})[position] = result.infraFailure ? null : max(0, ms);
         continue;

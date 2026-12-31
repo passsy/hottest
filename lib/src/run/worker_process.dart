@@ -13,7 +13,7 @@ import 'package:hottest/src/project/sdk.dart';
 import 'package:hottest/src/project/test_assets.dart';
 import 'package:hottest/src/project/test_files.dart';
 import 'package:hottest/src/run/file_reads.dart';
-import 'package:hottest/src/run/hooks.dart';
+import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/import_graph.dart';
 import 'package:hottest/src/run/process_tree.dart';
 import 'package:hottest/src/run/result.dart';
@@ -33,7 +33,7 @@ typedef TearDownCrash = ({String file, int exitCode, String log});
 final List<TearDownCrash> tearDownCrashes = [];
 
 class Worker {
-  Worker._(this.id, this._process, Set<String>? files, {bool customProfilePeriod = false})
+  Worker._(this.id, this._process, Set<String>? files, this._isolatePerTest, {bool customProfilePeriod = false})
     : _hasCustomProfilePeriod = customProfilePeriod {
     _running.add(this);
     if (_quitting) {
@@ -86,6 +86,7 @@ class Worker {
       if (tearingDown != null) {
         tearDownCrashes.add((file: tearingDown, exitCode: code, log: _log.toString()));
       }
+      progress?.stopped(id);
       if (_tearingDown case final file?) {
         windows?.endFile(file);
       }
@@ -166,7 +167,7 @@ class Worker {
           ..._tagEnvironment(options),
         },
       );
-      return Worker._(id, process, files, customProfilePeriod: customProfilePeriod);
+      return Worker._(id, process, files, options.isolatePerTest, customProfilePeriod: customProfilePeriod);
     }
     final flutterDartFlags = [
       if (profileDirectory != null && !customProfilePeriod) '--profile_period=$profilePeriod',
@@ -210,10 +211,11 @@ class Worker {
         ..._tagEnvironment(options),
       },
     );
-    return Worker._(id, process, files, customProfilePeriod: customProfilePeriod);
+    return Worker._(id, process, files, options.isolatePerTest, customProfilePeriod: customProfilePeriod);
   }
 
   final WorkerId id;
+  final bool _isolatePerTest;
   final Process _process;
 
   int? get samplingPid => hasExited ? null : _vmPid ?? (Platform.isWindows ? null : _process.pid);
@@ -242,18 +244,28 @@ class Worker {
   bool get isKilled => _killed;
   bool _killed = false;
 
+  /// Shared across workers for one run. Diagnostic rechecks stay separate.
   HookResults hooks = HookResults();
+
+  /// Records each invocation separately on the timeline.
   void Function(HookResult hook, Duration elapsed, bool failed)? onHook;
   HookResult? _hook;
-  // Which tests must stay blocked even if setup kills the whole worker.
-  ({int first, int end})? setupRange;
+  HookResult? _recheckFailure;
+
+  void _endHook() {
+    _hook = null;
+    _hookLimit = null;
+    progress?.stopped(id);
+    _phaseChanged?.call();
+  }
+
   Duration? _hookLimit;
   final _hookWatch = Stopwatch();
   void Function()? _phaseChanged;
   Progress? progress;
 
-  // A test, a group hook and closing an engine each have their own budget.
-  // A hook can start while waiting for either a RESULT or an engine to exit.
+  /// A test, a group hook and closing an engine each have their own budget.
+  /// A hook can start while waiting for either a RESULT or an engine to exit.
   Future<T> waitForPhase<T>(
     Future<T> result,
     Duration? limit,
@@ -264,10 +276,14 @@ class Worker {
     unawaited(
       result.then(
         (value) {
-          if (!done.isCompleted) done.complete(value);
+          if (!done.isCompleted) {
+            done.complete(value);
+          }
         },
         onError: (Object error, StackTrace stack) {
-          if (!done.isCompleted) done.completeError(error, stack);
+          if (!done.isCompleted) {
+            done.completeError(error, stack);
+          }
         },
       ),
     );
@@ -276,14 +292,20 @@ class Worker {
       timer?.cancel();
       final hook = _hook;
       if (hook != null) {
-        progress?.busy(id, hook.file, hook.name);
+        if (isRechecking) {
+          progress?.busy(id, hook.file, hook.name);
+        } else {
+          progress?.started(id, hook.file, hook.name, expected: Duration.zero);
+        }
       } else {
         resume?.call();
       }
       final budget = hook != null ? _hookLimit : limit;
       if (budget != null) {
         timer = Timer(budget, () {
-          if (!done.isCompleted) done.complete(Future.sync(() => onTimeout(budget)));
+          if (!done.isCompleted) {
+            done.complete(Future.sync(() => onTimeout(budget)));
+          }
         });
       }
     }
@@ -301,16 +323,22 @@ class Worker {
   /// A timeout during setup blocks the pending test. During teardown it
   /// belongs to the previous group and the pending test still needs to run.
   HookResult? recordHookTimeout() {
-    if (_killed || _quitting || _exited) return null;
+    if (_killed || _quitting || _exited) {
+      return null;
+    }
     final hook = _hook;
     if (hook != null) {
       hook.duration += _hookWatch.elapsed;
-      if (!isRechecking) onHook?.call(hook, _hookWatch.elapsed, true);
+      if (!isRechecking) {
+        onHook?.call(hook, _hookWatch.elapsed, true);
+      }
       hook.errors.add(hook.setup ? 'setUpAll timed out' : 'tearDownAll timed out');
       return hook;
     }
     final file = _tearingDown;
-    if (file == null || isRechecking) return null;
+    if (file == null || isRechecking) {
+      return null;
+    }
     return hooks.get(file, '(tearDownAll)', setup: false)..errors.add('tearDownAll timed out');
   }
 
@@ -462,8 +490,14 @@ class Worker {
       case 'READY':
         final map = payload as Map;
         _vmPid = map['pid'] as int?;
+        final ranges = SetupRanges();
         for (final hook in ((map['hooks'] as List?) ?? const []).cast<Map<String, dynamic>>()) {
-          hookLocations[(hook['file'] as String, hook['name'] as String)] = (
+          final key = (hook['file'] as String, hook['name'] as String);
+          if (hook['first'] != null) {
+            ranges[key] = (first: hook['first'] as int, end: hook['end'] as int);
+            continue;
+          }
+          hookLocations[key] = (
             url: hook['url'] as String?,
             line: hook['line'] as int?,
             column: hook['column'] as int?,
@@ -482,6 +516,7 @@ class Worker {
         ];
         final declared = (
           tests: declarations,
+          setupRanges: ranges,
           undeclarable: ((map['undeclarable'] as Map?) ?? const {}).cast<String, String>(),
         );
         final redeclared = _redeclared;
@@ -500,19 +535,22 @@ class Worker {
         final file = map['file'] as String;
         final name = map['name'] as String;
         final setup = map['setup'] == true;
-        setupRange = switch (map) {
-          {'first': final int first, 'end': final int end} => (first: first, end: end),
-          _ => null,
-        };
         _hook = isRechecking ? HookResult(file, name, setup: setup) : hooks.get(file, name, setup: setup);
-        _hookLimit = hardLimit(map['timeoutMs'] as int?) ?? const Duration(seconds: 60);
+        final timeout = map['timeoutMs'] as int?;
+        _hookLimit = switch (timeout) {
+          final int ms => Duration(milliseconds: ms),
+          null when _isolatePerTest => null,
+          null => rerunLimit(null),
+        };
         _hookWatch
           ..reset()
           ..start();
         _phaseChanged?.call();
       case 'HOOK_DONE':
         final hook = _hook;
-        if (hook == null) break;
+        if (hook == null) {
+          break;
+        }
         final map = payload as Map;
         final start = map['startUs'] as int;
         final end = map['endUs'] as int;
@@ -520,19 +558,47 @@ class Worker {
         final errors = (map['errors'] as List).cast<String>();
         hook.duration += elapsed;
         hook.errors.addAll(errors);
-        if (!isRechecking) onHook?.call(hook, elapsed, errors.isNotEmpty);
-        if (map['output'] case final String output) hook.output.write(output);
+        if (!isRechecking) {
+          onHook?.call(hook, elapsed, errors.isNotEmpty);
+        }
+        final output = map['output'] as String?;
+        if (output != null) {
+          hook.output.write(output);
+        }
         if (profileDirectory != null) {
           (_openFileSlice?.children ?? _slices).add(
             PerfettoSlice(name: hook.name, startNs: start * 1000, endNs: end * 1000),
           );
         }
-        _hook = null;
-        setupRange = null;
-        progress?.stopped(id);
-        _phaseChanged?.call();
+        if (isRechecking && hook.setup && hook.failed) {
+          _recheckFailure = hook;
+        }
+        _endHook();
       case 'RESULT':
         final map = payload as Map;
+        // An engine can die without taking down its host process. The
+        // missing HOOK_DONE must not leave the next test on this deadline.
+        final interrupted = _hook;
+        if (interrupted != null) {
+          interrupted.duration += _hookWatch.elapsed;
+          interrupted.errors.add('engine ended during ${interrupted.name}');
+          if (interrupted.setup) {
+            map['blockedBy'] = interrupted.name;
+            if (isRechecking) {
+              _recheckFailure = interrupted;
+            }
+          }
+          _endHook();
+        }
+        final recheck = _recheckFailure;
+        _recheckFailure = null;
+        if (recheck != null) {
+          map['errors'] = ['${recheck.name} failed on recheck', ...recheck.errors];
+          map['recheckSetup'] = true;
+          map['output'] = recheck.output.toString();
+          map['ms'] = recheck.duration.inMilliseconds;
+          map.remove('blockedBy');
+        }
         if (profileDirectory != null && map['startUs'] is int && map['endUs'] is int) {
           final startNs = (map['startUs']! as int) * 1000;
           final endNs = (map['endUs']! as int) * 1000;
@@ -553,6 +619,7 @@ class Worker {
             (map['errors'] as List).cast<String>(),
             map['output'] as String?,
             skipped: map['skipped'] == true,
+            recheckSetup: map['recheckSetup'] == true,
             blockedBy: map['blockedBy'] as String?,
             ranAlone: map['ranAlone'] == true,
             infraFailure: map['infraFailure'] == true,
@@ -602,6 +669,9 @@ class Worker {
         final file = _tearingDown = (payload as Map)['file'] as String;
         windows?.startFile(file);
       case 'TORN_DOWN':
+        if (_hook?.setup == false) {
+          _endHook();
+        }
         if (_tearingDown case final file?) {
           windows?.endFile(file);
         }

@@ -272,9 +272,7 @@ void main() {
       for (final status in ['failed again', 'flaky', 'passed alone', 'skipped on recheck']) {
         view.rechecked('a_test.dart', 'one', status: status, took: Duration.zero, flaky: status == 'flaky');
       }
-      view
-        ..rechecked('a_test.dart', 'one', status: 'tearDownAll timed out', flaky: false)
-        ..done();
+      view.done();
     }
 
     test('the short log marks only flaky tests with a warning', () async {
@@ -284,7 +282,6 @@ void main() {
         '⚠ a_test.dart "one" flaky (0ms)',
         '✗ a_test.dart "one" passed alone (0ms)',
         '✗ a_test.dart "one" skipped on recheck (0ms)',
-        '✗ a_test.dart "one" tearDownAll timed out',
       ]);
     });
 
@@ -295,7 +292,6 @@ void main() {
       expect(text, contains('⚠ flaky a_test.dart "one" (0ms)'));
       expect(text, contains('✗ a_test.dart "one" (passed alone, 0ms)'));
       expect(text, contains('✗ a_test.dart "one" (skipped on recheck, 0ms)'));
-      expect(text, contains('✗ a_test.dart "one" (tearDownAll timed out)'));
     });
 
     test('--watch with the long log prints rerun errors even with a log file', () async {

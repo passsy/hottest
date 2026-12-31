@@ -43,13 +43,12 @@ abstract interface class Progress {
   });
 
   /// Prints what became of a test after it [finished], above the live view
-  /// with the path of its [failureLog]: a recheck, or a tearDownAll that timed
-  /// out. [errors] say why it failed again.
+  /// with the path of its [failureLog]. [errors] say why it failed again.
   void rechecked(
     String file,
     String name, {
     required String status,
-    Duration? took,
+    required Duration took,
     required bool flaky,
     List<String> errors = const [],
     String? failureLog,
@@ -308,7 +307,7 @@ class LogProgress implements Progress {
     String file,
     String name, {
     required String status,
-    Duration? took,
+    required Duration took,
     required bool flaky,
     List<String> errors = const [],
     String? failureLog,
@@ -469,7 +468,7 @@ class ShortLogProgress extends LogProgress {
     String file,
     String name, {
     required String status,
-    Duration? took,
+    required Duration took,
     required bool flaky,
     List<String> errors = const [],
     String? failureLog,
@@ -483,7 +482,7 @@ class ShortLogProgress extends LogProgress {
     }
     final line = lineInFile(file, errors);
     final test = '$file${line == null ? '' : ':$line'} ${quoteTestName(name)}';
-    final duration = took == null ? '' : ' (${formatDuration(took)})';
+    final duration = ' (${formatDuration(took)})';
     message('${flaky ? '⚠' : '✗'} $test $status$duration');
     if (printsErrors) {
       printErrors(errors);
@@ -823,15 +822,15 @@ class LiveProgress implements Progress {
     String file,
     String name, {
     required String status,
-    Duration? took,
+    required Duration took,
     required bool flaky,
     List<String> errors = const [],
     String? failureLog,
     int occurrence = 0,
   }) {
     final badge = flaky ? '$_yellow⚠ $status$_reset' : '$_red✗$_reset';
-    final details = [if (!flaky) status, if (took != null) formatDuration(took)];
-    final detail = details.isEmpty ? '' : ' $_dim(${details.join(', ')})$_reset';
+    final details = [if (!flaky) status, formatDuration(took)];
+    final detail = ' $_dim(${details.join(', ')})$_reset';
     final header = '$badge $_dim$file$_reset ${quoteTestName(name)}$detail';
     message(failureLog == null ? header : '$header\n  $_dim$failureLog$_reset');
   }

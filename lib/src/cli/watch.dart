@@ -798,9 +798,13 @@ Future<({String? filter, bool restart})> _watchSession(
     final ran = {for (final index in results.keys) keys[index]};
     final ranFiles = {for (final index in results.keys) pool.declarations[index].file};
     final suiteHooks = pool.hooks.take();
-    final failures = suiteHooks.where((h) => h.failed).toList();
-    ranFiles.forEach(failureLogs.clearHookFailures);
-    reportHookFailures(failures, pool.declarations, results, failureLogs: failureLogs);
+    final reported = suiteHooks.where((h) => h.preventsReuse).toList();
+    final failures = reported.where((h) => h.failed).toList();
+    final flakyHooks = reported.length - failures.length;
+    for (final file in ranFiles) {
+      failureLogs.clearHookFailures(file);
+    }
+    reportHookFailures(reported, pool.declarations, results, failureLogs: failureLogs);
     final crashedTearDowns = reportTearDownCrashes(failureLogs: failureLogs);
     for (final file in ranFiles) {
       if (!crashedTearDowns.contains(file)) {
@@ -811,12 +815,7 @@ Future<({String? filter, bool restart})> _watchSession(
       saved!.finish(
         declarations: pool.declarations,
         results: results,
-        uncertain: {
-          ...broken.keys,
-          ...pool.undeclarable.keys,
-          ...suiteHooks.where((h) => h.failed || h.flaky).map((h) => h.file),
-          ...crashedTearDowns,
-        },
+        uncertain: {...broken.keys, ...pool.undeclarable.keys, ...reported.map((h) => h.file), ...crashedTearDowns},
         reads: reads,
         graph: graph,
         reused: reused,
@@ -829,7 +828,7 @@ Future<({String? filter, bool restart})> _watchSession(
       passed: results.length + failures.length - failed - flaky - skipped,
       failed: failed,
       skipped: skipped,
-      flaky: flaky,
+      flaky: flaky + flakyHooks,
       took: stopwatch.elapsed,
       workers: pool.workersUsed,
       color: isInteractiveTerminal(),

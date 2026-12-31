@@ -9,7 +9,12 @@ class HookResult {
   final output = StringBuffer();
   Duration duration = Duration.zero;
 
+  /// A fresh engine recovered after a failed setup in file isolation.
   bool flaky = false;
+
+  /// A failed or recovered hook prevents reuse on the next run.
+  bool get preventsReuse => failed || flaky;
+
   bool get failed => errors.isNotEmpty && !flaky;
 }
 
@@ -20,6 +25,7 @@ class HookResults {
   HookResult get(String file, String name, {required bool setup}) =>
       _hooks.putIfAbsent((file, name), () => HookResult(file, name, setup: setup));
 
+  /// Return the completed run and reset the pool for the next watch cycle.
   List<HookResult> take() {
     final hooks = _hooks.values.toList();
     _hooks.clear();

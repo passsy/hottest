@@ -350,11 +350,23 @@ Result: ✗ 1 failed  ✓ 95 passed  in 1.8s, now running the failed test alone 
 ✗ 1 failed  ✓ 95 passed  in 1.9s on 8 workers
 ```
 
-Hottest shows `setUpAll` and `tearDownAll` under their group names in the live view and timeline. Each gets the group's timeout (30 seconds by default) and its own duration. A slow setup no longer adds to the first test's time.
+Hottest shows `setUpAll` and `tearDownAll` under their group names in the live view and timeline.
+Each hook has its own duration and uses the group's timeout (30 seconds by default).
+A slow setup no longer adds to the first test's time.
+With `Timeout.none`, file isolation still has a safety limit for stalled workers.
 
-- If `setUpAll` fails or times out, the group's tests cannot run. With file isolation, hottest retries them together in a fresh engine or isolate after the file finishes. If setup still fails, the report lists the blocked tests as skipped and names the failed hook. Unaffected siblings can run.
-- If `tearDownAll` fails or times out, the run fails and completed test results stand.
-- JSON reports mark passing hooks as hidden. JUnit includes their time in the suite and lists only failed or flaky hooks as test cases. With `--isolation=test`, repeated runs of a group's hook share one entry with their combined time.
+- If `setUpAll` throws, the group's tests cannot run.
+  With file isolation, hottest retries them together once in a fresh engine or isolate after the file finishes.
+  If setup recovers, hottest reports it as flaky and shows the original error.
+  If setup still fails, the report lists the blocked tests as skipped and names the failed hook.
+- If `tearDownAll` fails, the run fails and completed test results stand.
+- If a hook times out, hottest stops the worker.
+  A timed-out setup blocks the rest of its group without another attempt.
+  Cleanup in the stopped worker cannot be guaranteed.
+  Unaffected siblings can still run.
+- JSON reports mark passing hooks as hidden.
+  JUnit includes their time in the suite and lists only failed or flaky hooks as test cases.
+  With `--isolation=test`, repeated runs of a group's hook share one entry with their combined time.
 
 Before failed tests run again alone, `Result:` counts only tests. `Result:` excludes files that fail to compile or declare their tests. Hottest reports those files at the end, or before the tests in `--watch`.
 

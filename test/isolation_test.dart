@@ -757,16 +757,145 @@ void main() {
     expect(stateSection, contains('DA:13,1'));
   });
 
-  test('a setup that exits its worker blocks the group once and leaves siblings runnable', () async {
-    const file = 'test/exit_setup_test.dart';
-    fixture.write(file, '''
+  test('a setUpAll that replaces stdout is not reported as timed out', () async {
+    fixture.write('test/stdout_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+class SilentStdout implements Stdout {
+  @override
+  Future<void> flush() async {}
+
+  @override
+  void writeln([Object? object = '']) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+base class Silent extends IOOverrides {
+  @override
+  Stdout get stdout => SilentStdout();
+}
+
+void main() {
+  setUpAll(() => IOOverrides.global = Silent());
+  test('one', () {});
+  test('two', () {});
+}
+''');
+    final run = await fixture.run(['--workers=1', 'test/stdout_test.dart']);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests.keys, ['one', 'two']);
+  });
+
+  test('a setup error during a recheck is shown alongside the original failure', () async {
+    fixture.write('test/recheck_setup_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() {
+    final marker = File('setup_ran');
+    if (marker.existsSync()) {
+      print('output of the second setUpAll');
+      throw StateError('port still in use');
+    }
+    marker.writeAsStringSync('');
+  });
+  test('fails', () => fail('body failed'));
+}
+''');
+    final run = await fixture.run(['--workers=1', 'test/recheck_setup_test.dart']);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.stdout, contains('body failed'));
+    expect(run.stdout, contains('port still in use'));
+    expect(run.stdout, contains('output of the second setUpAll'));
+  });
+
+  test('an interrupted setup cannot impose its deadline on a sibling', () async {
+    fixture.write('test/interrupted_test.dart', '''
+import 'dart:isolate';
+import 'package:test/test.dart';
+
+void main() {
+  group('interrupted', () {
+    setUpAll(() => Isolate.current.kill(priority: Isolate.immediate));
+    test('blocked', () {});
+  }, timeout: const Timeout(Duration(milliseconds: 300)));
+  test('sibling', () => Future<void>.delayed(const Duration(milliseconds: 600)));
+}
+''');
+    final run = await fixture.run(['--workers=1', 'test/interrupted_test.dart']);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.tests['interrupted (setUpAll)']?.result, 'failure', reason: run.combined);
+    expect(run.tests['sibling'], (result: 'success', skipped: false), reason: run.combined);
+  });
+
+  test('a synchronously blocked setup times out once for the group', () async {
+    fixture.write('test/blocking_test.dart', '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  group('blocked', () {
+    setUpAll(() {
+      File('attempts').writeAsStringSync('x', mode: FileMode.append);
+      sleep(const Duration(seconds: 3));
+    });
+    test('one', () {});
+    test('two', () {});
+  }, timeout: const Timeout(Duration(milliseconds: 300)));
+  test('after', () {});
+}
+''');
+    final run = await fixture.run(['--workers=1', '--isolation=test', 'test/blocking_test.dart']);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.stdout, contains('setUpAll timed out'));
+    expect(run.stdout, contains('2 tests not run'));
+    expect(run.tests['after'], (result: 'success', skipped: false));
+    expect(File('$projectRoot/attempts').readAsStringSync(), 'x');
+  });
+
+  test('a setUpAll that timed out cannot change a later sibling', () async {
+    fixture.write('test/late_setup_test.dart', '''
+import 'package:test/test.dart';
+
+var state = 'clean';
+
+void main() {
+  group('slow', () {
+    setUpAll(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      state = 'changed by the timed-out setUpAll';
+    });
+    test('blocked', () {});
+  }, timeout: const Timeout(Duration(milliseconds: 300)));
+  test('sibling', () async {
+    expect(state, 'clean');
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    expect(state, 'clean');
+  });
+}
+''');
+    final run = await fixture.run(['--workers=1', 'test/late_setup_test.dart']);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.tests['slow (setUpAll)']?.result, 'failure');
+    expect(run.tests['slow blocked']?.skipped, isTrue);
+    expect(run.tests['sibling'], (result: 'success', skipped: false), reason: run.combined);
+  });
+
+  for (final isolation in ['file', 'test']) {
+    test('a setup that exits its worker blocks its group once with --isolation=$isolation', () async {
+      final file = 'test/exit_setup_${isolation}_test.dart';
+      fixture.write(file, '''
 import 'dart:io';
 import 'package:test/test.dart';
 
 void main() {
   group('broken', () {
     setUpAll(() {
-      File('setup_runs').writeAsStringSync('x', mode: FileMode.append);
+      File('setup_runs_$isolation').writeAsStringSync('x', mode: FileMode.append);
       exit(3);
     });
     test('one', () {});
@@ -775,13 +904,59 @@ void main() {
   test('outside', () {});
 }
 ''');
-    final run = await runHottest(['--workers=1', file]);
-    expect(run.exitCode, 1, reason: run.combined);
-    expect(run.tests['broken (setUpAll)'], (result: 'failure', skipped: false));
-    expect(run.tests['broken one']?.skipped, isTrue);
-    expect(run.tests['broken two']?.skipped, isTrue);
-    expect(run.tests['outside'], (result: 'success', skipped: false));
-    expect(File('$projectRoot/setup_runs').readAsStringSync(), 'x');
+      final run = await runHottest(['--workers=1', '--isolation=$isolation', file]);
+      expect(run.exitCode, 1, reason: run.combined);
+      expect(run.tests['broken (setUpAll)'], (result: 'failure', skipped: false));
+      expect(run.tests['broken one']?.skipped, isTrue);
+      expect(run.tests['broken two']?.skipped, isTrue);
+      expect(run.tests['outside'], (result: 'success', skipped: false));
+      expect(File('$projectRoot/setup_runs_$isolation').readAsStringSync(), 'x');
+    });
+
+    test('same-named groups keep their hook results apart with --isolation=$isolation', () async {
+      fixture.write('test/same_name_test.dart', '''
+import 'package:test/test.dart';
+
+void main() {
+  group('same', () {
+    setUpAll(() {});
+    test('one', () {});
+  });
+  group('same', () {
+    setUpAll(() => fail('second setup fails'));
+    test('two', () {});
+  });
+  group('same', () {
+    setUpAll(() => fail('third setup fails'));
+    test('three', () {});
+  });
+}
+''');
+      final run = await fixture.run(['--workers=1', '--isolation=$isolation', 'test/same_name_test.dart']);
+      expect(run.tests['same one'], (result: 'success', skipped: false), reason: run.combined);
+      expect(run.tests['same (setUpAll) #2']?.result, 'failure', reason: run.combined);
+      expect(run.tests['same (setUpAll) #3']?.result, 'failure', reason: run.combined);
+    });
+  }
+
+  test('a setup in the second file preserves report order', () async {
+    fixture.write('test/order_a_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  test('first', () {});
+}
+''');
+    fixture.write('test/order_b_test.dart', '''
+import 'package:test/test.dart';
+void main() {
+  setUpAll(() {});
+  test('second', () {});
+}
+''');
+    const files = ['test/order_a_test.dart', 'test/order_b_test.dart'];
+    final run = await fixture.run(['--workers=1', ...files]);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.suites, orderedEquals(files));
   });
 
   test('rechecks a failed setUpAll together with its blocked tests only', () async {
@@ -791,7 +966,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 
 void main() {
-  final marker = File('setup_attempted');
+  final marker = File(r'${fixture.temp.resolveSymbolicLinksSync()}/setup_attempted');
   group('inside', () {
     var count = 0;
     setUpAll(() {
@@ -804,18 +979,25 @@ void main() {
     test('two', () => expect(++count, 2));
   });
   test('outside', () {
-    final log = File('sibling_runs');
+    final log = File(r'${fixture.temp.resolveSymbolicLinksSync()}/sibling_runs');
     log.writeAsStringSync('x', mode: FileMode.append);
   });
 }
 ''');
-    final run = await runHottest(['--workers=1', file]);
+    const args = ['--workers=1', '--skip-unchanged', file];
+    final run = await runHottest(args);
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.stdout, contains('"inside (setUpAll)"'), reason: run.combined);
     expect(run.stdout, contains('passed on recheck (flaky)'));
     expect(run.tests['inside one'], (result: 'success', skipped: false));
     expect(run.tests['inside two'], (result: 'success', skipped: false));
-    expect(File('$projectRoot/sibling_runs').readAsStringSync(), 'x');
+    expect(File('${fixture.temp.path}/sibling_runs').readAsStringSync(), 'x');
+    expect(run.stdout, contains('first setup failed'));
+    final next = await runHottest(args);
+    expect(next.exitCode, 0, reason: next.combined);
+    expect(File('${fixture.temp.path}/sibling_runs').readAsStringSync(), 'xx');
+    final cached = await runHottest(args);
+    expect(cached.stdout, contains('nothing to run'), reason: cached.combined);
   });
 
   for (final isolation in ['file', 'test']) {

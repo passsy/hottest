@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- `setUpAll` and `tearDownAll` now have their own timings, timeouts and failure reports. A failed setup blocks the group's tests. A failed cleanup leaves completed results intact.
-
+- `setUpAll` and `tearDownAll` now have their own timings, timeouts and failure reports ([#115](https://github.com/passsy/hottest/pull/115)).
+  A failed setup blocks the group's tests.
+  A failed cleanup leaves completed results intact.
+  Thanks to @akzarma for [#98](https://github.com/passsy/hottest/pull/98).
 - CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
 - Fixed `--skip-unchanged` missing file changes or test failures when paths use symlinks or different capitalization ([#94](https://github.com/passsy/hottest/issues/94)).
 - With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.

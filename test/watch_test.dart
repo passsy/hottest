@@ -14,6 +14,37 @@ import 'src/hottest_binary.dart';
 /// change hot reloads into the workers, the tests run again on the new code,
 /// and every rerun starts each file with fresh statics.
 void main() {
+  test('a fixed setUpAll leaves the summary and loses its log', () async {
+    final fixture = await Fixture.dart('hottest_watch_setup_');
+    addTearDown(fixture.dispose);
+    fixture
+      ..write('lib/a.dart', 'bool ready() => false;\n')
+      ..write('test/a_test.dart', '''
+import 'package:fixture/a.dart';
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() {
+    if (!ready()) throw StateError('broken');
+  });
+  test('a', () {});
+}
+''');
+    List<File> setUpLogs() => Directory(
+      '${fixture.root}/build/hottest/failures',
+    ).listSync().whereType<File>().where((file) => file.path.contains('__setUpAll_')).toList();
+
+    final watch = await fixture.watch(['--workers=1']);
+    expect(await watch.next('  done: '), contains('1 setUpAll failed'));
+    await watch.next('Watching ');
+    expect(setUpLogs(), hasLength(1), reason: watch.log);
+
+    fixture.write('lib/a.dart', 'bool ready() => true;\n');
+    expect(await watch.nextSummary(passed: 1), isNot(contains('setUpAll failed')));
+    expect(setUpLogs(), isEmpty, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('in a pipe, a run is short and ends with what changed', () async {
     final fixture = await Fixture.dart('hottest_watch_log_');
     addTearDown(fixture.dispose);

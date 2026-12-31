@@ -210,15 +210,21 @@ class FailureLogs {
 
   /// Writes a hook failure log for [testFile] and returns its display
   /// path, or null when it could not be written and was printed instead.
-  String? writeHookFailure({required String testFile, required String name, required List<String> errors}) {
-    final kind = name.contains('(setUpAll)') ? 'setUpAll' : 'tearDownAll';
+  String? writeHookFailure({
+    required String testFile,
+    required String name,
+    required List<String> errors,
+    required bool setup,
+    bool flaky = false,
+  }) {
+    final kind = setup ? 'setUpAll' : 'tearDownAll';
     final fileName = '${_fileSlug(testFile, maxLength: 50)}__${kind}_${stableHash([testFile, name])}.log';
     (_hookLogs[testFile] ??= {}).add(fileName);
     final logFile = File('$directory/$fileName');
     final buffer = StringBuffer()
       ..writeln('File:      $testFile')
       ..writeln('Phase:     $name')
-      ..writeln('Status:    FAILED')
+      ..writeln(flaky ? 'Status:    FLAKY (passed on recheck)' : 'Status:    FAILED')
       ..writeln('Timestamp: ${now().toIso8601String()}')
       ..writeln('Rerun:     ${_rerunCommand(testFile, '')}')
       ..writeln()

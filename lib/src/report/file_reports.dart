@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/report/console.dart';
-import 'package:hottest/src/run/hooks.dart';
+import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/test_report.dart';
 
@@ -23,11 +23,11 @@ void writeFileReports(
     file: hook.file,
     name: hook.name,
     hook: true,
-    outcome: hook.failed
-        ? TestOutcome.failed
-        : hook.flaky
-        ? TestOutcome.flaky
-        : TestOutcome.passed,
+    outcome: switch (hook) {
+      HookResult(failed: true) => TestOutcome.failed,
+      HookResult(flaky: true) => TestOutcome.flaky,
+      _ => TestOutcome.passed,
+    },
     duration: hook.duration,
     errors: hook.errors.toList(),
     output: hook.output.toString(),
@@ -35,9 +35,16 @@ void writeFileReports(
     line: hookLocations[(hook.file, hook.name)]?.line,
     column: hookLocations[(hook.file, hook.name)]?.column,
   );
-  final report = TestReport([
+  // Hook events arrive in worker order. Seed suites from the declared test
+  // order so a slow setup cannot move its file around in JSON or JUnit.
+  final ordered = results.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
+  final suites = <String, List<TestRecord>>{};
+  for (final entry in ordered) {
+    suites[declarations[entry.key].file] ??= [];
+  }
+  final records = [
     for (final hook in hooks.where((h) => h.setup)) record(hook),
-    for (final MapEntry(key: index, value: result) in results.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
+    for (final MapEntry(key: index, value: result) in ordered)
       () {
         final declaration = declarations[index];
         return TestRecord(
@@ -62,7 +69,11 @@ void writeFileReports(
         errors: [output],
       ),
     for (final hook in hooks.where((h) => !h.setup)) record(hook),
-  ]);
+  ];
+  for (final entry in records) {
+    (suites[entry.file] ??= []).add(entry);
+  }
+  final report = TestReport(suites.values.expand((suite) => suite).toList());
   for (final (:format, :path) in options.fileReporters) {
     File(path)
       ..parent.createSync(recursive: true)
