@@ -1380,4 +1380,116 @@ void main() {
     expect(run.stdout, contains('on 1 of 2 workers'));
     expect(run.stdout, contains('Split it into smaller test files'));
   });
+
+  test('under --isolation=test, files with tearDownAll or addTearDown in setUpAll stay on one worker '
+      'while setUpAll without tear down still spreads', () async {
+    Future<int> reservePort() async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+      await server.close();
+      return port;
+    }
+
+    final tearDownPort = await reservePort();
+    final addTearDownPort = await reservePort();
+
+    const tearDownFile = 'test/fixed_port_teardown_all_test.dart';
+    const addTearDownFile = 'test/fixed_port_add_teardown_test.dart';
+    const plainSetUpFile = 'test/plain_setup_all_spread_test.dart';
+
+    fixture
+      ..write(tearDownFile, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  late ServerSocket server;
+  setUpAll(() async {
+    server = await ServerSocket.bind(InternetAddress.loopbackIPv4, $tearDownPort);
+  });
+  tearDownAll(() async {
+    await server.close();
+  });
+  for (int i = 0; i < 5; i++) {
+    test('server \$i', () async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(server.port, $tearDownPort);
+    });
+  }
+}
+''')
+      ..write(addTearDownFile, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+Future<ServerSocket> bindFixed(int port) async {
+  final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+  addTearDown(server.close);
+  return server;
+}
+
+void main() {
+  late ServerSocket server;
+  setUpAll(() async {
+    server = await bindFixed($addTearDownPort);
+  });
+  for (int i = 0; i < 5; i++) {
+    test('helper \$i', () async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(server.port, $addTearDownPort);
+    });
+  }
+}
+''')
+      ..write(plainSetUpFile, '''
+import 'package:test/test.dart';
+
+void main() {
+  int value = 0;
+  setUpAll(() {
+    value = 42;
+  });
+  for (int i = 0; i < 6; i++) {
+    test('spread \$i', () async {
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(value, 42);
+    });
+  }
+}
+''');
+
+    final run = await runHottest([
+      '--isolation=test',
+      '--workers=4',
+      '--timeline',
+      tearDownFile,
+      addTearDownFile,
+      plainSetUpFile,
+    ]);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests, hasLength(16));
+    expect(run.tests.values, everyElement((result: 'success', skipped: false)));
+
+    final html = File('$projectRoot/build/hottest/timeline.html').readAsStringSync();
+    final data =
+        jsonDecode(html.split('''<script type='application/json' id='data'>''').last.split('</script>').first) as Map;
+    final entries = (data['tests'] as List).cast<Map>().where((e) => e['hook'] != true).toList();
+    Set<Object?> workersFor(String file) => {
+      for (final entry in entries)
+        if (entry['file'] == file) entry['worker'],
+    };
+
+    expect(workersFor(tearDownFile), hasLength(1), reason: 'tearDownAll file must stay on one worker');
+    expect(workersFor(addTearDownFile), hasLength(1), reason: 'addTearDown-in-setUpAll file must stay on one worker');
+    expect(
+      workersFor(plainSetUpFile).length,
+      greaterThan(1),
+      reason: 'setUpAll without tear down should spread across workers',
+    );
+
+    final timings = jsonDecode(File('$projectRoot/build/hottest/timings.json').readAsStringSync()) as Map;
+    final remembered = (timings['tearingDown'] as List).cast<String>().toSet();
+    expect(remembered, containsAll([tearDownFile, addTearDownFile]));
+    expect(remembered, isNot(contains(plainSetUpFile)));
+  });
 }

@@ -566,6 +566,10 @@ class WorkerPool {
         workers: slots,
         declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
         priority: failedFiles,
+        keepTogether: {
+          for (final file in files)
+            if (_history.tearingDown.contains(file)) file,
+        },
       );
     } else {
       // Files run in a worker of their own, in the order of their tests, like
@@ -1015,7 +1019,18 @@ class WorkerPool {
               }
               results[index] = result;
               // The round trip, as thousands of tiny tests take mostly that.
-              scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
+              if (scheduler case final TestScheduler testScheduler) {
+                if (result.tearsDown) {
+                  testScheduler.keepTogether(file);
+                }
+                testScheduler.finished(
+                  index,
+                  ms: roundTrip.elapsedMilliseconds,
+                  reported: !result.skipped && !result.infraFailure && result.blockedBy == null,
+                );
+              } else {
+                scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
+              }
               live?.finishTest(
                 slot,
                 file,
@@ -1430,6 +1445,7 @@ class WorkerPool {
                       ranAlone: shared.ranAlone,
                       infraFailure: shared.infraFailure,
                       setUpAllMs: shared.setUpAllMs,
+                      tearsDown: shared.tearsDown,
                       cpuMs: shared.cpuMs,
                       processCpuMs: shared.processCpuMs,
                       worker: shared.worker,
@@ -1491,6 +1507,7 @@ class WorkerPool {
                       passedAlone: true,
                       differingSettings: differing,
                       setUpAllMs: shared.setUpAllMs,
+                      tearsDown: shared.tearsDown,
                       cpuMs: shared.cpuMs,
                       processCpuMs: shared.processCpuMs,
                       worker: shared.worker,
@@ -1694,6 +1711,8 @@ class WorkerPool {
     final passedMs = <String, Map<int, int>>{};
     final failedMs = <String, Map<int, int?>>{};
     final ranPositions = <String, Set<int>>{};
+    final tearingDownFiles = <String>{};
+    final completedWithoutTearDown = <String, Set<int>>{};
     for (final MapEntry(key: index, value: result) in results.entries) {
       final file = declarations[index].file;
       final first = _firstOfFile[file];
@@ -1702,6 +1721,11 @@ class WorkerPool {
       }
       final position = index - first;
       (ranPositions[file] ??= {}).add(position);
+      if (result.tearsDown) {
+        tearingDownFiles.add(file);
+      } else if (!result.skipped && !result.infraFailure && result.blockedBy == null) {
+        (completedWithoutTearDown[file] ??= {}).add(position);
+      }
       // Under per-test isolation every test pays its own setUpAll; under file
       // isolation setUpAll runs once per file and worker.
       final ms = result.ms + (_options.isolatePerTest ? result.setUpAllMs : 0);
@@ -1718,7 +1742,18 @@ class WorkerPool {
       }
       (passedMs[file] ??= {})[position] = max(0, ms);
     }
-    _history.recordTimings(_countOfFile, passedMs, failedMs: failedMs, ranPositions: ranPositions);
+    final notTearingDownFiles = <String>{
+      for (final MapEntry(key: file, value: positions) in completedWithoutTearDown.entries)
+        if (!tearingDownFiles.contains(file) && positions.length == _countOfFile[file]) file,
+    };
+    _history.recordTimings(
+      _countOfFile,
+      passedMs,
+      failedMs: failedMs,
+      ranPositions: ranPositions,
+      tearingDownFiles: tearingDownFiles,
+      notTearingDownFiles: notTearingDownFiles,
+    );
   }
 
   /// Reloads [delta] into every worker. False when a worker rejected it.

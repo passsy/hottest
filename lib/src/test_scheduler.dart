@@ -44,18 +44,20 @@ abstract interface class Scheduler {
 /// own fresh engine or isolate.
 ///
 /// Keeps a file's tests on one worker while other files remain, so each worker
-/// process reuses its JIT-compiled code for that file's imports. When a single
-/// file exceeds an even share across workers, recruits only enough sticky
-/// helpers (`ceil(leftMs / evenShareMs)`) to bring its per-worker share down
-/// instead of fanning every worker into it, and balances remaining files by
-/// per-worker share at the tail.
+/// process reuses its JIT-compiled code for that file's imports. A file stays
+/// on its claiming worker until its first test reports, and permanently when it
+/// tears down a shared resource (`tearDownAll` or `addTearDown` inside
+/// `setUpAll`). Other files recruit only enough sticky helpers
+/// (`ceil(leftMs / evenShareMs)`) when they exceed an even share across
+/// workers, and balance by per-worker share at the tail.
 class TestScheduler implements Scheduler {
   /// [testsByFile] in the order to claim files, each file's tests in the order
   /// to run them (longest first, or shuffled). [expectedMs] is how long a test
   /// took last time, null for a new one.
   ///
   /// [declared] are the files each slot declared at startup, which that worker
-  /// already loaded and JIT-compiled.
+  /// already loaded and JIT-compiled. [keepTogether] are files already known to
+  /// tear down a `setUpAll` resource, kept on one worker from the start.
   TestScheduler(
     Map<String, List<int>> testsByFile, {
     required this._expectedMs,
@@ -63,8 +65,10 @@ class TestScheduler implements Scheduler {
     Map<int, Set<String>> declared = const {},
     this.onPick,
     Set<String> priority = const {},
+    Set<String> keepTogether = const {},
   }) : _declared = {...declared},
        _priority = {...priority},
+       _keepTogether = {...keepTogether},
        _files = {
          for (final MapEntry(:key, :value) in testsByFile.entries) key: _FileQueue([...value]),
        },
@@ -87,6 +91,7 @@ class TestScheduler implements Scheduler {
   final int? Function(int index) _expectedMs;
   final Map<int, Set<String>> _declared;
   final Set<String> _priority;
+  final Set<String> _keepTogether;
   final Map<int, String?> _owned = {};
   final Map<int, Set<String>> _visited = {};
   final Map<int, String> _fileOf = {};
@@ -96,18 +101,66 @@ class TestScheduler implements Scheduler {
   int workers;
   int _left;
 
-  var _finished = (ms: 0, count: 0);
-  var _changed = Completer<void>();
-  var _drained = Completer<void>();
+  ({int ms, int count}) _finished = (ms: 0, count: 0);
+  Completer<void> _changed = Completer<void>();
+  Completer<void> _drained = Completer<void>();
 
   @override
   bool get isDrained => _left == 0;
 
   @override
-  int get claimableWork => _left;
+  int get claimableWork {
+    int total = 0;
+    for (final MapEntry(key: file, value: tests) in _files.entries) {
+      if (tests.remaining.isEmpty) {
+        continue;
+      }
+      if (_keepTogether.contains(file)) {
+        if (!tests.claimed) {
+          total++;
+        }
+      } else {
+        total += tests.remaining.length;
+      }
+    }
+    return total;
+  }
+
+  /// Keeps the remaining tests of [file] on the worker that owns it: no
+  /// helpers and no tail balancing.
+  void keepTogether(String file) {
+    if (!_keepTogether.add(file)) {
+      return;
+    }
+    final tests = _files[file];
+    if (tests == null || tests.activeSlots.length <= 1) {
+      return;
+    }
+    final kept = tests.owner != null && tests.activeSlots.contains(tests.owner)
+        ? tests.owner!
+        : tests.activeSlots.first;
+    tests.owner = kept;
+    for (final slot in tests.activeSlots.toList()) {
+      if (slot != kept) {
+        _owned.remove(slot);
+        tests.activeSlots.remove(slot);
+      }
+    }
+  }
+
+  bool _canShare(String file, _FileQueue tests) => tests.reported && !_keepTogether.contains(file);
+
+  bool _isPinned(String file, _FileQueue tests) => !tests.reported || _keepTogether.contains(file);
 
   @override
   bool tryReleaseSlot(int slot) {
+    final owned = _owned[slot];
+    if (owned != null) {
+      final tests = _files[owned]!;
+      if (tests.remaining.isNotEmpty && _isPinned(owned, tests)) {
+        return false;
+      }
+    }
     _release(slot);
     return true;
   }
@@ -217,8 +270,8 @@ class TestScheduler implements Scheduler {
       return batch;
     }
     final remaining = _files[file]!.remaining;
-    final limit = min(maxCount, max(1, (_left + 1) ~/ max(1, workers)));
-    var budget = budgetMs - firstEstimate;
+    final limit = _keepTogether.contains(file) ? maxCount : min(maxCount, max(1, (_left + 1) ~/ max(1, workers)));
+    int budget = budgetMs - firstEstimate;
     while (remaining.isNotEmpty && batch.length < limit) {
       final estimate = _expectedMs(remaining.first);
       if (estimate == null || estimate > budget) {
@@ -253,23 +306,41 @@ class TestScheduler implements Scheduler {
   }
 
   @override
-  void finished(int index, {required int ms}) {
+  void finished(int index, {required int ms, bool reported = true}) {
     _finished = (ms: _finished.ms + ms, count: _finished.count + 1);
+    if (reported) {
+      final file = _fileOf[index];
+      if (file != null) {
+        _files[file]?.reported = true;
+      }
+    }
     _notify();
   }
 
   void _assign(int slot, String file, PickReason reason, {BalanceShares? balance}) {
-    onPick?.call(reason, _files[file]!.activeSlots, balance: balance);
+    final tests = _files[file]!;
+    onPick?.call(reason, tests.activeSlots, balance: balance);
     _release(slot);
     _owned[slot] = file;
-    _files[file]!.activeSlots.add(slot);
+    tests.activeSlots.add(slot);
+    tests.owner ??= slot;
     (_visited[slot] ??= {}).add(file);
   }
 
   void _release(int slot) {
     final previous = _owned.remove(slot);
     if (previous != null) {
-      _files[previous]?.activeSlots.remove(slot);
+      final tests = _files[previous];
+      if (tests != null) {
+        tests.activeSlots.remove(slot);
+        if (tests.owner == slot) {
+          tests.owner = tests.activeSlots.firstOrNull;
+        }
+        if (tests.activeSlots.isEmpty && tests.claimed && tests.remaining.isNotEmpty) {
+          tests.claimed = false;
+          _unclaimed.insert(0, previous);
+        }
+      }
     }
   }
 
@@ -294,7 +365,7 @@ class TestScheduler implements Scheduler {
     String? best;
     var bestShare = evenShareMs;
     for (final MapEntry(key: file, value: tests) in _files.entries) {
-      if (!tests.claimed || tests.remaining.length < 2) {
+      if (!tests.claimed || !_canShare(file, tests) || tests.remaining.length < 2) {
         continue;
       }
       final active = max(1, tests.activeSlots.length);
@@ -333,7 +404,7 @@ class TestScheduler implements Scheduler {
     String? best;
     var bestShare = -1;
     for (final MapEntry(key: file, value: tests) in _files.entries) {
-      if (tests.remaining.isEmpty) {
+      if (tests.remaining.isEmpty || !_canShare(file, tests)) {
         continue;
       }
       if (only != null && !only.contains(file)) {
@@ -371,6 +442,8 @@ class _FileQueue {
 
   final List<int> remaining;
   bool claimed = false;
+  bool reported = false;
+  int? owner;
   final Set<int> activeSlots = {};
   ({int ms, int unknown}) left = (ms: 0, unknown: 0);
 }

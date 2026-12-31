@@ -1024,7 +1024,9 @@ class _RecordingDeclarer implements Declarer {
         arguments[0] = _recording(arguments[0] as Function, around: false);
       case #tearDownAll:
         member = _declarer.tearDownAll;
-        _tearingDown.add(_file);
+        if (!excluded) {
+          _tearingDown.add(_file);
+        }
       case #addTearDownAll:
         member = _declarer.addTearDownAll;
         _tearingDown.add(_file);
@@ -1338,6 +1340,7 @@ Future<void> _runWorker(
     _undeclarable.clear();
     _fileGroups.clear();
     _filePaths.clear();
+    _tearingDown.clear();
     rootOf.clear();
     await testExecutable(testMain);
     await declareInEngines();
@@ -1583,6 +1586,7 @@ Future<void> _runWorker(
         'ms': 0,
         'errors': const <String>[],
         'skipped': true,
+        if (_tearingDown.contains(file)) 'tearsDown': true,
         if (autoClose) 'autoClosing': true,
       });
       return autoClose;
@@ -1651,6 +1655,7 @@ Future<void> _runWorker(
       },
       if (blockedBy != null) 'blockedBy': blockedBy,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
+      if (_tearingDown.contains(file)) 'tearsDown': true,
       if (hasTearDownAll) 'hasTearDownAll': true,
       if (autoClose) 'autoClosing': true,
       if (replyCommands != null) 'commands': replyCommands,

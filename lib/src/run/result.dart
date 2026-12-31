@@ -42,6 +42,7 @@ class TestResult {
     this.blockedBy,
     this.recheckSetup = false,
     this.setUpAllMs = 0,
+    this.tearsDown = false,
     this.ranAlone = false,
     this.passedAlone = false,
     this.infraFailure = false,
@@ -73,6 +74,9 @@ class TestResult {
 
   /// Time spent in setup before this test, excluded from [ms].
   final int setUpAllMs;
+
+  /// Its file registered a `tearDownAll` or an `addTearDown` inside `setUpAll`.
+  final bool tearsDown;
   final List<String> errors;
   final String? output;
   final bool skipped;
