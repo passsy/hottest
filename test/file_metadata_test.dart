@@ -89,6 +89,9 @@ void main() {
   });
 
   test('ordinary tests need no helper', () {
+    expect(mayHaveMetadata('@override void run() => throw TimeoutException("late");'), isFalse);
+    expect(mayHaveMetadata('@t.Timeout /* comment */ .none library;'), isTrue);
+    expect(mayHaveMetadata('@Skip/**/() library;'), isTrue);
     expect(mayHaveMetadata("void main() => test('test', () {});"), isFalse);
   });
 }

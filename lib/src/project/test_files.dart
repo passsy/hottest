@@ -15,6 +15,10 @@ final Map<String, String>? testConfigEnvironment = () {
   return json == null ? null : {'HOTTEST_TEST_CONFIG': json};
 }();
 
+class TestAnnotationException extends UsageException {
+  TestAnnotationException(super.message);
+}
+
 /// Test files relative to the project and their declareFile arguments.
 /// Selection and compilation must agree on the annotations, even on a
 /// retry that leaves out files that did not compile.
@@ -48,7 +52,7 @@ Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) 
     }
     final metadata = await analysis.fileMetadata(source);
     if (metadata == null) {
-      throw UsageException('Cannot read test annotations in $file: ${analysis.problem}');
+      throw TestAnnotationException('Cannot read test annotations in $file: ${analysis.problem}');
     }
     if (runsOnThisVm(metadata['testOn'] as String?)) selected[file] = declareArguments(metadata);
   }
@@ -57,8 +61,19 @@ Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) 
 
 /// Avoid starting the analyzer for ordinary files. Only the helper decides
 /// whether a mention in the source is really a library annotation.
-bool mayHaveMetadata(String source) =>
-    source.contains('@') && const ['Tags', 'Skip', 'Timeout', 'TestOn'].any(source.contains);
+bool mayHaveMetadata(String source) {
+  if (!source.contains('@')) return false;
+  for (final name in const ['Tags', 'Skip', 'Timeout', 'TestOn']) {
+    for (final match in name.allMatches(source)) {
+      // Allow whitespace and comments before arguments or a named
+      // constructor, but skip longer names like TimeoutException.
+      if (match.end == source.length) continue;
+      final next = source[match.end];
+      if ('(./'.contains(next) || next.trim().isEmpty) return true;
+    }
+  }
+  return false;
+}
 
 String declareArguments(Map<String, Object?> metadata) {
   final arguments = StringBuffer();

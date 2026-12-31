@@ -118,7 +118,7 @@ class Analysis {
 
   /// Library annotations, or null if the helper could not answer.
   Future<Map<String, Object?>?> fileMetadata(String source) async {
-    final answer = await _ask({'op': 'metadata', 'source': source});
+    final answer = await _ask({'op': 'metadata', 'source': source}, retryOnExit: true);
     return answer as Map<String, Object?>?;
   }
 
@@ -133,15 +133,29 @@ class Analysis {
     await helper?.close();
   }
 
-  Future<Object?> _ask(Map<String, Object?> request) async {
-    final helper = await _ensureHelper();
-    if (helper == null || _closed) {
+  Future<Object?> _ask(Map<String, Object?> request, {bool retryOnExit = false}) async {
+    final pending = _ensureHelper();
+    final helper = await pending;
+    if (_closed) return null;
+    if (helper == null) {
+      // A later save may fix a startup failure.
+      if (retryOnExit && identical(_helper, pending)) _helper = null;
       return null;
     }
     try {
-      return await helper.ask(request);
+      final answer = await helper.ask(request);
+      _problem = null;
+      return answer;
     } on _HelperException catch (error) {
       _problem = error.message;
+      if (helper._exited && !_closed) {
+        // Other questions may already have started a replacement.
+        if (identical(_helper, pending)) {
+          _helper = null;
+          _analyzer = null;
+        }
+        if (retryOnExit) return _ask(request);
+      }
       return null;
     }
   }
@@ -229,6 +243,11 @@ class Analysis {
     if (result.exitCode != 0) {
       if (temporary.existsSync()) {
         temporary.deleteSync();
+      }
+      // A signal (also reported as 128 + signal by a shell) says
+      // nothing about compatibility with this analyzer.
+      if (result.exitCode < 0 || (result.exitCode > 128 && result.exitCode <= 192)) {
+        return 'helper compilation interrupted (exit ${result.exitCode})';
       }
       // The first errors say which API the analyzer lacks.
       final output = '${result.stdout}${result.stderr}'.trim().split('\n').take(5).join('\n');

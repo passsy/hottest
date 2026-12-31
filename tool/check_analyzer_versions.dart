@@ -85,8 +85,15 @@ Future<String?> checkAnalyzerVersion(String version, {String dart = 'dart'}) asy
         'source':
             "@t.Tags(['slow']) @t.Skip('why') @t.Timeout(Duration(seconds: 2)) @t.TestOn('vm') library; import 'test.dart' as t;",
       },
+      {'op': 'metadata', 'source': "@t.Skip() @t.Timeout.factor(1.5) library; import 'test.dart' as t;"},
+      {'op': 'metadata', 'source': "@t.Timeout.none library; import 'test.dart' as t;"},
     ];
-    final labels = [for (final name in _saves.keys) 'changedInitializers $name', 'metadata'];
+    final labels = [
+      for (final name in _saves.keys) 'changedInitializers $name',
+      'metadata',
+      'Skip and Timeout.factor',
+      'Timeout.none',
+    ];
     final expected = [for (final request in requests) _normalize(helper.handle(request), temp)];
 
     final package = Directory('${temp.path}/package')..createSync();

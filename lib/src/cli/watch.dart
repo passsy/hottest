@@ -1084,6 +1084,8 @@ Future<({String? filter, bool restart})> _watchSession(
       final selected = (await selectTestFiles(options, analysis)).keys.map(pathOf).toSet();
       hasOtherTestFiles |=
           selected.isNotEmpty && (selected.length != knownTests.length || !selected.containsAll(knownTests));
+    } on TestAnnotationException catch (error) {
+      prompt.log(error.message);
     } on Exception {
       // The only test file given on the command line is gone, or one of them
       // just now. Its tests stay as they were.
