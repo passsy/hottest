@@ -2,8 +2,10 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/package_kernels.dart';
+import 'package:hottest/src/project/generated_file.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:yaml/yaml.dart';
 
@@ -18,9 +20,8 @@ String flutterRootOfCommand(String argument, List<String> command) {
 
 /// The Dart SDK of the VM that [command] runs a script on.
 String dartSdkOfCommand(String argument, List<String> command) {
-  final probe = File('$outDir/sdk_probe.dart')
-    ..parent.createSync(recursive: true)
-    ..writeAsStringSync("import 'dart:io';\n\nvoid main() => stdout.write(Platform.resolvedExecutable);\n");
+  final probe = File('$outDir/sdk_probe.dart')..parent.createSync(recursive: true);
+  writeIfChanged(probe, "import 'dart:io';\n\nvoid main() => stdout.write(Platform.resolvedExecutable);\n");
   return File(runSdk(argument, command, [probe.path])).parent.parent.path;
 }
 

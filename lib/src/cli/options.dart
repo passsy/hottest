@@ -1,12 +1,21 @@
 import 'dart:collection';
+import 'dart:io';
 import 'dart:math';
+import 'package:boolean_selector/boolean_selector.dart';
 import 'package:hottest/src/arguments.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/project/sdk.dart';
 
+/// The full name includes the test file and groups.
+bool matchesName(String name, String? filter) => filter == null || name.contains(filter);
+
 /// Leave room for compiler and GC threads on larger machines. On two
 /// CPUs, rounding down to one worker would serialize file declaration.
 int initialWorkerCount(int processors) => processors == 2 ? 2 : max(1, processors * 3 ~/ 4);
+
+/// Leaves room for the editor and other apps, as a watcher runs next to them. A
+/// busy Flutter worker takes more than one core. The pool then adapts.
+int initialWatchWorkerCount(int processors) => max(min(2, processors), (processors * 0.55).round());
 
 /// The options that take a value, `--name=value` or `--name value`,
 /// besides [sdkFlags].
@@ -36,10 +45,12 @@ const flagOptions = {
   'watch',
   'allow-network',
   'force-compile',
+  'skip-unchanged',
   'verbose',
   'coverage',
   'timeline',
   'isolate-fonts',
+  'memory-guard',
   'help',
   'version',
 };
@@ -64,6 +75,20 @@ class UsageException implements Exception {
   final String message;
 }
 
+/// The boolean selectors of `--[option]`, which the workers parse again. An
+/// invalid one is reported here, before the tests compile.
+List<String> _selectors(Arguments args, String option) {
+  final selectors = args.all(option);
+  for (final selector in selectors) {
+    try {
+      BooleanSelector.parse(selector);
+    } on FormatException catch (error) {
+      throw UsageException('--$option takes a selector like "slow && !network", got "$selector": ${error.message}');
+    }
+  }
+  return selectors;
+}
+
 /// How strictly workers isolate test state:
 /// - [file]: each file runs in a fresh lightweight engine or Dart isolate
 ///   inside a warm worker, like `flutter test` / `dart test` (default).
@@ -75,12 +100,14 @@ class Options {
   Options({
     required this.workers,
     this.autoScaleWorkers = false,
+    this.memoryGuard = true,
     this.dartDefines = const [],
     required this.dartFlags,
     required this.name,
     this.tags = const [],
     this.excludeTags = const [],
     required this.forceCompile,
+    this.skipUnchanged = false,
     required this.watch,
     required this.excludes,
     required this.paths,
@@ -102,7 +129,7 @@ class Options {
     this.version = false,
   });
 
-  factory Options.parse(List<String> arguments) {
+  factory Options.parse(List<String> arguments, {Map<String, String>? environment}) {
     final Arguments args;
     try {
       args = parseArguments(arguments, argumentSpec);
@@ -111,18 +138,38 @@ class Options {
     }
     String? value(String name) => args[name];
 
+    final env = environment ?? Platform.environment;
+    final rawMemoryGuard = env['HOTTEST_MEMORY_GUARD']?.trim();
+    final defaultMemoryGuard = switch (rawMemoryGuard?.toLowerCase()) {
+      null || '' || '1' || 'on' || 'true' || 'yes' => true,
+      '0' || 'off' || 'false' || 'no' => false,
+      _ => throw UsageException('HOTTEST_MEMORY_GUARD takes on/off, true/false, yes/no, or 1/0, got $rawMemoryGuard'),
+    };
+    final memoryGuard = args.flag('memory-guard', orElse: defaultMemoryGuard);
+
     final watch = args.flag('watch');
-    final defaultWorkers = watch ? 4 : initialWorkerCount(availableProcessors());
+    final defaultWorkers = (watch ? initialWatchWorkerCount : initialWorkerCount)(availableProcessors());
     final totalShards = int.parse(value('total-shards') ?? '1');
     final shardIndex = int.parse(value('shard-index') ?? '0');
     if (shardIndex < 0 || shardIndex >= totalShards) {
       throw UsageException('--shard-index must be between 0 and ${totalShards - 1}');
+    }
+    final coveragePath = value('coverage-path') ?? (args.flag('coverage') ? 'coverage/lcov.info' : null);
+    final skipUnchanged = args.flag('skip-unchanged');
+    if (skipUnchanged && coveragePath != null) {
+      throw UsageException('--coverage needs all tests to run, leave out --skip-unchanged');
+    }
+    if (skipUnchanged && totalShards > 1) {
+      throw UsageException('--skip-unchanged does not work with --total-shards, as the shards would not fit together');
     }
     final seed = switch (value('test-randomize-ordering-seed')) {
       null || '0' => null,
       'random' => Random().nextInt(1 << 32),
       final number => int.parse(number),
     };
+    if (skipUnchanged && seed != null) {
+      throw UsageException('--test-randomize-ordering-seed shuffles all tests, leave out --skip-unchanged');
+    }
     final fileReporters = [
       for (final reporter in args.all('file-reporter'))
         switch (reporter.split(':')) {
@@ -141,13 +188,15 @@ class Options {
     final explicitWorkers = int.tryParse(value('workers') ?? '');
     return Options(
       workers: explicitWorkers ?? defaultWorkers,
-      autoScaleWorkers: explicitWorkers == null && !watch,
+      autoScaleWorkers: explicitWorkers == null,
+      memoryGuard: memoryGuard,
       dartDefines: args.all('dart-define'),
       dartFlags: value('dart-flags'),
       name: value('name'),
-      tags: args.all('tags'),
-      excludeTags: args.all('exclude-tags'),
+      tags: _selectors(args, 'tags'),
+      excludeTags: _selectors(args, 'exclude-tags'),
       forceCompile: args.flag('force-compile'),
+      skipUnchanged: skipUnchanged,
       watch: watch,
       isolation: isolation,
       isolateFonts: args.flag('isolate-fonts'),
@@ -157,7 +206,7 @@ class Options {
       shardIndex: shardIndex,
       seed: seed,
       fileReporters: fileReporters,
-      coveragePath: value('coverage-path') ?? (args.flag('coverage') ? 'coverage/lcov.info' : null),
+      coveragePath: coveragePath,
       liveTimeline: switch (value('live')) {
         null || 'timeline' => true,
         'workers' || 'log' => false,
@@ -191,9 +240,14 @@ class Options {
   final int workers;
 
   /// Whether the pool may add extra workers mid-run when observed worker CPU
-  /// stays far below available cores (disabled when `--workers` or `--watch`
-  /// is passed).
+  /// stays far below available cores (disabled when `--workers` is passed).
   final bool autoScaleWorkers;
+
+  /// Whether memory limits cap worker startup/scale-up, trigger emergency
+  /// retirement, and recycle oversized Flutter workers by size
+  /// (`--no-memory-guard` or `HOTTEST_MEMORY_GUARD=off` disables them while
+  /// keeping the 200-engine cap).
+  final bool memoryGuard;
 
   /// Internal: the pid of the run to fill the package kernels after.
   final int? fillPackageKernelsAfter;
@@ -211,7 +265,14 @@ class Options {
 
   /// `--exclude-tags` selectors, a test whose tags match any is left out.
   final List<String> excludeTags;
+
+  bool get selectsTags => tags.isNotEmpty || excludeTags.isNotEmpty;
+
   final bool forceCompile;
+
+  /// Leaves out the test files whose tests all passed before, with the same
+  /// sources and files, see `SavedResults`.
+  final bool skipUnchanged;
   final bool watch;
 
   /// Test files that can't share a worker with the others, like a file that

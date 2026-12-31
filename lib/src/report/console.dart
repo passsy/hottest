@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:math';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/report/failure_logs.dart';
+import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
@@ -33,19 +35,21 @@ String flakyStatement(List<String> names, TestResult result, {bool flutter = tru
 
 /// Prints the output and errors of failed and flaky tests, flaky ones as
 /// they failed first.
-void reportFailures(List<String> names, Map<int, TestResult> results, {bool flutter = true}) {
+void reportFailures(List<Declaration> declarations, Map<int, TestResult> results, {bool flutter = true}) {
+  final names = [for (final test in declarations) test.name];
   final unit = flutter ? 'engine' : 'isolate';
   for (final MapEntry(key: index, value: result) in results.entries) {
+    final test = declarations[index];
     final header = switch (result.outcome) {
       TestOutcome.failed =>
         result.passedAlone
-            ? '✗ ${testLabel(names[index])}\n'
+            ? '✗ ${test.file} "${test.testName}"\n'
                   '  It failed after earlier tests of its file, and passed alone in a fresh $unit.\n'
                   '  It may depend on state an earlier test of its file left behind, or be flaky itself.'
                   '${_settingsLines(result.differingSettings).map((line) => '\n$line').join()}'
-            : '✗ ${testLabel(names[index])}',
+            : '✗ ${test.file} "${test.testName}"',
       TestOutcome.flaky =>
-        '⚠ flaky: ${testLabel(names[index])}\n'
+        '⚠ flaky: ${test.file} "${test.testName}"\n'
             '${flakyStatement(names, result, flutter: flutter).split('\n').map((line) => '  $line').join('\n')}',
       TestOutcome.passed || TestOutcome.skipped => null,
     };
@@ -59,6 +63,49 @@ void reportFailures(List<String> names, Map<int, TestResult> results, {bool flut
   }
 }
 
+/// The state of all tests, also of those that did not run just now, for the end
+/// of a run.
+String overallStateText({
+  required int passed,
+  int failed = 0,
+  int skipped = 0,
+  int flaky = 0,
+  int unloaded = 0,
+  int setUps = 0,
+  int tearDowns = 0,
+  bool noMatch = false,
+}) {
+  final total = passed + failed + skipped + flaky;
+  final String state;
+  if (total == 0) {
+    state = noMatch ? 'no matching tests' : 'no tests';
+  } else if (skipped > 0 || flaky > 0) {
+    state = [
+      if (passed > 0) '$passed passed',
+      if (failed > 0) '$failed failed',
+      if (skipped > 0) '$skipped skipped',
+      if (flaky > 0) '$flaky flaky',
+    ].join(', ');
+  } else if (failed == 0) {
+    state = total == 1 ? '1 test passes' : 'all $total tests pass';
+  } else {
+    state = total == 1 ? '1 test fails' : '$failed of $total tests fail';
+  }
+  final parts = [
+    if (total > 0 || unloaded == 0) state,
+    if (setUps > 0) '$setUps setUpAll failed',
+    if (tearDowns > 0) '$tearDowns tearDownAll failed',
+    if (unloaded > 0) '$unloaded ${unloaded == 1 ? 'test file does' : 'test files do'} not load',
+  ];
+  return '  => ${parts.join(', ')}';
+}
+
+/// Says that the selectors of `--tags` and `--exclude-tags` leave no test.
+String noTagMatchText({required List<String> tags, required List<String> excludeTags}) {
+  final selectors = [for (final tag in tags) '--tags="$tag"', for (final tag in excludeTags) '--exclude-tags="$tag"'];
+  return 'No tests ran, no test is left with ${selectors.join(' ')}';
+}
+
 /// Prints why the [broken] test files don't compile, or for those of
 /// [undeclarable], why their main threw.
 void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const {}}) {
@@ -69,10 +116,58 @@ void reportBroken(Map<String, String> broken, {Set<String> undeclarable = const 
   }
 }
 
+/// Prints [text], without its colors where nothing shows them.
+void _writeLink(String text) =>
+    stdout.writeln(isInteractiveTerminal() ? text : text.replaceAll(RegExp(r'\x1B\[[0-9;]*m'), ''));
+
+/// Show one failure per hook even if per-test isolation ran it repeatedly.
+void reportHookFailures(
+  List<HookResult> failures,
+  List<Declaration> tests,
+  Map<int, TestResult> results, {
+  FailureLogs? failureLogs,
+}) {
+  for (final hook in failures) {
+    final file = hook.file;
+    final blocked = [
+      for (final MapEntry(key: i, value: result) in results.entries)
+        if (tests[i].file == file && result.blockedBy == hook.name) tests[i].testName,
+    ];
+    final badge = hook.flaky ? '⚠' : '✗';
+    final status = hook.flaky ? ' passed on recheck (flaky)' : '';
+    final note = blocked.isEmpty ? '' : ', ${blocked.length} ${blocked.length == 1 ? 'test' : 'tests'} not run';
+    final errors = [
+      ...hook.errors,
+      if (hook.output.isNotEmpty) hook.output.toString(),
+      for (final test in blocked) 'Not run: $test',
+    ];
+    if (failureLogs != null) {
+      final path = failureLogs.writeHookFailure(
+        testFile: file,
+        name: hook.name,
+        errors: errors,
+        setup: hook.setup,
+        flaky: hook.flaky,
+      );
+      final color = hook.flaky ? 33 : 31;
+      _writeLink('\x1B[${color}m$badge\x1B[0m \x1B[2m$file\x1B[0m "${hook.name}"$status$note${_logLine(path)}');
+      continue;
+    }
+    stdout
+      ..writeln('\n$badge $file "${hook.name}"$status (${hook.duration.inMilliseconds}ms)$note')
+      ..writeln(errors.join('\n').trim());
+  }
+}
+
+String _logLine(String? path) => path == null ? '' : '\n  \x1B[2m$path\x1B[0m';
+
 /// Prints which files' tearDownAll crashed their worker since the last
 /// call, with what the worker printed. Their tests' results stand: the
 /// tests passed or failed before.
-void reportTearDownCrashes() {
+///
+/// Returns the files whose `tearDownAll` crashed so callers can avoid clearing
+/// their crash logs.
+Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
   // Once per file, with --isolation=test it crashes after every test.
   final byFile = <String, List<TearDownCrash>>{};
   for (final crash in tearDownCrashes) {
@@ -82,6 +177,13 @@ void reportTearDownCrashes() {
   for (final MapEntry(key: file, value: crashes) in byFile.entries) {
     final crash = crashes.first;
     final times = crashes.length > 1 ? ', ${crashes.length} times' : '';
+    if (failureLogs != null) {
+      final path = failureLogs.writeTearDownCrash(testFile: file, crashes: crashes);
+      _writeLink(
+        '\x1B[33m⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)\x1B[0m${_logLine(path)}',
+      );
+      continue;
+    }
     stdout
       ..writeln('\n⚠ tearDownAll of $file crashed its worker (exit code ${crash.exitCode}$times)')
       ..writeln('  The results of its tests stand.');
@@ -93,26 +195,14 @@ void reportTearDownCrashes() {
       stdout.writeln(shown.map((line) => '  $line').join('\n'));
     }
   }
-}
-
-/// The file and the rest of a test's name, which starts with the file.
-/// A test as hottest prints it, its name quoted to tell it from the text
-/// around it: `test/a_test.dart "group test"`.
-String testLabel(String fullName) {
-  final (file, name) = splitTestName(fullName);
-  return '$file "$name"';
-}
-
-(String, String) splitTestName(String name) {
-  final space = name.indexOf(' ');
-  return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));
+  return byFile.keys.toSet();
 }
 
 /// Returns a warning when a single file dominated a multi-file file-isolation
 /// run while other workers sat idle, suggesting splitting the file (or using
 /// `--isolation=test`) to save execution time. Returns null otherwise.
 String? slowFileWarning({
-  required List<String> names,
+  required List<Declaration> declarations,
   required Map<int, TestResult> results,
   required int testsPhaseMs,
   required int workers,
@@ -126,7 +216,7 @@ String? slowFileWarning({
     if (result.skipped) {
       continue;
     }
-    final file = splitTestName(names[index]).$1;
+    final file = declarations[index].file;
     final prev = byFile[file];
     byFile[file] = (tests: (prev?.tests ?? 0) + 1, ms: (prev?.ms ?? 0) + result.ms);
     totalTestMs += result.ms;

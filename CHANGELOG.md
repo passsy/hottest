@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+- Several hottest can run in one project at the same time. Two that started together could run each other's tests, and one said `✓ 0 passed`. `build/hottest/failures/` now keeps the failure logs of tests that did not run, instead of being emptied by each run.
+- `--watch` exits with an error when another one already watches some of the same test files or folders.
+- Fixed a killed run whose compiler finished later replacing the newer kernel of the next run.
+- Fixed `--watch` running tests with the `--dart-define`s of the last watch, or the `FlutterVersion` from before a Flutter upgrade.
+- `setUpAll` and `tearDownAll` now have their own timings, timeouts and failure reports ([#115](https://github.com/passsy/hottest/pull/115)).
+  A failed setup blocks the group's tests.
+  A failed cleanup leaves completed results intact.
+  Thanks to @akzarma for [#98](https://github.com/passsy/hottest/pull/98).
+- On Linux, `--watch` notices saves again in a directory that was deleted and created again, for example by switching branches ([#87](https://github.com/passsy/hottest/issues/87)).
+- `--watch` no longer quits when an asset is missing at a restart.
+  It shows the error and goes on once the asset is back.
+- CPU and memory figures now include programs your tests start, such as `dart`, `git`, and `sh`.
+- Fixed `--skip-unchanged` missing file changes or test failures when paths use symlinks or different capitalization ([#94](https://github.com/passsy/hottest/issues/94)).
+- With `--isolation=file`, hottest prints `Result:` before rerunning failed tests alone. The short log and live view also show how each rerun ended.
+- `--skip-unchanged` no longer skips a test file after a test in it crashed once in a plain `--isolation=test` run ([#95](https://github.com/passsy/hottest/issues/95)).
+- Redirected output outside CI now shows a short log with links to failure files. Use `--live=log` for the previous long log.
+- Fixed tests running with an old asset bundle after adding the first variant of an image to an existing `2.0x` folder ([#93](https://github.com/passsy/hottest/issues/93)).
+  `--watch` notices it too.
+- The warning about slow test files shows the full path of files with a space in their path and no longer adds up different files ([#96](https://github.com/passsy/hottest/issues/96)).
+- Fixed `--tags` and `--exclude-tags` being ignored in Dart projects ([#92](https://github.com/passsy/hottest/issues/92)).
+- Fixed `@Tags`, `@Skip`, `@Timeout` and `@TestOn` being ignored on test files that import `package:test` or `package:flutter_test` with a prefix, like `@t.Tags(['slow'])` ([#109](https://github.com/passsy/hottest/issues/109)).
+- Fixed `@Skip` reasons with an unmatched parenthesis or in triple quotes being ignored or stopping the run.
+- An invalid `--tags` or `--exclude-tags` selector prints a usage error and exits with 64 before compiling, instead of crashing the workers ([#108](https://github.com/passsy/hottest/issues/108)).
+- Fixed hottest exiting 0 when `--tags` and `--exclude-tags` leave no test to run ([#107](https://github.com/passsy/hottest/issues/107)).
+  It exits 79, like `dart test` and `flutter test`.
+- `--isolation=test` runs `main()` of a test file once per test instead of twice with `--tags`, `--exclude-tags`, `@TestOn`, or `test_on` or `tags` in `dart_test.yaml` ([#110](https://github.com/passsy/hottest/issues/110)).
+  This also fixes Flutter tests that failed there because `main()` tried to create its own binding twice.
+
+## 0.4.0
+
+- Fixed hottest using only 1–2 workers on busy Macs with plenty of RAM ([#62](https://github.com/passsy/hottest/issues/62)).
+  macOS counts inactive memory as available while the kernel reports normal memory pressure, and shrinks the pool on warn and critical pressure instead.
+- The memory guard reserves at most 2 GiB for the OS instead of 10% of RAM, no longer caps all workers at 55% of RAM, and sizes new workers by the median worker instead of the largest.
+- Added `--no-memory-guard` (or `HOTTEST_MEMORY_GUARD=off`) to run as many workers as requested regardless of free RAM.
+  Flutter workers then restart only every 200 engines.
+- `resources.json` reports available memory, memory pressure, and memory inside a memory-limited Linux container.
+
+[diff v0.3.0...v0.4.0](https://github.com/passsy/hottest/compare/v0.3.0...v0.4.0)
+
 ## 0.3.0
 
 - **Breaking** Every test file runs in its own fresh lightweight Flutter engine or Dart isolate inside warm workers by default (`--isolation=file`), resetting `Directory.current` between files. Slow files are no longer split automatically; hottest warns when a single file dominates a run instead.

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:hottest/src/native_assets.dart';
+import 'package:hottest/src/project/generated_file.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
 
@@ -16,7 +18,7 @@ final hookReruns = <String>[];
 /// of the fingerprint of the compiled tests.
 Future<void> runBuildHooks(Sdk sdk) async {
   final file = File('$outDir/native_assets.json');
-  final built = File('${file.path}.new');
+  final built = File('${file.path}.$pid.new');
   final hasHooks = await buildNativeAssets(
     dartExecutable: sdk.dart,
     packageConfigPath: packageConfigPath,
@@ -28,10 +30,7 @@ Future<void> runBuildHooks(Sdk sdk) async {
     nativeAssetsFile = null;
     return;
   }
-  if (file.existsSync() && file.readAsStringSync() == built.readAsStringSync()) {
-    built.deleteSync();
-  } else {
-    built.renameSync(file.path);
-  }
+  writeIfChanged(file, built.readAsStringSync());
+  built.deleteSync();
   nativeAssetsFile = file.absolute;
 }

@@ -1,11 +1,37 @@
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/cli/watch.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('--skip-unchanged needs all tests for coverage, shards and a shuffled order', () {
+    expect(() => Options.parse(['--skip-unchanged', '--coverage']), throwsA(isA<UsageException>()));
+    expect(() => Options.parse(['--skip-unchanged', '--total-shards=2']), throwsA(isA<UsageException>()));
+    for (final seed in ['1', 'random']) {
+      expect(
+        () => Options.parse(['--skip-unchanged', '--test-randomize-ordering-seed=$seed']),
+        throwsA(isA<UsageException>()),
+      );
+    }
+    expect(Options.parse(['--skip-unchanged', '--test-randomize-ordering-seed=0']).skipUnchanged, isTrue);
+  });
+
   test('two CPUs start two workers in auto mode', () {
     expect([1, 2, 3, 4, 8, 18].map(initialWorkerCount), [1, 2, 2, 3, 6, 13]);
     expect(Options.parse(['--workers=1']).workers, 1);
-    expect(Options.parse(['--watch']).workers, 4);
+    expect([1, 2, 4, 8, 18].map(initialWatchWorkerCount), [1, 2, 2, 4, 10]);
+    expect(Options.parse(['--watch', '--workers=1']).workers, 1);
+  });
+
+  test('--watch says why it starts that many workers', () {
+    String reason(List<String> arguments, int started, {double processors = 18}) =>
+        workerCountReason(Options.parse(arguments), started: started, processors: processors);
+    final planned = Options.parse(['--watch']).workers;
+    expect(reason(['--watch'], planned), '18 cores, adapts to 80% CPU, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 2.5), '2.5 cores, adapts to 80% CPU, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 1), '1 core, -j sets a maximum');
+    expect(reason(['--watch'], planned, processors: 0.5), '0.5 cores, -j sets a maximum');
+    expect(reason(['--watch', '-j', '6'], 6), 'set by --workers');
+    expect(reason(['--watch', '-j', '6'], 2), 'free memory allows no more, 6 otherwise');
   });
 
   test('live rails and the HTML timeline can be used independently or together', () {
@@ -40,5 +66,38 @@ void main() {
     expect(Options.parse([]).isolateFonts, isFalse);
     expect(Options.parse(['--isolate-fonts']).isolateFonts, isTrue);
     expect(Options.parse(['--isolate-fonts', '--no-isolate-fonts']).isolateFonts, isFalse);
+  });
+
+  test('--memory-guard is on by default, accepts on/off env values, and rejects typos', () {
+    expect(Options.parse([], environment: const {}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': ''}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': '1'}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'on'}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'true'}).memoryGuard, isTrue);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'YES'}).memoryGuard, isTrue);
+    expect(Options.parse(['--no-memory-guard'], environment: const {}).memoryGuard, isFalse);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'off'}).memoryGuard, isFalse);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'false'}).memoryGuard, isFalse);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'no'}).memoryGuard, isFalse);
+    expect(Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': ' 0 '}).memoryGuard, isFalse);
+    expect(Options.parse(['--memory-guard'], environment: const {'HOTTEST_MEMORY_GUARD': 'off'}).memoryGuard, isTrue);
+    expect(() => Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'of'}), throwsA(isA<UsageException>()));
+    expect(
+      () => Options.parse([], environment: const {'HOTTEST_MEMORY_GUARD': 'disabled'}),
+      throwsA(isA<UsageException>()),
+    );
+  });
+
+  test('--tags and --exclude-tags take boolean selectors', () {
+    final options = Options.parse(['--tags=slow && !network,ui', '-x', 'flaky || broken']);
+    expect(options.tags, ['slow && !network', 'ui']);
+    expect(options.excludeTags, ['flaky || broken']);
+  });
+
+  test('--tags and --exclude-tags reject invalid selectors', () {
+    expect(() => Options.parse(['--tags=slow', '--tags=a &&']), throwsA(isA<UsageException>()));
+    expect(() => Options.parse(['--tags=']), throwsA(isA<UsageException>()));
+    expect(() => Options.parse(['-t', 'a b']), throwsA(isA<UsageException>()));
+    expect(() => Options.parse(['--exclude-tags=a &&']), throwsA(isA<UsageException>()));
   });
 }

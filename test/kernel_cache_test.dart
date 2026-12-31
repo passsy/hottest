@@ -1,7 +1,10 @@
 import 'dart:io';
 
+import 'package:hottest/src/compile/fingerprint.dart';
 import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:test/test.dart';
+
+import 'src/hottest_binary.dart';
 
 Directory tempDir() {
   final dir = Directory.systemTemp.createTempSync('hottest_kernel_cache_test');
@@ -33,6 +36,42 @@ void main() {
     expect(copy.readAsStringSync(), 'kernel');
   });
 
+  test('a kernel is only kept when it is known to have the same flags', () {
+    // The directory can be gone when a watch restarts.
+    final dill = File('${tempDir().path}/build/watch-2.dill');
+    final sources = File('${dill.path}.sources');
+    const flags = ['-DKEY=two\nlines', '-DVERSION=1'];
+    const otherFlags = ['-DKEY=two\nlines', '-DVERSION=2'];
+    void compile() {
+      dill.writeAsStringSync('kernel');
+      sources.writeAsStringSync('sources');
+    }
+
+    dropKernelOfOtherFlags(dill, otherFlags);
+    fingerprintOf(dill).deleteSync();
+
+    // Nobody knows the flags, as after an older hottest.
+    compile();
+    dropKernelOfOtherFlags(dill, flags);
+    expect([dill.existsSync(), sources.existsSync()], [false, false]);
+
+    // Killed right after the compile.
+    compile();
+    dropKernelOfOtherFlags(dill, flags);
+    expect([dill.existsSync(), sources.existsSync()], [true, true]);
+
+    // A complete fingerprint, as after a run.
+    fingerprintOf(dill).writeAsStringSync(compileFingerprint(sources, flags)!);
+    dropKernelOfOtherFlags(dill, flags);
+    expect(dill.existsSync(), isTrue);
+
+    dropKernelOfOtherFlags(dill, otherFlags);
+    expect([dill.existsSync(), sources.existsSync()], [false, false]);
+    compile();
+    dropKernelOfOtherFlags(dill, flags);
+    expect(dill.existsSync(), isFalse);
+  });
+
   test('another checkout starts from the kernel of the first', () async {
     final temp = tempDir().absolute;
     final cache = Directory('${temp.path}/cache');
@@ -40,6 +79,14 @@ void main() {
     final second = await _package('${temp.path}/second');
 
     await _hottest(first, cache);
+    for (final name in ['entry', 'worker', 'hybrid', 'reads']) {
+      final source = File('${first.path}/build/hottest/$name.dart').readAsLinesSync();
+      expect(source.take(3), contains('// ignore_for_file: type=lint, unused_import'), reason: name);
+    }
+    expect(
+      File('${first.path}/build/hottest/entry.dart').readAsStringSync(),
+      contains('(Future<void> Function() main) async => main()'),
+    );
 
     expect(await _hottest(second, cache), contains('compile (from ~/.cache)'));
   }, timeout: const Timeout(Duration(minutes: 3)));
@@ -59,13 +106,13 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 3)));
 }
 
-/// Runs hottest from source in [project], with its cache in [cache].
+/// Runs hottest in [project], with its cache in [cache].
 Future<String> _hottest(Directory project, Directory cache, [List<String> arguments = const []]) async {
   final result = await Process.run(
     Platform.resolvedExecutable,
-    ['run', '${Directory.current.path}/bin/hottest.dart', ...arguments],
+    [...await HottestBinary.command, '--live=log', ...arguments],
     workingDirectory: project.path,
-    environment: {'XDG_CACHE_HOME': cache.path},
+    environment: {...HottestBinary.environment, 'XDG_CACHE_HOME': cache.path},
   );
   final output = '${result.stdout}${result.stderr}';
   expect(result.exitCode, 0, reason: output);

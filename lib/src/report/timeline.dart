@@ -130,6 +130,7 @@ const seconds = ms => (ms/1000).toFixed(end-start < 20 ? 6 : 3) + 's';
 const span = test => +((test.endMs-test.startMs).toFixed(3)) + ' ms';
 const nameOf = test => test.name.slice(test.file.length).trim() || test.name;
 function scheduling(test) {
+  if (test.hook) return '';
   const s = test.schedule;
   if (s.position > 1) {
     return '';
@@ -152,6 +153,7 @@ const reasons = {
   tail: ['Remaining work', 'All files were claimed. This file had the most remaining work per worker.']
 };
 function label(test) {
+  if (test.hook) return 'Group hook';
   const s = test.schedule;
   if (scheduling(test) === 'balance') {
     return '● Load balancing';
@@ -162,6 +164,7 @@ function label(test) {
   return s.position > 1 ? 'Same batch' : reasons[s.reason][0];
 }
 function why(test) {
+  if (test.hook) return 'Runs with the group.';
   const s = test.schedule;
   const peers = s.sharedWith.map(id => 'Worker ' + id).join(', ');
   const lines = [label(test) + ' at ' + seconds(s.atMs) + '.'];
@@ -187,7 +190,7 @@ function showTest(event,test) {
   name.textContent = nameOf(test);
   file.textContent = test.file;
   info.textContent = ['Worker ' + test.worker, test.outcome, seconds(test.startMs) + ' – ' + seconds(test.endMs),
-    span(test) + ' span', test.ms + ' ms test', test.cpuMs == null ? '' : test.cpuMs + ' ms CPU'].filter(Boolean).join(' · ');
+    span(test) + ' span', test.ms + (test.hook ? ' ms hook' : ' ms test'), test.cpuMs == null ? '' : test.cpuMs + ' ms CPU'].filter(Boolean).join(' · ');
   decision.className = '';
   decision.textContent = why(test);
   placeHint(event);
@@ -200,7 +203,7 @@ function placeHint(event) {
 }
 byId('balanceCount').textContent = '● Load balancing (' + tests.filter(t => scheduling(t) === 'balance').length + ')';
 byId('stealCount').textContent = '◆ Work stealing (' + tests.filter(t => scheduling(t) === 'steal').length + ')';
-byId('stats').textContent = `${tests.length.toLocaleString()} tests  ·  ${files.size} files  ·  ${peakWorkers} peak workers  ·  ${seconds(duration)} test window`;
+byId('stats').textContent = `${tests.filter(t => !t.hook).length.toLocaleString()} tests  ·  ${files.size} files  ·  ${peakWorkers} peak workers  ·  ${seconds(duration)} test window`;
 const lanes = new Map();
 for (const id of [...workers.keys()].sort((left,right) => left-right)) {
   const canvas = document.createElement('canvas');
@@ -410,7 +413,7 @@ function draw() {
   cursor.hidden = true;
   hint.hidden = true;
   byId('detail').textContent = workerOnly ? 'This run recorded workers only. Run again to capture system usage.' :
-    'Peaks cover the visible interval, sampled every 250 ms. Hottest includes workers and coordinator. Other ≈ total minus Hottest. Shared memory and sample timing can affect estimates. — means unavailable.';
+    'Peaks cover the visible interval, sampled every 250 ms. Hottest includes the coordinator, workers, and the programs your tests start. Other ≈ total minus Hottest. Shared memory and sample timing can affect estimates. — means unavailable.';
   updateRange();
   byId('out').disabled = byId('reset').disabled = start === first && end === last;
   byId('in').disabled = end-start <= 1;
@@ -432,13 +435,15 @@ function renderTable() {
     for (const value of [test.worker, seconds(test.startMs), span(test), label(test), test.outcome]) row.insertCell().textContent = value;
     row.cells[4].className = scheduling(test);
     row.cells[4].append(document.createElement('small'));
-    const peers = test.schedule.sharedWith.map(id => 'W' + id).join(', ');
-    row.cells[4].lastChild.textContent = 'Picked ' + seconds(test.schedule.atMs) + (peers ? ' · shared with ' + peers : '');
+    if (!test.hook) {
+      const peers = test.schedule.sharedWith.map(id => 'W' + id).join(', ');
+      row.cells[4].lastChild.textContent = 'Picked ' + seconds(test.schedule.atMs) + (peers ? ' · shared with ' + peers : '');
+    }
     row.onpointermove = event => showTest(event,test);
     row.onpointerleave = () => hint.hidden = true;
     row.lastChild.className = test.outcome;
   }
-  byId('count').textContent = visible.length ? `${offset+1}–${Math.min(offset+pageSize,visible.length)} of ${visible.length} tests` : 'No matching tests';
+  byId('count').textContent = visible.length ? `${offset+1}–${Math.min(offset+pageSize,visible.length)} of ${visible.length} entries` : 'No matching tests';
   byId('back').disabled = page === 0;
   byId('next').disabled = offset+pageSize >= visible.length;
 }

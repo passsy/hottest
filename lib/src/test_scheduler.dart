@@ -36,9 +36,8 @@ abstract interface class Scheduler {
   /// Returns [indices] from a worker that stopped before running them.
   void giveBack(List<int> indices);
 
-  /// Records that test [index] finished in [ms] (of which [setUpAllMs] was
-  /// `setUpAll`).
-  void finished(int index, {required int ms, int setUpAllMs = 0});
+  /// Records that test [index] finished in [ms].
+  void finished(int index, {required int ms});
 }
 
 /// Hands out tests for per-test isolation, where every test runs alone in its
@@ -254,7 +253,7 @@ class TestScheduler implements Scheduler {
   }
 
   @override
-  void finished(int index, {required int ms, int setUpAllMs = 0}) {
+  void finished(int index, {required int ms}) {
     _finished = (ms: _finished.ms + ms, count: _finished.count + 1);
     _notify();
   }

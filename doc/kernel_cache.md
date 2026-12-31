@@ -50,7 +50,8 @@ A new worktree is an rsync copy of the checkout at another path, without `build/
 
 Every level only gives the compiler a starting point.
 The frontend server compares every library in the kernel with its source file and recompiles the ones that differ, plus everything that depends on them.
-A wrong or stale kernel therefore costs time, never correctness.
+A stale kernel therefore costs time, never correctness.
+The exception is a kernel compiled with other flags: its unchanged libraries keep the constants of the old `--dart-define`s, so hottest never starts from one.
 
 ## Level 1: the build kernel
 
@@ -58,10 +59,17 @@ After each compile the frontend server writes `build/hottest/entry.dill`.
 The next run starts from it and compiles only the files that changed.
 If neither the sources nor the lockfile nor the flags changed, hottest skips the compiler altogether, based on the size and modification time of every source.
 
+`entry.dill.fingerprint` holds the flags and those sizes and times.
+With `--dart-define`s, the names get a suffix, like `entry_1x2y3z.dill`, so each set of defines has its own kernel.
+Before a run or `--watch` compiles, it deletes a kernel whose fingerprint is missing or has other flags, as after a Flutter upgrade, and writes the flags for the next one.
+
 ## Level 2: the project kernel
 
 A run with an empty `build/` copies the newest project kernel for its key to `build/hottest/entry.dill` and continues from there like level 1.
 After each compile it copies its own `entry.dill` back, replacing what was there.
+
+When several runs overlap in one checkout, only the one using `entry.dill` stores a project kernel.
+The others can also start from the project kernel. They compile to `entry-2.dill`, `entry-3.dill` and so on, and delete those files when they end.
 
 | Step | Worktree A | Worktree B (new) | `kernel/<key>.dill` holds |
 | --- | --- | --- | --- |
@@ -70,13 +78,13 @@ After each compile it copies its own `entry.dill` back, replacing what was there
 | A runs again | starts from its own `entry.dill` | | A's program |
 | B runs again | | starts from its own `entry.dill` | unchanged when nothing compiled |
 
-- **B starts from another checkout's kernel only once:** on its first run, after its `build/` was deleted, or after other `--dart-define`s, which delete `entry.dill`.
+- **B starts from another checkout's kernel only once:** on its first run, after its `build/` was deleted, or with other `--dart-define`s, which have their own kernel.
   From then on it starts from its own.
 - **Which kernel B gets:** the last one any checkout with the same key stored, not necessarily A's.
 - **`entry.dill` is rewritten** on every compile.
   hottest compiles when the size or modification time of any source of the program, the lockfile, the package config or the native assets changed, or the flags did.
   When nothing changed it skips the compiler and leaves `entry.dill` and the project kernel alone.
-  `--watch` rewrites `entry.dill` on every save and never stores a project kernel.
+  `--watch` uses its own `watch.dill` (or `watch-2.dill` and so on) and never stores a project kernel.
 
 **Key:** SDK path, compile flags including `--dart-define`, the content of `pubspec.lock`, and the current directory relative to the repository root (relevant for a package inside a monorepo).
 The checkout path is not part of the key.
@@ -138,6 +146,7 @@ A checkout that has its `build/` stays on level 1 after a lockfile change: the c
 - **Fill:** if a package has no kernel holding what the program reached, hottest compiles the whole program a second time, split by package.
   - lichess takes 18.3 s for that, longer than a cold compile, and writes 144 package kernels.
   - On a developer machine the fill runs in the background after hottest exits, at low priority.
+    Only the run using `entry.dill` starts it, since the others delete their files on exit.
   - On CI it runs only when the cache is kept (`kernel/` or `packages/` exists), inside the job, at low priority next to the tests.
     A cold lichess CI job took 71.9 s with the fill against 71.4 s without, because the fill ends before the tests do.
   - It always recompiles everything, because compiling only the missing packages crashes the frontend server of Flutter 3.47.
@@ -152,7 +161,7 @@ build/hottest/entry.dill exists?   → level 1, compile the diff
 else project kernel for this key?  → level 2, compile the diff + the test files
 else package kernels?              → level 3, compile the project + uncached packages
 else                               → cold
-afterwards: store the project kernel, fill missing package kernels
+afterwards: store the project kernel (entry.dill only), fill missing package kernels
 ```
 
 ## Scenarios with numbers

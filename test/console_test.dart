@@ -31,12 +31,12 @@ void main() {
   });
 
   test('slowFileWarning warns when a single file dominates a multi-file run while workers sit idle', () {
-    final names = [
-      'test/big_test.dart t1',
-      'test/big_test.dart t2',
-      'test/big_test.dart t3',
-      'test/small_test.dart s1',
-      'test/small_test.dart s2',
+    final declarations = [
+      _declaration('test/big_test.dart', 't1'),
+      _declaration('test/big_test.dart', 't2'),
+      _declaration('test/big_test.dart', 't3'),
+      _declaration('test/small_test.dart', 's1'),
+      _declaration('test/small_test.dart', 's2'),
     ];
     final results = {
       0: TestResult(6000, const [], null),
@@ -45,7 +45,7 @@ void main() {
       3: TestResult(500, const [], null),
       4: TestResult(500, const [], null),
     };
-    final warning = slowFileWarning(names: names, results: results, testsPhaseMs: 20000, workers: 4);
+    final warning = slowFileWarning(declarations: declarations, results: results, testsPhaseMs: 20000, workers: 4);
     expect(warning, isNotNull);
     expect(warning, contains('test/big_test.dart (3 tests)'));
     expect(warning, contains('19.0s'));
@@ -56,12 +56,12 @@ void main() {
   });
 
   test('slowFileWarning lists multiple bottleneck files when more than one dominates on many workers', () {
-    final names = [
-      'test/big_a_test.dart a1',
-      'test/big_a_test.dart a2',
-      'test/big_b_test.dart b1',
-      'test/big_b_test.dart b2',
-      'test/tiny_test.dart t1',
+    final declarations = [
+      _declaration('test/big_a_test.dart', 'a1'),
+      _declaration('test/big_a_test.dart', 'a2'),
+      _declaration('test/big_b_test.dart', 'b1'),
+      _declaration('test/big_b_test.dart', 'b2'),
+      _declaration('test/tiny_test.dart', 't1'),
     ];
     final results = {
       0: TestResult(9000, const [], null),
@@ -70,15 +70,37 @@ void main() {
       3: TestResult(8000, const [], null),
       4: TestResult(100, const [], null),
     };
-    final warning = slowFileWarning(names: names, results: results, testsPhaseMs: 19000, workers: 8);
+    final warning = slowFileWarning(declarations: declarations, results: results, testsPhaseMs: 19000, workers: 8);
     expect(warning, isNotNull);
     expect(warning, contains('2 files took most of the 19.0s test run on 8 workers'));
     expect(warning, contains('test/big_a_test.dart (2 tests, 18.0s)'));
     expect(warning, contains('test/big_b_test.dart (2 tests, 16.0s)'));
   });
 
+  test('slowFileWarning keeps files apart whose paths are equal up to a space', () {
+    final declarations = [
+      _declaration('test/my dir/big_test.dart', 'b1'),
+      _declaration('test/my dir/big_test.dart', 'b2'),
+      _declaration('test/my dir/small_test.dart', 's1'),
+      _declaration('test/other_test.dart', 'o1'),
+    ];
+    final results = {
+      0: TestResult(9000, const [], null),
+      1: TestResult(9000, const [], null),
+      2: TestResult(500, const [], null),
+      3: TestResult(500, const [], null),
+    };
+    final warning = slowFileWarning(declarations: declarations, results: results, testsPhaseMs: 20000, workers: 4);
+    expect(warning, contains('⚠ test/my dir/big_test.dart (2 tests) took 18.0s of the 20.0s'));
+  });
+
   test('slowFileWarning stays silent when single worker, single file, fast run, single test, or balanced', () {
-    final names = ['test/a_test.dart a1', 'test/a_test.dart a2', 'test/b_test.dart b1', 'test/b_test.dart b2'];
+    final declarations = [
+      _declaration('test/a_test.dart', 'a1'),
+      _declaration('test/a_test.dart', 'a2'),
+      _declaration('test/b_test.dart', 'b1'),
+      _declaration('test/b_test.dart', 'b2'),
+    ];
     final results = {
       0: TestResult(5000, const [], null),
       1: TestResult(5000, const [], null),
@@ -86,13 +108,13 @@ void main() {
       3: TestResult(5000, const [], null),
     };
     // Balanced on 2 workers: each worker was busy for the entire 10s (evenShare = 10s).
-    expect(slowFileWarning(names: names, results: results, testsPhaseMs: 10000, workers: 2), isNull);
+    expect(slowFileWarning(declarations: declarations, results: results, testsPhaseMs: 10000, workers: 2), isNull);
     // Single worker.
-    expect(slowFileWarning(names: names, results: results, testsPhaseMs: 20000, workers: 1), isNull);
+    expect(slowFileWarning(declarations: declarations, results: results, testsPhaseMs: 20000, workers: 1), isNull);
     // Short run (<5s).
     expect(
       slowFileWarning(
-        names: names,
+        declarations: declarations,
         results: {
           0: TestResult(1500, const [], null),
           1: TestResult(1500, const [], null),
@@ -107,7 +129,7 @@ void main() {
     // Single file run.
     expect(
       slowFileWarning(
-        names: ['test/only_test.dart t1', 'test/only_test.dart t2'],
+        declarations: [_declaration('test/only_test.dart', 't1'), _declaration('test/only_test.dart', 't2')],
         results: {0: TestResult(5000, const [], null), 1: TestResult(5000, const [], null)},
         testsPhaseMs: 10000,
         workers: 4,
@@ -117,7 +139,7 @@ void main() {
     // Slowest file has only 1 test (cannot be split).
     expect(
       slowFileWarning(
-        names: ['test/one_slow_test.dart t1', 'test/fast_test.dart t2'],
+        declarations: [_declaration('test/one_slow_test.dart', 't1'), _declaration('test/fast_test.dart', 't2')],
         results: {0: TestResult(10000, const [], null), 1: TestResult(100, const [], null)},
         testsPhaseMs: 10000,
         workers: 4,
@@ -125,4 +147,8 @@ void main() {
       isNull,
     );
   });
+}
+
+Declaration _declaration(String file, String test) {
+  return (file: file, name: '$file $test', url: null, line: null, column: null, timeoutMs: null);
 }

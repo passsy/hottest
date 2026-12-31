@@ -24,6 +24,8 @@ import 'package:test_api/src/backend/test.dart';
 // Copied next to this file into the project, which has no hottest package.
 // ignore: always_use_package_imports
 import 'hybrid.dart';
+// ignore: always_use_package_imports
+import 'reads.dart';
 
 /// Prefix of every protocol line on stdout, so engine and app output can't
 /// be confused with it.
@@ -36,9 +38,11 @@ const String protocolPrefix = '\u0001HOTTEST ';
 /// on stdin, one at a time, in this warm process:
 ///
 /// - stdin: `FILES <json>` before declaration, then `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
-///   or `EXIT`
+///   or `EXIT`. `CANCEL` skips each `RUN` before it that has not started, with a `RESULT` that says `notRun`
+///   and `HOOK_ACK` answers each `HOOK_DONE`, without it the worker runs nothing further
 /// - stdout: `READY <json>` with name and declaration of each test and the
-///   files whose main threw, `RESULT <json>`
+///   files whose main threw, `HOOK_START` and `HOOK_DONE` around group hooks,
+///   and `RESULT <json>` for each requested test
 ///
 /// Output a test prints is captured and only reported when the test fails.
 /// The network of the worker, first thing in the entry's main, before a
@@ -162,9 +166,114 @@ SendPort? Function(String name)? lookupPort;
 Map<String, String> Function()? flutterSettings;
 
 /// Registers a callback invoked when `loadFontFromList` / `FontLoader.load`
-/// notifies `PaintingBinding.instance.systemFonts`. Returns whether a listener
-/// was attached. Set by the entry of a Flutter project.
+/// loaded fonts into this isolate's process. Returns whether it is registered.
+/// Set by the entry of a Flutter project.
 bool Function(void Function() onFontsLoaded)? watchSystemFonts;
+
+/// The `flutter_test_config.dart` and test files that loaded fonts, in the
+/// worker's own isolate also those its engines reported. The fonts stay in its
+/// process, and the engine of each file loads those of its config again.
+final _fontSources = <String>{};
+
+/// `--isolate-fonts`, without it nothing watches for fonts.
+final bool _isolateFonts = Platform.environment['HOTTEST_ISOLATE_FONTS'] == 'true';
+
+/// Whether this isolate notices fonts, and noticed any since [_fontSources]
+/// was last updated.
+bool _watchesFonts = false;
+bool _fontsLoaded = false;
+
+void _watchFonts() {
+  if (_isolateFonts && !_watchesFonts) {
+    _watchesFonts = watchSystemFonts?.call(() => _fontsLoaded = true) ?? false;
+  }
+}
+
+/// Notes the files that tests read by their path, for `--watch`, which sets
+/// the directories where changes count.
+final ReadRecorder? _recorder = switch (Platform.environment['HOTTEST_READ_ROOTS']) {
+  final roots? => ReadRecorder((jsonDecode(roots) as List).cast<String>()),
+  null => null,
+};
+
+/// What test files and configs read, for the next message to the coordinator.
+final _reads = <Map<Object?, Object?>>[];
+
+/// The test file that [declareFile] declares.
+String? _declaringFile;
+
+void _recordReads() {
+  // Not in place of overrides of a test, which hold for its whole process.
+  if (_recorder != null && IOOverrides.current == null) {
+    IOOverrides.global = _recorder;
+  }
+}
+
+/// Everything read since the last note was read by [sources], while they
+/// declared their tests or ran them.
+void _noteReads(Iterable<String> sources, {required bool declaring}) {
+  final recorder = _recorder;
+  if (recorder == null) {
+    return;
+  }
+  final (:reads, :isComplete) = recorder.take();
+  final reusable = recorder.canReuse && IOOverrides.current == recorder;
+  if (reads.isEmpty && isComplete && reusable) {
+    return;
+  }
+  for (final source in sources) {
+    _reads.add({
+      ..._readsMessage(source, reads, isComplete: isComplete, declaring: declaring),
+      if (!reusable) 'unsupported': true,
+    });
+  }
+}
+
+/// Unless it [isComplete], [source] read more than [reads].
+void _addReads(String source, List<(ReadKind, String)> reads, {required bool isComplete, required bool declaring}) {
+  _reads.add(_readsMessage(source, reads, isComplete: isComplete, declaring: declaring));
+}
+
+Map<Object?, Object?> _readsMessage(
+  String source,
+  List<(ReadKind, String)> reads, {
+  required bool isComplete,
+  required bool declaring,
+}) => {
+  'source': source,
+  'declaring': declaring,
+  'isComplete': isComplete,
+  for (final kind in ReadKind.values)
+    kind.name: [
+      for (final (it, path) in reads)
+        if (it == kind) path,
+    ],
+};
+
+/// Moves what an engine attached to its message, the font sources and the
+/// files it read, to that of this process.
+void _takeNotes(Map<String, Object?> message) {
+  if (message.remove('reads') case final List<Object?> reads) {
+    _reads.addAll(reads.cast<Map<Object?, Object?>>());
+  }
+  if (message.remove('fontSources') case final List<Object?> sources) {
+    _fontSources.addAll(sources.cast<String>());
+  }
+}
+
+void _noteFonts(String source) {
+  if (_fontsLoaded) {
+    _fontsLoaded = false;
+    _fontSources.add(source);
+  }
+}
+
+/// The `flutter_test_config.dart` at [path] set up what it does and runs the
+/// main of a file now.
+void configSetUp(String path) {
+  _noteFonts(path);
+  _noteReads([path, if (_declaringFile case final file?) file], declaring: true);
+}
 
 /// [flutterSettings] when this engine ran its first test, before the setUpAll
 /// of the file: what a fresh engine starts with.
@@ -205,6 +314,11 @@ final bool _isolatePerTest = _isolation == 'test';
 String? _initialDirectory;
 
 void _resetDirectory() {
+  _restoreDirectory();
+  _recorder?.resetDirectory();
+}
+
+void _restoreDirectory() {
   final dir = _initialDirectory;
   if (dir == null) {
     return;
@@ -396,6 +510,32 @@ final Pointer<Void> Function(int size) _malloc = DynamicLibrary.process()
 final void Function(Pointer<Void> pointer) _free = DynamicLibrary.process()
     .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('free');
 
+/// The worker process's original stdout, captured before user code can replace
+/// `IOOverrides.global`.
+Stdout? _hostStdout;
+
+/// Completed by the `HOOK_ACK` of the coordinator, or when it is gone.
+Completer<void>? _hookAck;
+bool _coordinatorGone = false;
+
+/// Tells the coordinator that a group hook starts or ended.
+///
+/// After `HOOK_DONE` it waits for `HOOK_ACK`. The coordinator never sends it
+/// for a hook that timed out, so nothing else runs in this worker while its
+/// coverage is collected.
+Future<void> _writeHook(String type, Map<String, Object?> payload) async {
+  final ack = type == 'HOOK_DONE' && !_coordinatorGone ? _hookAck = Completer<void>() : null;
+  final output = _hostStdout ?? stdout;
+  output.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
+  await output.flush();
+  await ack?.future;
+}
+
+void _completeHookAck() {
+  _hookAck?.complete();
+  _hookAck = null;
+}
+
 /// The engine or isolate of one file, seen from the worker.
 class _FileEngine {
   _FileEngine._(this.file, this._replies, this._iterator, this._commands, this._isolate, this._onExit, this._exited);
@@ -542,22 +682,10 @@ class _FileEngine {
         }
         commands.send([file, false, false, singleTest.index, singleTest.position, singleTest.expectedName]);
       }
-      final hasResult = await Future.any<bool>([iterator.moveNext(), exited.future.then((_) => false)]);
-      if (!hasResult) {
-        throw StateError('the engine of $file ended');
-      }
-      final message = iterator.current! as List<Object?>;
-      final type = message[0]! as String;
-      if (type == 'ERROR') {
-        throw StateError('the engine of $file failed: ${message[1]}');
-      }
-      if (type != 'RESULT') {
-        throw StateError('the engine of $file sent $type, expected RESULT');
-      }
-      final result = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
-      commands ??= result.remove('commands') as SendPort?;
-      final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited)
-        ..positions.add(singleTest.position);
+      final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited);
+      final result = await engine._next('RESULT');
+      engine._commands ??= result.remove('commands') as SendPort?;
+      engine.positions.add(singleTest.position);
       return (engine: engine, result: result);
     } catch (_) {
       onExit.close();
@@ -576,24 +704,44 @@ class _FileEngine {
 
   final ReceivePort _replies;
   final StreamIterator<Object?> _iterator;
-  final SendPort? _commands;
+  SendPort? _commands;
   final Isolate? _isolate;
   final ReceivePort _onExit;
   final Completer<void> _exited;
 
   Future<Map<String, Object?>> _next(String type) async {
-    final hasNext = await Future.any<bool>([_iterator.moveNext(), _exited.future.then((_) => false)]);
-    if (!hasNext) {
+    final message = await _nextOrExit(type);
+    if (message == null) {
       throw StateError('the engine of $file ended');
     }
-    final [got as String, payload] = _iterator.current! as List<Object?>;
-    if (got == 'ERROR') {
-      throw StateError('the engine of $file failed: $payload');
+    return message;
+  }
+
+  Future<Map<String, Object?>?> _nextOrExit(String type) async {
+    while (true) {
+      final hasNext = await Future.any<bool>([_iterator.moveNext(), _exited.future.then((_) => false)]);
+      if (!hasNext) {
+        return null;
+      }
+      final message = _iterator.current! as List<Object?>;
+      final got = message[0]! as String;
+      if (got == 'HOOK_START' || got == 'HOOK_DONE') {
+        final payload = (message[1]! as Map<Object?, Object?>).cast<String, Object?>();
+        await _writeHook(got, payload);
+        (message[2] as SendPort?)?.send(null);
+        continue;
+      }
+      final payload = message[1];
+      if (got == 'ERROR') {
+        throw StateError('the engine of $file failed: $payload');
+      }
+      if (got != type) {
+        throw StateError('the engine of $file sent $got, expected $type');
+      }
+      final result = (payload! as Map<Object?, Object?>).cast<String, Object?>();
+      _takeNotes(result);
+      return result;
     }
-    if (got != type) {
-      throw StateError('the engine of $file sent $got, expected $type');
-    }
-    return (payload! as Map<Object?, Object?>).cast<String, Object?>();
   }
 
   /// The positions in [file] of the tests this engine ran, in order.
@@ -609,6 +757,7 @@ class _FileEngine {
 
   /// Runs the file's tearDownAlls and ends the engine or isolate.
   Future<void> close({Future<void> Function(String isolateId)? drainIsolate}) async {
+    Map<String, Object?>? bye;
     try {
       if (!_exited.isCompleted) {
         final commands = _commands;
@@ -616,7 +765,14 @@ class _FileEngine {
           await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
         } else {
           commands.send('EXIT');
-          final bye = await Future.any<Map<String, Object?>?>([_next('BYE'), _exited.future.then((_) => null)]);
+          try {
+            bye = await _nextOrExit('BYE');
+          } on Object {
+            // A tearDownAll ended the engine.
+            if (!_isolateFonts) {
+              rethrow;
+            }
+          }
           final isolateId = bye?['isolateId'] as String?;
           if (isolateId != null && drainIsolate != null && !_exited.isCompleted) {
             await drainIsolate(isolateId);
@@ -626,6 +782,14 @@ class _FileEngine {
             await _exited.future.timeout(const Duration(seconds: 5), onTimeout: () {});
           }
         }
+      }
+      if (bye == null && _recorder != null) {
+        // It ended without telling what it read.
+        _addReads(file, const [], isComplete: false, declaring: false);
+      }
+      if (bye == null && _isolateFonts) {
+        // It ended by itself and may have loaded fonts before.
+        _fontSources.add(file);
       }
     } finally {
       _onExit.close();
@@ -739,6 +903,15 @@ final Metadata _projectConfig = () {
   );
 }();
 
+/// When spawning an isolate or engine to run a single test in per-test
+/// isolation, the target test's position in its file so [_RecordingDeclarer]
+/// can skip registering the other tests of that file.
+int? _singleTestPosition;
+
+/// Whether [declareFile] looked only for the test at [_singleTestPosition],
+/// so tests of the file can be missing.
+bool _declaredFiltered = false;
+
 /// Declares the tests of the test file at [path] in a group named after it.
 ///
 /// Every file gets a declarer of its own, as with dart test, so its main can
@@ -751,11 +924,6 @@ final Metadata _projectConfig = () {
 ///
 /// [testOn], [timeout], [skip] and [tags] come from the file's library
 /// annotations, the project's dart_test.yaml applies below them.
-/// When spawning an isolate or engine to run a single test in per-test
-/// isolation, the target test's position in its file so [_RecordingDeclarer]
-/// can skip registering the other tests of that file.
-int? _singleTestPosition;
-
 Future<void> declareFile(
   String path,
   Future<void> Function() declare, {
@@ -775,6 +943,7 @@ Future<void> declareFile(
       _config.forTag.isEmpty &&
       _includeTags == BooleanSelector.all &&
       _excludeTags == BooleanSelector.none;
+  _declaredFiltered = canFilter;
   final filter = canFilter ? _TargetFilter(target) : null;
   final declarer = Declarer(
     collectTraces: _locate,
@@ -788,6 +957,10 @@ Future<void> declareFile(
       ),
     ),
   );
+  _declaringFile = path;
+  // What the worker itself read before.
+  _recorder?.canReuse = true;
+  _recorder?.take();
   try {
     // Not the binding's mock, which may only print in a test: a
     // flutter_test_config.dart like Flutter's own creates an HttpClient.
@@ -801,6 +974,9 @@ Future<void> declareFile(
     _notDeclared[path] = '$error\n$stack';
     return;
   } finally {
+    _noteFonts(path);
+    _noteReads([path], declaring: true);
+    _declaringFile = null;
     _resetDirectory();
   }
   _filePaths.add(path);
@@ -921,8 +1097,27 @@ Future<void> _runWorker(
   // only that file and takes its commands from the worker's isolate instead
   // of stdin.
   final SendPort? worker = engineReplies;
+  _hostStdout ??= stdout;
+  final engineHooks = <Object?>[];
   if (engineFile != null) {
     _declaring = {engineFile};
+    // Not through the worker, which waits for the result of the test. A test can
+    // replace stdout later.
+    final output = stdout;
+    _recorder?.onFile = (path) {
+      final read = _readsMessage(engineFile, [(ReadKind.path, path)], isComplete: true, declaring: false);
+      final message = jsonEncode({
+        'reads': [read],
+      });
+      try {
+        output.writeln('${protocolPrefix}READS $message');
+        return true;
+        // The test streams into stdout right now.
+        // ignore: avoid_catching_errors
+      } on StateError {
+        return false;
+      }
+    };
     _locate = engineLocate;
     _singleTestPosition = singleTest?.position;
   } else {
@@ -937,6 +1132,12 @@ Future<void> _runWorker(
   // The worker's own isolate passes each file's tests on to an engine or
   // isolate of the file, which runs them.
   final relays = engineFile == null;
+
+  // `RUN` commands that arrived, that were taken, and that arrived before the
+  // last `CANCEL`.
+  var arrivedRuns = 0;
+  var takenRuns = 0;
+  var cancelledRuns = 0;
 
   final pendingDrains = <String, Completer<void>>{};
   late final StreamIterator<String> commandsFromHost;
@@ -955,6 +1156,17 @@ Future<void> _runWorker(
               pendingDrains.remove(id)?.complete();
               return;
             }
+            if (line == 'HOOK_ACK') {
+              _completeHookAck();
+              return;
+            }
+            if (line == 'CANCEL') {
+              cancelledRuns = arrivedRuns;
+              return;
+            }
+            if (line.startsWith('RUN ')) {
+              arrivedRuns++;
+            }
             controller.add(line);
           },
           onError: controller.addError,
@@ -965,6 +1177,8 @@ Future<void> _runWorker(
               }
             }
             pendingDrains.clear();
+            _coordinatorGone = true;
+            _completeHookAck();
             controller.close();
           },
         );
@@ -1016,7 +1230,9 @@ Future<void> _runWorker(
       await _announceTearDown(current.file);
     }
     try {
-      await current?.close(drainIsolate: drainIsolate);
+      if (current != null) {
+        await current.close(drainIsolate: drainIsolate);
+      }
     } finally {
       _resetDirectory();
       if (current != null) {
@@ -1053,8 +1269,17 @@ Future<void> _runWorker(
           _undeclarable[file] = threw;
         } else {
           _engineTests[file] = declaring.declared['tests']! as List<Object?>;
+          engineHooks.addAll(declaring.declared['hooks']! as List<Object?>);
         }
       } on Object catch (engineError, stack) {
+        if (_isolateFonts) {
+          // It may have loaded fonts before it ended.
+          _fontSources.add(file);
+        }
+        if (_recorder != null) {
+          // What it read went with it.
+          _addReads(file, const [], isComplete: false, declaring: true);
+        }
         _undeclarable[file] = '$error\nand alone in a fresh engine: $engineError\n$stack';
       } finally {
         // Declaration engines have no test profile to drain.
@@ -1072,12 +1297,31 @@ Future<void> _runWorker(
   // come last, so the indices of the tests before them stay.
   // A group belongs to one parent, so each file gets a root of its own, once.
   final rootOf = <Group, Group>{};
+  final hookNames = <Test, String>{};
+  final hookLocations = <Map<String, Object?>>[];
   Suite build() {
     final suite = Suite(Group.root(const []), SuitePlatform(Runtime.vm));
     tests.clear();
     testsOfFile.clear();
+    hookNames.clear();
+    hookLocations.clear();
+    final occurrences = <(String, String), int>{};
     void collect(Group group, List<Group> parents) {
       final groups = [...parents, group];
+      final file = _fileOf(groups);
+      final first = testsOfFile[file]?.length ?? 0;
+      // Distinguish sibling groups with the same description, even when
+      // per-test isolation filters out the other groups' test bodies.
+      for (final hook in [group.setUpAll, group.tearDownAll]) {
+        if (hook == null) {
+          continue;
+        }
+        final number = occurrences.update((file!, hook.name), (n) => n + 1, ifAbsent: () => 1);
+        final name = hookNames[hook] = number == 1 ? hook.name : '${hook.name} #$number';
+        if (_locate) {
+          hookLocations.add({'file': file, 'name': name, ..._location(hook, file)});
+        }
+      }
       for (final entry in group.entries) {
         if (entry is Group) {
           collect(entry, groups);
@@ -1099,6 +1343,17 @@ Future<void> _runWorker(
         (testsOfFile[file ?? ''] ??= []).add(tests.length);
         tests.add((test: entry, groups: groups, name: '$file ${entry.name}'));
       }
+      // Only a full declaration knows the group's file positions. A
+      // per-test engine may have filtered out every other test.
+      final setup = group.setUpAll;
+      if (setup != null && (engineFile == null || engineReportDeclarations)) {
+        hookLocations.add({
+          'file': file,
+          'name': hookNames[setup],
+          'first': first,
+          'end': testsOfFile[file]?.length ?? first,
+        });
+      }
     }
 
     for (final group in _fileGroups) {
@@ -1115,6 +1370,7 @@ Future<void> _runWorker(
     }
     _notDeclared.clear();
     _engineTests.clear();
+    engineHooks.clear();
     _undeclarable.clear();
     _fileGroups.clear();
     _filePaths.clear();
@@ -1141,6 +1397,8 @@ Future<void> _runWorker(
   }
 
   final declareStartUs = _profiling && relays ? developer.Timeline.now : 0;
+  _watchFonts();
+  _recordReads();
   var suite = await declare();
   if (_profiling && relays) {
     final count = _filePaths.length + _engineTests.length;
@@ -1155,17 +1413,6 @@ Future<void> _runWorker(
   // A test that skipped itself while it ran, with markTestSkipped, which
   // flutter test reports as skipped, not passed.
   var skippedWhileRunning = false;
-  // Whether this engine has attached a listener to PaintingBinding.systemFonts
-  // and whether any test/setUpAll in it loaded a custom font into the worker's
-  // process-global FontCollection.
-  var watchingFonts = false;
-  var fontsLoaded = false;
-
-  void ensureWatchingFonts() {
-    if (!watchingFonts && watchSystemFonts != null) {
-      watchingFonts = watchSystemFonts!(() => fontsLoaded = true);
-    }
-  }
 
   Future<List<String>> runLiveTest(Test test, List<Group> groups, StringBuffer output) async {
     final liveTest = test.load(suite, groups: groups);
@@ -1187,6 +1434,51 @@ Future<void> _runWorker(
     return runZoned(() => runLiveTest(test, groups, output), zoneValues: {#test.runner.test_channel: hybridChannel});
   }
 
+  final failedSetups = <Group, String>{};
+
+  Future<void> sendHook(String type, Map<String, Object?> payload) async {
+    if (worker != null) {
+      final ack = ReceivePort();
+      try {
+        worker.send([type, payload, ack.sendPort]);
+        await ack.first;
+      } finally {
+        ack.close();
+      }
+      return;
+    }
+    await _writeHook(type, payload);
+  }
+
+  // Relay hook boundaries through the parent worker and wait for the flush
+  // ack before running the callback, so a bound stdout in user code cannot
+  // break hook reporting and a synchronously blocking hook is still announced.
+  Future<bool> runHook(Test hook, List<Group> path, String file, {required bool setup}) async {
+    // test_api gives scaffold tests a fixed 12 minutes. Use the group's
+    // configured timeout independently of the test that triggered the hook.
+    final limit = path.last.metadata.timeout.apply(const Duration(seconds: 30))?.inMilliseconds;
+    final start = {'file': file, 'name': hookNames[hook] ?? hook.name, 'setup': setup, 'timeoutMs': limit};
+    await sendHook('HOOK_START', start);
+    final output = StringBuffer();
+    final errors = _currentErrors = <String>[];
+    final startUs = developer.Timeline.now;
+    // The coordinator owns the deadline. A local Future.timeout would
+    // leave the callback running alongside the next group in this engine.
+    errors.addAll(await runLive(hook, path, output));
+    // The binding can report an error just after the live test ends.
+    await Future<void>.delayed(Duration.zero);
+    _currentErrors = null;
+    final endUs = developer.Timeline.now;
+    final done = {
+      'startUs': startUs,
+      'endUs': endUs,
+      'errors': errors,
+      if (output.isNotEmpty && (errors.isNotEmpty || _profiling)) 'output': output.toString(),
+    };
+    await sendHook('HOOK_DONE', done);
+    return errors.isEmpty;
+  }
+
   /// Tears down every active group from innermost back to [common], matching
   /// package:test's group-scoped `tearDownAll` lifecycle.
   Future<void> leaveGroupsTo(int common) async {
@@ -1194,12 +1486,12 @@ Future<void> _runWorker(
       final leaving = activeGroups.removeLast();
       final tearDownAll = leaving.tearDownAll;
       if (tearDownAll != null) {
-        final groupFile = worker == null ? _fileOf(leaving.path) : null;
-        if (groupFile != null) {
+        final groupFile = _fileOf(leaving.path)!;
+        if (worker == null) {
           await _announceTearDown(groupFile);
         }
-        await runLive(tearDownAll, leaving.path, StringBuffer());
-        if (groupFile != null) {
+        await runHook(tearDownAll, leaving.path, groupFile, setup: false);
+        if (worker == null) {
           _announceTornDown();
         }
         if (_tearingDown.contains(_fileOf(leaving.path))) {
@@ -1209,26 +1501,44 @@ Future<void> _runWorker(
     }
   }
 
-  void send(String type, Object payload) {
+  // Every message tells which files loaded fonts into the process so far.
+  void send(String type, Map<String, Object?> payload) {
+    // The worker's own isolate can't tell which file loads fonts late.
+    _noteFonts(engineFile ?? 'unknown');
+    if (engineFile != null) {
+      _noteReads([engineFile], declaring: false);
+    }
+    final message = {
+      ...payload,
+      if (_fontSources.isNotEmpty) 'fontSources': [..._fontSources],
+      if (_reads.isNotEmpty) 'reads': [..._reads],
+    };
+    _reads.clear();
     if (worker != null) {
-      worker.send([type, payload]);
+      worker.send([type, message]);
       return;
     }
-    stdout.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
+    stdout.writeln('$protocolPrefix$type ${jsonEncode(message)}');
   }
 
   // The tests of this isolate, then those of the files declared in an
   // engine.
   void sendReady() {
     if (engineFile != null && !engineReportDeclarations) {
-      send('READY', const <String, Object?>{});
+      send('READY', <String, Object?>{});
       return;
     }
     send('READY', {
       'pid': pid,
+      'hooks': [...hookLocations, ...engineHooks],
       'tests': [
         for (final t in tests)
-          if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},
+          {
+            'file': _fileOf(t.groups),
+            'name': t.name,
+            'timeoutMs': _timeoutMs(t.test),
+            if (_locate) ..._location(t.test, _fileOf(t.groups)!),
+          },
         for (final tests in _engineTests.values) ...tests,
       ],
       'undeclarable': _undeclarable,
@@ -1254,8 +1564,8 @@ Future<void> _runWorker(
       }
     }
     if (local == null && filtered && _undeclarable[file] == null) {
-      // Filtering missed (e.g. dynamic test name or tag-specific test_on);
-      // fall back to full unfiltered declaration.
+      // The test name or declaration order may have changed since listing.
+      // Declare the full file to find the test by name.
       _singleTestPosition = null;
       suite = await declare();
       ofFile = testsOfFile[file];
@@ -1321,17 +1631,11 @@ Future<void> _runWorker(
     }
     await leaveGroupsTo(common);
 
-    final output = StringBuffer();
-    final testStartUs = _profiling ? developer.Timeline.now : null;
-    final cpuStart = _threadCpuMicros();
-    final stopwatch = Stopwatch()..start();
-    final errors = _currentErrors = <String>[];
+    var blockedBy = groups.map((group) => failedSetups[group]).whereType<String>().firstOrNull;
     _initialSettings ??= flutterSettings?.call();
-    ensureWatchingFonts();
+    _watchFonts();
     final setUpAllWatch = Stopwatch();
-    int? setUpAllStartUs;
-    int? setUpAllEndUs;
-    for (var i = common; i < groups.length; i++) {
+    for (var i = common; blockedBy == null && i < groups.length; i++) {
       final group = groups[i];
       final path = groups.sublist(0, i + 1);
       activeGroups.add((group: group, path: path, tearDownAll: group.tearDownAll));
@@ -1340,21 +1644,22 @@ Future<void> _runWorker(
       }
       final setUpAll = group.setUpAll;
       if (setUpAll != null) {
-        if (_profiling) {
-          setUpAllStartUs ??= developer.Timeline.now;
-        }
         setUpAllWatch.start();
-        errors.addAll(await runLive(setUpAll, path, output));
-        setUpAllWatch.stop();
-        if (_profiling) {
-          setUpAllEndUs = developer.Timeline.now;
+        if (!await runHook(setUpAll, path, file, setup: true)) {
+          blockedBy = failedSetups[group] = hookNames[setUpAll]!;
         }
+        setUpAllWatch.stop();
       }
     }
+    final output = StringBuffer();
+    final testStartUs = _profiling ? developer.Timeline.now : null;
+    final cpuStart = _threadCpuMicros();
+    final stopwatch = Stopwatch()..start();
+    final errors = _currentErrors = <String>[];
     skippedWhileRunning = false;
     final changedSettings = _changedSettings();
-    ensureWatchingFonts();
-    if (errors.isEmpty) {
+    _watchFonts();
+    if (blockedBy == null) {
       errors.addAll(await runLive(test, groups, output));
     }
     // Failures the binding reports right after the test.
@@ -1371,7 +1676,7 @@ Future<void> _runWorker(
     }
     send('RESULT', {
       'index': index,
-      'ms': stopwatch.elapsedMilliseconds,
+      'ms': blockedBy == null ? stopwatch.elapsedMilliseconds : 0,
       if (cpuStart != null) 'cpuMs': (_threadCpuMicros()! - cpuStart) ~/ 1000,
       if (processCpuMicros != null) 'processCpuMs': processCpuMicros ~/ 1000,
       if (_profiling) 'at': DateTime.now().millisecondsSinceEpoch,
@@ -1379,17 +1684,13 @@ Future<void> _runWorker(
         'testName': test.name,
         'startUs': testStartUs,
         'endUs': testEndUs,
-        if (setUpAllStartUs != null && setUpAllEndUs != null) ...{
-          'setUpAllStartUs': setUpAllStartUs,
-          'setUpAllEndUs': setUpAllEndUs,
-        },
       },
+      if (blockedBy != null) 'blockedBy': blockedBy,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (hasTearDownAll) 'hasTearDownAll': true,
       if (autoClose) 'autoClosing': true,
       if (replyCommands != null) 'commands': replyCommands,
       if (changedSettings.isNotEmpty) 'flutterSettings': changedSettings,
-      if (fontsLoaded) 'fontsLoaded': true,
       'errors': errors,
       if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
@@ -1397,6 +1698,9 @@ Future<void> _runWorker(
     return autoClose;
   }
 
+  // With --isolate-fonts, the coordinator replaces this process once an engine
+  // ended by itself, and runs the tests it has queued here in the new one.
+  var isReplaced = false;
   var autoClosing = false;
   if (singleTest != null && engineFile != null) {
     autoClosing = await executeDeclaredTest(
@@ -1404,7 +1708,7 @@ Future<void> _runWorker(
       singleTest.position,
       engineFile,
       singleTest.expectedName,
-      filtered: true,
+      filtered: _declaredFiltered,
     );
   } else {
     sendReady();
@@ -1447,6 +1751,7 @@ Future<void> _runWorker(
           );
         }
         setUpAllDone.clear();
+        failedSetups.clear();
         activeGroups.clear();
         sendReady();
         continue;
@@ -1472,7 +1777,7 @@ Future<void> _runWorker(
         send('ENGINE_CLOSED', const {});
         continue;
       }
-      if (!line.startsWith('RUN ')) {
+      if (!line.startsWith('RUN ') || isReplaced) {
         continue;
       }
       // `RUN <index> <position> <file>[\t<jsonName>]`: the test at that
@@ -1486,10 +1791,19 @@ Future<void> _runWorker(
       final position = int.parse(parts[1]);
       final file = parts.sublist(2).join(' ');
       if (relays) {
+        takenRuns++;
         try {
+          if (takenRuns > cancelledRuns && (_isolatePerTest && !_profiling || engine?.file != file)) {
+            await closeEngine();
+          }
+          // Not checked before, the tearDownAll of the file before can take a
+          // while.
+          if (takenRuns <= cancelledRuns) {
+            send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'notRun': true});
+            continue;
+          }
           final Map<String, Object?> result;
           if (_isolatePerTest && !_profiling) {
-            await closeEngine();
             final ran = await _FileEngine.runSingle(
               file,
               testMain,
@@ -1500,7 +1814,6 @@ Future<void> _runWorker(
             result = ran.result;
           } else {
             if (engine?.file != file) {
-              await closeEngine();
               final fileStartUs = _profiling ? developer.Timeline.now : 0;
               engine = await _FileEngine.spawn(file, testMain, testExecutable);
               if (_profiling) {
@@ -1529,6 +1842,15 @@ Future<void> _runWorker(
             }
           }
         } on Object catch (error, stack) {
+          if (_isolateFonts) {
+            isReplaced = true;
+            // The engine may have loaded fonts before it ended.
+            _fontSources.add(file);
+          }
+          if (engine == null && _recorder != null) {
+            // It ended before it told what it read. closeEngine tells for others.
+            _addReads(file, const [], isComplete: false, declaring: false);
+          }
           try {
             await closeEngine();
           } on Object {
@@ -1586,17 +1908,11 @@ Future<void> _runWorker(
   exit(0);
 }
 
-/// The [name] of [test] and where its file declares it.
-///
-/// The file is the first word of the name. The declaration is the first
-/// frame of the declaring stack trace in that file.
-Map<String, Object?> _describe(Test test, String name) {
-  final file = name.split(' ').first;
+/// The first frame in the file that declares the test.
+Map<String, Object?> _location(Test test, String file) {
   final frames = test.trace?.frames ?? const [];
   final declaration = frames.where((it) => it.uri.path.endsWith('/$file')).firstOrNull;
   return {
-    'name': name,
-    'timeoutMs': _timeoutMs(test),
     if (declaration != null) ...{
       'url': declaration.uri.toString(),
       'line': declaration.line,

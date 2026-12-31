@@ -5,8 +5,10 @@ import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/entry.dart';
 import 'package:hottest/src/compile/virtual_packages.dart';
 import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/generated_file.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/run/process_tree.dart';
 
 class CompileError implements Exception {
   CompileError(this.output);
@@ -22,20 +24,26 @@ class CompileError implements Exception {
 /// file fails on its own and the others run.
 ///
 /// An error outside the test files, like in `lib/`, fails the compile.
-Future<({FrontendServer compiler, File entry, Map<String, String> broken})> compileTestFiles(
+///
+/// Without `isEntryIntact`, another hottest in this project wrote its [entry]
+/// meanwhile, and nobody knows which one compiled. That takes a file system
+/// without locks.
+Future<({FrontendServer compiler, File entry, Map<String, String> broken, bool isEntryIntact})> compileTestFiles(
   Sdk sdk,
   File dill,
   Options options,
-  List<String> testFiles,
-) async {
+  List<String> testFiles, {
+  required File entry,
+  Map<String, String> arguments = const {},
+}) async {
   final broken = <String, String>{};
   while (true) {
     final files = testFiles.where((it) => !broken.containsKey(it)).toList();
-    final entry = await writeEntry(files, sdk: sdk);
+    final (file: _, :content) = await writeEntry(files, sdk: sdk, entry: entry, arguments: arguments);
     final compiler = await FrontendServer.start(sdk, dill, options);
     try {
       await compiler.compile(entry);
-      return (compiler: compiler, entry: entry, broken: broken);
+      return (compiler: compiler, entry: entry, broken: broken, isEntryIntact: hasContent(entry, content));
     } on CompileError catch (error, stackTrace) {
       await compiler.quit();
       final lines = const LineSplitter().convert(error.output);
@@ -104,22 +112,42 @@ List<String> flutterVersionDefines(String flutterRoot) {
 /// The incremental frontend server, kept alive across recompiles.
 
 class FrontendServer {
-  FrontendServer._(this._process, this._virtual) {
+  FrontendServer._(this._process, this._virtual, this._dill, this._partial) {
+    // Ctrl+C in a terminal ends the compiler too, maybe right before a
+    // command. Its exit code tells, the write error would crash hottest while
+    // it quits.
+    _process.stdin.done.ignore();
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_output.write);
     // Without this, a compiler that crashed left the compile waiting with
     // nothing else to do, and the Dart VM ended the run with exit code 0.
     _process.exitCode.then((code) {
+      _exitCode = code;
       final result = _result;
       if (result != null && !result.isCompleted) {
-        _output.writeln('The frontend server exited with $code.');
-        result.complete(null);
+        unawaited(_failExited(result, code));
       }
       _rejected();
     });
   }
 
+  Future<void> _failExited(Completer<String?> result, int code) async {
+    if (wasInterrupted(code)) {
+      // hottest gets the same Ctrl+C, maybe a bit later. Then it quits without
+      // this error.
+      await Future<void>.delayed(const Duration(seconds: 1));
+      if (result.isCompleted) {
+        // The answer it wrote before it exited arrived meanwhile.
+        return;
+      }
+    }
+    _output.writeln('The frontend server exited with $code.');
+    result.complete(null);
+  }
+
   static Future<FrontendServer> start(Sdk sdk, File dill, Options options) async {
+    _deletePartials(dill);
+    final partial = File('${dill.path}.$pid.partial');
     final nativeAssets = nativeAssetsFile;
     // Hot reload and the watcher go by the real paths of the files.
     final realPaths = options.watch || Platform.environment.containsKey('HOTTEST_REAL_PATHS');
@@ -135,17 +163,46 @@ class FrontendServer {
       '--packages',
       virtual?.writeConfig() ?? packageConfigPath,
       '--output-dill',
-      dill.path,
+      partial.path,
       if (dill.existsSync()) ...['--initialize-from-dill', dill.path],
     ]);
-    return FrontendServer._(process, virtual);
+    return FrontendServer._(process, virtual, dill, partial);
+  }
+
+  /// Deletes leftover partial outputs of killed runs for [dill], including
+  /// watch deltas.
+  static void _deletePartials(File dill) {
+    final parent = dill.parent;
+    if (!parent.existsSync()) {
+      return;
+    }
+    final pattern = RegExp('^${RegExp.escape(baseName(dill.path))}\\.\\d+\\.partial');
+    for (final file in parent.listSync().whereType<File>()) {
+      if (pattern.hasMatch(baseName(file.path))) {
+        _deleteIfExists(file);
+      }
+    }
+  }
+
+  static void _deleteIfExists(File file) {
+    try {
+      file.deleteSync();
+    } on FileSystemException {
+      // Still open on Windows by a killed run's compiler, or gone meanwhile.
+    }
   }
 
   /// Null when the compiler knows the files by their real paths.
   final VirtualPackages? _virtual;
 
+  /// Final kernel path; the compiler writes to [_partial] first so a killed
+  /// run's compiler cannot replace a newer run's kernel.
+  final File _dill;
+  final File _partial;
+
   final Process _process;
   final _output = StringBuffer();
+  int? _exitCode;
   String? _boundary;
   Completer<String?>? _result;
 
@@ -167,8 +224,15 @@ class FrontendServer {
     }
   }
 
-  /// Every source the program compiles from, as the compiler knows them.
+  /// Every source the accepted program compiles from, as the compiler knows
+  /// them.
   final Set<Uri> sources = {};
+
+  /// What the compiles since the last accepted one add to [sources] and
+  /// remove. The server lists a source once, also when that compile fails and
+  /// is rejected.
+  final Set<Uri> _added = {};
+  final Set<Uri> _removed = {};
 
   /// [sources] that are files, without the SDK the compiler ships.
   List<String> get sourcePaths {
@@ -202,11 +266,15 @@ class FrontendServer {
       // Between "result <boundary>" and the boundary line, "+<uri>" and
       // "-<uri>" list sources the compile added and removed.
       if (line.startsWith('+')) {
-        sources.add(Uri.parse(line.substring(1)));
+        final uri = Uri.parse(line.substring(1));
+        _added.add(uri);
+        _removed.remove(uri);
         return;
       }
       if (line.startsWith('-')) {
-        sources.remove(Uri.parse(line.substring(1)));
+        final uri = Uri.parse(line.substring(1));
+        _removed.add(uri);
+        _added.remove(uri);
         return;
       }
     }
@@ -215,31 +283,43 @@ class FrontendServer {
       final parts = line.split(' ');
       final errors = int.tryParse(parts.last) ?? 1;
       _boundary = null;
-      _result?.complete(errors == 0 ? parts[1] : null);
+      final result = _result;
+      if (result != null && !result.isCompleted) {
+        result.complete(errors == 0 ? parts[1] : null);
+      }
       return;
     }
     _output.writeln(_virtual?.inPaths(line) ?? line);
   }
 
+  /// The answer to the next compile, null already when the server is gone.
+  Completer<String?> _startResult() {
+    _output.clear();
+    final result = _result = Completer();
+    if (_exitCode case final code?) {
+      unawaited(_failExited(result, code));
+    }
+    return result;
+  }
+
   /// Full compile, returns the written dill.
   Future<String> compile(File entry) async {
     await _rejecting?.future;
-    _output.clear();
-    final result = _result = Completer();
+    final result = _startResult();
     _process.stdin.writeln('compile ${entry.path}');
     final dill = await result.future;
     if (dill == null) {
       throw CompileError(_output.toString());
     }
+    _partial.renameSync(_dill.path);
     accept();
-    return dill;
+    return _dill.path;
   }
 
   /// Compiles only [invalidated], returns the delta dill or null on errors.
   Future<String?> recompile(File entry, List<Uri> invalidated) async {
     await _rejecting?.future;
-    _output.clear();
-    final result = _result = Completer();
+    final result = _startResult();
     const key = 'hottest-recompile';
     _process.stdin
       ..writeln('recompile ${entry.absolute.uri} $key')
@@ -253,9 +333,20 @@ class FrontendServer {
     return dill;
   }
 
-  void accept() => _process.stdin.writeln('accept');
+  void accept() {
+    sources
+      ..removeAll(_removed)
+      ..addAll(_added);
+    _added.clear();
+    _removed.clear();
+    _process.stdin.writeln('accept');
+  }
 
   void reject() {
+    if (_exitCode != null) {
+      // Nobody answers.
+      return;
+    }
     _rejecting = Completer();
     _process.stdin.writeln('reject');
   }
@@ -263,5 +354,7 @@ class FrontendServer {
   Future<void> quit() async {
     _process.stdin.writeln('quit');
     await _process.exitCode;
+    _deleteIfExists(_partial);
+    _deleteIfExists(File('${_partial.path}.incremental.dill'));
   }
 }
