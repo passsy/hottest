@@ -474,19 +474,17 @@ void main() {
     // Not killed, but the rest of its tests does not start.
     (' with another program', r"await Process.run('sh', ['-c', 'echo $content > data.txt']);", 1),
   ]) {
-    test(
-      'a test that writes a file$name, which another one reads, does not interrupt itself forever',
-      () async {
-        final fixture = await _fixture();
-        fixture
-          ..write('data.txt', 'first')
-          ..write('test/a_reads_test.dart', '''
+    test('a test that writes a file$name, which another one reads, does not interrupt itself forever', () async {
+      final fixture = await _fixture();
+      fixture
+        ..write('data.txt', 'first')
+        ..write('test/a_reads_test.dart', '''
 import 'dart:io';
 import 'package:test/test.dart';
 
 void main() => test('reads', () => File('data.txt').readAsStringSync());
 ''')
-          ..write('test/b_writes_test.dart', '''
+        ..write('test/b_writes_test.dart', '''
 import 'dart:io';
 import 'package:fixture/runs.dart';
 import 'package:test/test.dart';
@@ -500,20 +498,18 @@ void main() {
   test('last', () => recordRun('last'));
 }
 ''');
-        final watch = await fixture.watch(['--workers=1']);
-        // Until then nobody knows who reads the file.
-        await _waitForRun(fixture, watch, 'last');
-        await watch.next('Watching ');
-        fixture.runCounts();
-        watch.send('');
-        await watch.next('Rerun requested');
-        await fixture.waitForRun('last');
-        final interrupted = matches(RegExp(r'  interrupted: .*\(data\.txt changed\)'));
-        expect(watch.log, name.isEmpty ? isNot(interrupted) : interrupted);
-        expect(await watch.quit(), 0, reason: watch.log);
-      },
-      testOn: name.isEmpty ? null : '!windows',
-    );
+      final watch = await fixture.watch(['--workers=1']);
+      // Until then nobody knows who reads the file.
+      await _waitForRun(fixture, watch, 'last');
+      await watch.next('Watching ');
+      fixture.runCounts();
+      watch.send('');
+      await watch.next('Rerun requested');
+      await fixture.waitForRun('last');
+      final interrupted = matches(RegExp(r'  interrupted: .*\(data\.txt changed\)'));
+      expect(watch.log, name.isEmpty ? isNot(interrupted) : interrupted);
+      expect(await watch.quit(), 0, reason: watch.log);
+    }, testOn: name.isEmpty ? null : '!windows');
   }
 
   test('a test can replace stdout or stream into it while it names files', () async {

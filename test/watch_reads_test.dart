@@ -199,38 +199,34 @@ Future<void> main() async {
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
-  test(
-    'settles when a test swaps a directory it lists on every run',
-    () async {
-      final fixture = await _fixture();
-      fixture
-        ..write('swapped/a.txt', 'a')
-        ..write('build/other/b.txt', 'b')
-        ..write('test/none_test.dart', Fixture.quietTest())
-        ..write(
-          'test/swap_test.dart',
-          _test(
-            'swap',
-            // The files keep the times from before the run.
-            body: '''
+  test('settles when a test swaps a directory it lists on every run', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('swapped/a.txt', 'a')
+      ..write('build/other/b.txt', 'b')
+      ..write('test/none_test.dart', Fixture.quietTest())
+      ..write(
+        'test/swap_test.dart',
+        _test(
+          'swap',
+          // The files keep the times from before the run.
+          body: '''
     Directory('swapped').listSync();
     Directory('swapped').renameSync('build/next');
     Directory('build/other').renameSync('swapped');
     Directory('build/next').renameSync('build/other');
 ''',
-          ),
-        );
-      final watch = await fixture.watch(['--workers=1']);
-      await watch.nextSummary(passed: 2, states: const ['done', 'outdated']);
-      await watch.settle();
-      // Swap it again now that the directory itself has a watch.
-      await _pause();
-      fixture.write('swapped/added.txt', '');
-      expect(await watch.settle(), {'swap': isPositive}, reason: watch.log);
-      expect(await watch.quit(), 0, reason: watch.log);
-    },
-    skip: Platform.isWindows ? 'A renamed directory keeps its times there, so its test reruns forever.' : null,
-  );
+        ),
+      );
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2, states: const ['done', 'outdated']);
+    await watch.settle();
+    // Swap it again now that the directory itself has a watch.
+    await _pause();
+    fixture.write('swapped/added.txt', '');
+    expect(await watch.settle(), {'swap': isPositive}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  }, skip: Platform.isWindows ? 'A renamed directory keeps its times there, so its test reruns forever.' : null);
 
   test('stops rerunning a test that changes what it reads', () async {
     final fixture = await _fixture();
