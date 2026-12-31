@@ -228,6 +228,17 @@ dev_dependencies:
     };
   }
 
+  /// Enough code to keep coverage collection busy while a hook finishes
+  /// just after its timeout. The tests call covered() before the timeout.
+  static final largeCoverageLibrary = [
+    'int covered() {',
+    '  var sum = 0;',
+    for (var i = 0; i < 20000; i++) '  if (sum < 0) sum += $i;',
+    '  return sum + 1;',
+    '}',
+    for (var i = 0; i < 40000; i++) 'int unused$i(int a) => a > $i ? a : $i;',
+  ].join('\n');
+
   /// Source of `lib/runs.dart`, whose `recordRun` the fixture tests call to
   /// count how often each of them ran, see [runCounts].
   static const runsLibrary = '''

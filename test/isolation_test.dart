@@ -1188,6 +1188,80 @@ void main() {
     });
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  for (final isolation in ['file', 'test']) {
+    test('a setUpAll that ends after its timeout runs none of its tests with --isolation=$isolation', () async {
+      const file = 'test/late_setup_test.dart';
+      final bodies = File('${fixture.temp.resolveSymbolicLinksSync()}/late_setup_$isolation');
+      final teardown = File('${fixture.temp.resolveSymbolicLinksSync()}/late_setup_teardown_$isolation');
+      fixture
+        ..write('lib/late_hook.dart', Fixture.largeCoverageLibrary)
+        ..write(file, '''
+import 'dart:io';
+import 'package:fixture/late_hook.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('before', () => expect(covered(), 1));
+  group('late', () {
+    setUpAll(() => Future<void>.delayed(const Duration(milliseconds: 350)));
+    tearDownAll(() => File(r'${teardown.path}').writeAsStringSync('x'));
+    test('one', () => File(r'${bodies.path}').writeAsStringSync('1', mode: FileMode.append));
+    test('two', () => File(r'${bodies.path}').writeAsStringSync('2', mode: FileMode.append));
+  }, timeout: const Timeout(Duration(milliseconds: 300)));
+}
+''');
+      final run = await runHottest(['--workers=1', '--coverage', '--isolation=$isolation', file]);
+      expect(run.exitCode, 1, reason: run.combined);
+      expect(run.tests, {
+        'before': (result: 'success', skipped: false),
+        'late (setUpAll)': (result: 'failure', skipped: false),
+        'late one': (result: 'success', skipped: true),
+        'late two': (result: 'success', skipped: true),
+      }, reason: run.combined);
+      expect(run.stdout, contains('setUpAll timed out'));
+      expect(bodies.existsSync(), isFalse, reason: 'a blocked test ran');
+      expect(teardown.existsSync(), isFalse, reason: 'the worker went on after the timeout');
+      final lcov = File('$projectRoot/coverage/lcov.info').readAsStringSync();
+      expect(lcov, contains('SF:lib/late_hook.dart\nDA:1,1\nDA:3,1\n'));
+    });
+
+    test('a tearDownAll that ends after its timeout runs the next test once with --isolation=$isolation', () async {
+      const file = 'test/late_teardown_test.dart';
+      final bodies = File('${fixture.temp.resolveSymbolicLinksSync()}/late_teardown_$isolation');
+      fixture
+        ..write('lib/late_hook.dart', Fixture.largeCoverageLibrary)
+        ..write(file, '''
+import 'dart:io';
+import 'package:fixture/late_hook.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('late', () {
+    tearDownAll(() => Future<void>.delayed(const Duration(milliseconds: 350)));
+    test('one', () => expect(covered(), 1));
+  }, timeout: const Timeout(Duration(milliseconds: 300)));
+  test('next', () => File(r'${bodies.path}').writeAsStringSync('x', mode: FileMode.append));
+}
+''');
+      final run = await runHottest(['--workers=1', '--coverage', '--isolation=$isolation', '--timeline', file]);
+      expect(run.exitCode, 1, reason: run.combined);
+      expect(run.tests, {
+        'late one': (result: 'success', skipped: false),
+        'late (tearDownAll)': (result: 'failure', skipped: false),
+        'next': (result: 'success', skipped: false),
+      }, reason: run.combined);
+      expect(run.stdout, contains('tearDownAll timed out'));
+      expect(bodies.readAsStringSync(), 'x');
+      final html = File('$projectRoot/build/hottest/timeline.html').readAsStringSync();
+      final data =
+          jsonDecode(html.split('''<script type='application/json' id='data'>''').last.split('</script>').first) as Map;
+      final entries = (data['tests'] as List).cast<Map>();
+      expect(entries.where((e) => e['hook'] == true).map((e) => e['name']), ['$file late (tearDownAll)']);
+      final lcov = File('$projectRoot/coverage/lcov.info').readAsStringSync();
+      expect(lcov, contains('SF:lib/late_hook.dart\nDA:1,1\nDA:3,1\n'));
+    });
+  }
+
   test('a tearDownAll that throws only in a recheck does not fail the run', () async {
     final run = await runHottest(['--workers=1', 'test/teardown_recheck_test.dart']);
     expect(run.exitCode, 0, reason: run.combined);

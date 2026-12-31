@@ -421,6 +421,51 @@ void main() {
       });
     });
 
+    for (final isolation in ['file', 'test']) {
+      test('group hooks that end after their timeout run nothing further with --isolation=$isolation', () async {
+        final bodies = File('${fixture.root}/late_bodies_$isolation');
+        fixture
+          ..write('lib/late_hook.dart', Fixture.largeCoverageLibrary)
+          ..write('test/late_hooks_test.dart', '''
+@Timeout(Duration(milliseconds: 300))
+library;
+
+import 'dart:io';
+import 'package:fixture/late_hook.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('cleanup', () {
+    tearDownAll(() => Future<void>.delayed(const Duration(milliseconds: 350)));
+    test('one', () => expect(covered(), 1));
+  });
+  test('between', () => File(r'${bodies.path}').writeAsStringSync('b', mode: FileMode.append));
+  group('setup', () {
+    setUpAll(() => Future<void>.delayed(const Duration(milliseconds: 350)));
+    test('blocked', () => File(r'${bodies.path}').writeAsStringSync('x', mode: FileMode.append));
+  });
+}
+''');
+        final run = await fixture.run([
+          '--workers=1',
+          '--coverage',
+          '--isolation=$isolation',
+          'test/late_hooks_test.dart',
+        ]);
+        expect(run.exitCode, 1, reason: run.combined);
+        expect(run.tests, {
+          'cleanup one': (result: 'success', skipped: false),
+          'cleanup (tearDownAll)': (result: 'failure', skipped: false),
+          'between': (result: 'success', skipped: false),
+          'setup (setUpAll)': (result: 'failure', skipped: false),
+          'setup blocked': (result: 'success', skipped: true),
+        }, reason: run.combined);
+        expect(bodies.readAsStringSync(), 'b');
+        final lcov = File('${fixture.root}/coverage/lcov.info').readAsStringSync();
+        expect(lcov, contains('SF:lib/late_hook.dart\nDA:1,1\nDA:3,1\n'));
+      });
+    }
+
     test('--coverage counts passing reruns and leaves out the alone-rechecks of failures', () async {
       fixture.delete('.flaky_first_marker');
       final lcov = File('${fixture.root}/coverage/lcov.info');

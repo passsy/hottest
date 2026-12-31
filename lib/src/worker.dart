@@ -39,6 +39,7 @@ const String protocolPrefix = '\u0001HOTTEST ';
 ///
 /// - stdin: `FILES <json>` before declaration, then `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
 ///   or `EXIT`. `CANCEL` skips each `RUN` before it that has not started, with a `RESULT` that says `notRun`
+///   and `HOOK_ACK` answers each `HOOK_DONE`, without it the worker runs nothing further
 /// - stdout: `READY <json>` with name and declaration of each test and the
 ///   files whose main threw, `HOOK_START` and `HOOK_DONE` around group hooks,
 ///   and `RESULT <json>` for each requested test
@@ -457,10 +458,26 @@ final void Function(Pointer<Void> pointer) _free = DynamicLibrary.process()
 /// `IOOverrides.global`.
 Stdout? _hostStdout;
 
+/// Completed by the `HOOK_ACK` of the coordinator, or when it is gone.
+Completer<void>? _hookAck;
+bool _coordinatorGone = false;
+
+/// Tells the coordinator that a group hook starts or ended.
+///
+/// After `HOOK_DONE` it waits for `HOOK_ACK`. The coordinator never sends it
+/// for a hook that timed out, so nothing else runs in this worker while its
+/// coverage is collected.
 Future<void> _writeHook(String type, Map<String, Object?> payload) async {
+  final ack = type == 'HOOK_DONE' && !_coordinatorGone ? _hookAck = Completer<void>() : null;
   final output = _hostStdout ?? stdout;
   output.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
   await output.flush();
+  await ack?.future;
+}
+
+void _completeHookAck() {
+  _hookAck?.complete();
+  _hookAck = null;
 }
 
 /// The engine or isolate of one file, seen from the worker.
@@ -1095,6 +1112,10 @@ Future<void> _runWorker(
               pendingDrains.remove(id)?.complete();
               return;
             }
+            if (line == 'HOOK_ACK') {
+              _completeHookAck();
+              return;
+            }
             if (line == 'CANCEL') {
               cancelledRuns = arrivedRuns;
               return;
@@ -1112,6 +1133,8 @@ Future<void> _runWorker(
               }
             }
             pendingDrains.clear();
+            _coordinatorGone = true;
+            _completeHookAck();
             controller.close();
           },
         );

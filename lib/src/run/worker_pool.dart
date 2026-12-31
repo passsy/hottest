@@ -884,6 +884,8 @@ class WorkerPool {
                 running[nextResult++],
           ];
           var hung = false;
+          // Tests to run again elsewhere, once this worker can't run anymore.
+          final requeued = <int>[];
           // Its engine ended without telling which fonts it loaded, so the rest
           // of its file gets a new process, see isReplaced in worker.dart.
           var engineEnded = false;
@@ -909,6 +911,8 @@ class WorkerPool {
               var timedOutTearDown = false;
               TestResult onHung(Duration limit) {
                 hung = true;
+                // It can go on while its coverage is collected.
+                worker.cancelBatch();
                 final hook = worker.recordHookTimeout();
                 if (hook != null) {
                   timedOutTearDown = !hook.setup;
@@ -931,8 +935,12 @@ class WorkerPool {
                 // run if this one was cancelled.
                 live?.timeline?.cancel(slot);
                 progress.stopped(worker.id);
+                if (timedOutTearDown) {
+                  requeued.addAll(batch.sublist(i));
+                  break;
+                }
                 scheduler.giveBack(batch.sublist(i));
-                if (!timedOutTearDown && !worker.hasExited && !worker.isKilled) {
+                if (!worker.hasExited && !worker.isKilled) {
                   // Skipped by the worker, as are the ones after it.
                   await Future.wait(pending.sublist(i));
                   if (i == 0) {
@@ -1042,7 +1050,7 @@ class WorkerPool {
               engineEnded = _isolateFonts && result.infraFailure && !hung;
               if (hung || engineEnded || worker.hasExited) {
                 // The rest of the batch never ran in it.
-                scheduler.giveBack(batch.sublist(i + 1));
+                requeued.addAll(batch.sublist(i + 1));
                 break;
               }
             }
@@ -1055,21 +1063,26 @@ class WorkerPool {
               (deferred?.containsKey(batch.last) == true || results.containsKey(batch.last));
           if (deferred != null && finishedFile && !retryingSetup.contains(batchFile)) {
             retryingSetup.add(batchFile);
-            scheduler.giveBack(deferred.keys.toList());
+            requeued.addAll(deferred.keys);
             if (!hung && !worker.hasExited && !worker.isKilled) {
               await closeFileEngine(slot);
             }
           }
           final isGone = worker.hasExited || worker.isKilled;
-          if (!hung && !engineEnded && !isGone) {
+          final needsReplacement = hung || engineEnded || isGone;
+          if (!needsReplacement) {
             _snapshotCoverage(worker);
-          }
-          if (hung || engineEnded || isGone) {
+          } else {
             // Hung or crashed: replace the worker. The test already failed.
             // An idle one exits, so its tearDownAll cleans up. The tests that
             // passed in it before keep their coverage.
             await _salvageCoverage(worker, forceCompile: engineEnded);
             await (worker.isIdle ? worker.exit() : worker.kill());
+          }
+          if (requeued.isNotEmpty) {
+            scheduler.giveBack(requeued);
+          }
+          if (needsReplacement) {
             if (isCancelled() || (!keepsWorkers && scheduler.isDrained)) {
               return;
             }

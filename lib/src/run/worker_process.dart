@@ -74,7 +74,8 @@ class Worker {
       }
       // Exited in the tearDownAll of a file, after the results of its
       // tests: they stand. The tests still waiting never started.
-      final tearingDown = _killed ? null : _tearingDown;
+      // A hook that timed out is already reported.
+      final tearingDown = _killed || _hookTimedOut ? null : _tearingDown;
       final setup = _killed || _hook?.setup != true ? null : _hook;
       if (setup != null) {
         setup.errors.add('worker $id exited with $code during setUpAll');
@@ -252,6 +253,10 @@ class Worker {
   HookResult? _hook;
   HookResult? _recheckFailure;
 
+  /// Its hook ran out of time. The worker waits for a `HOOK_ACK` it never
+  /// gets, and only lives on until its coverage is collected.
+  bool _hookTimedOut = false;
+
   void _endHook() {
     _hook = null;
     _hookLimit = null;
@@ -322,6 +327,8 @@ class Worker {
 
   /// A timeout during setup blocks the pending test. During teardown it
   /// belongs to the previous group and the pending test still needs to run.
+  ///
+  /// The worker runs nothing after it and has to be killed.
   HookResult? recordHookTimeout() {
     if (_killed || _quitting || _exited) {
       return null;
@@ -333,12 +340,16 @@ class Worker {
         onHook?.call(hook, _hookWatch.elapsed, true);
       }
       hook.errors.add(hook.setup ? 'setUpAll timed out' : 'tearDownAll timed out');
+      _hookTimedOut = true;
+      _hook = null;
+      _hookLimit = null;
       return hook;
     }
     final file = _tearingDown;
     if (file == null || isRechecking) {
       return null;
     }
+    _hookTimedOut = true;
     return hooks.get(file, '(tearDownAll)', setup: false)..errors.add('tearDownAll timed out');
   }
 
@@ -393,7 +404,7 @@ class Worker {
   /// Declared its tests, so it can run them.
   bool get isReady => _isReady;
 
-  bool get isIdle => _pending.isEmpty && !_exited && !_killed;
+  bool get isIdle => _pending.isEmpty && !_exited && !_killed && !_hookTimedOut;
 
   /// Runs a test, or a tearDownAll.
   bool get isBusy => !_exited && !_killed && (_pending.isNotEmpty || isClosingEngine);
@@ -486,6 +497,10 @@ class Worker {
     if (payload case {'reads': final List<dynamic> reads}) {
       reads.cast<Map<String, dynamic>>().forEach((it) => fileReads?.add(it));
     }
+    if (_hookTimedOut) {
+      // The hook ended late, its timeout is already reported.
+      return;
+    }
     switch (type) {
       case 'READY':
         final map = payload as Map;
@@ -547,6 +562,9 @@ class Worker {
           ..start();
         _phaseChanged?.call();
       case 'HOOK_DONE':
+        if (!_exited && !_killed) {
+          _process.stdin.writeln('HOOK_ACK');
+        }
         final hook = _hook;
         if (hook == null) {
           break;
