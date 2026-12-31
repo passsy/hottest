@@ -459,6 +459,87 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     expect(await watch.quit(), 0, reason: watch.log);
   });
 
+  test('notices saves in directories that were deleted and created again', () async {
+    final fixture = await _fixture();
+    String a(int value) => 'int a() => $value;\n';
+    fixture
+      ..write('lib/src/deep/a.dart', a(1))
+      ..write('test/a_test.dart', _test('a', imports: ['package:fixture/src/deep/a.dart'], body: 'expect(a(), 1);'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+
+    /// Recreates the directory with a changed file, then saves that again.
+    Future<void> expectNoticed() async {
+      // Longer than it takes to notice that the directory is gone.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      fixture.write('lib/src/deep/a.dart', a(2));
+      await watch.nextSummary(passed: 0, failed: 1);
+      fixture.write('lib/src/deep/a.dart', a(1));
+      await watch.nextSummary(passed: 1);
+    }
+
+    var moves = 0;
+    for (final path in ['lib/src/deep', 'lib/src']) {
+      final directory = Directory('${fixture.root}/$path');
+      directory.deleteSync(recursive: true);
+      await expectNoticed();
+      directory.renameSync('${fixture.temp.path}/moved${moves++}');
+      await expectNoticed();
+    }
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('runs the tests of a directory that was deleted and created again', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/a_test.dart', _test('a'))
+      ..write('test/more/b_test.dart', _test('b'));
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+
+    Directory('${fixture.root}/test/more').deleteSync(recursive: true);
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 1);
+    await watch.next('Watching ');
+    fixture.write('test/more/b_test.dart', _test('b'));
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 2);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
+  test('notices a test directory restored while the restarted session declares tests', () async {
+    final fixture = await _fixture();
+    fixture
+      ..write('test/more/b_test.dart', _test('b'))
+      ..write('test/a_test.dart', '''
+import 'dart:io';
+import 'package:fixture/runs.dart';
+import 'package:test/test.dart';
+
+void main() {
+  // After selection, before any watches start.
+  final moved = Directory('build/moved');
+  if (moved.existsSync()) {
+    moved.renameSync('test/more');
+  }
+  test('a runs', () => recordRun('a'));
+}
+''');
+    final watch = await fixture.watch(['--workers=1']);
+    await watch.nextSummary(passed: 2);
+    await watch.next('Watching ');
+    fixture.runCounts();
+
+    Directory('${fixture.root}/test/more').renameSync('${fixture.root}/build/moved');
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.next('Test files were added, removed or fixed, restarting.');
+    await watch.nextSummary(passed: 2);
+    expect(fixture.runCounts(), {'a': 1, 'b': 1}, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  }, skip: !Platform.isLinux);
+
   test('waits for a fix when it restarts with a compile error', () async {
     final fixture = await _fixture();
     fixture
@@ -713,6 +794,153 @@ Future<int> drive(String script) async => (await Process.run(Platform.resolvedEx
     expect(fixture.runCounts(), {'a': 1, 'c': 1}, reason: watch.log);
     expect(await watch.quit(), 0, reason: watch.log);
   });
+
+  test(
+    'Flutter: goes on while an asset directory is moved away and restarts once it is back',
+    () async {
+      final fixture = await Fixture.flutter('hottest_watch_affected_assets_');
+      addTearDown(fixture.dispose);
+      final pubspec = File('${fixture.root}/pubspec.yaml');
+      final modified = pubspec.lastModifiedSync();
+      // By its name, Flutter can't bundle without it.
+      pubspec
+        ..writeAsStringSync('flutter:\n  assets:\n    - assets/icons/a.txt\n', mode: FileMode.append)
+        ..setLastModifiedSync(modified);
+      fixture
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('assets/icons/a.txt', 'a')
+        ..write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('a', (_) async {
+    recordRun('a');
+    expect(await rootBundle.loadString('assets/icons/a.txt'), 'a');
+  });
+}
+''');
+      final watch = await fixture.watch(['--workers=1']);
+      await watch.nextSummary(passed: 1);
+      await watch.next('Watching ');
+
+      Directory('${fixture.root}/assets/icons').renameSync('${fixture.temp.path}/icons');
+      // Longer than it takes to notice that.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      fixture.write('assets/icons/a.txt', 'b');
+      await watch.next('a.txt changed, restarting.');
+      await watch.nextSummary(passed: 0, failed: 1);
+      expect(await watch.quit(), 0, reason: watch.log);
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
+
+  test(
+    'Flutter: ends when an asset is missing at the first start',
+    () async {
+      final fixture = await Fixture.flutter('hottest_watch_first_asset_');
+      addTearDown(fixture.dispose);
+      final pubspec = File('${fixture.root}/pubspec.yaml');
+      final modified = pubspec.lastModifiedSync();
+      pubspec
+        ..writeAsStringSync('flutter:\n  assets:\n    - assets/icons/a.txt\n', mode: FileMode.append)
+        ..setLastModifiedSync(modified);
+      fixture.write('test/a_test.dart', '''
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('a', () {});
+}
+''');
+      final watch = await fixture.watch(['--workers=1']);
+      expect(await watch.exitCode, isNot(0), reason: watch.log);
+      expect(watch.log, contains('assets/icons/a.txt'));
+      expect(watch.log, isNot(contains('waiting for a change of the assets')));
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
+
+  test(
+    'Flutter: waits when an asset is missing at a restart and goes on once it is back',
+    () async {
+      final fixture = await Fixture.flutter('hottest_watch_missing_asset_');
+      addTearDown(fixture.dispose);
+      final pubspec = File('${fixture.root}/pubspec.yaml');
+      final modified = pubspec.lastModifiedSync();
+      pubspec
+        ..writeAsStringSync('flutter:\n  assets:\n    - assets/icons/a.txt\n', mode: FileMode.append)
+        ..setLastModifiedSync(modified);
+      fixture
+        ..write('lib/runs.dart', Fixture.runsLibrary)
+        ..write('assets/icons/a.txt', 'a')
+        ..write('test/a_test.dart', '''
+import 'package:fixture/runs.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('a', (_) async {
+    recordRun('a');
+    expect(await rootBundle.loadString('assets/icons/a.txt'), 'a');
+  });
+}
+''');
+      final watch = await fixture.watch(['--workers=1']);
+      await watch.nextSummary(passed: 1);
+      await watch.next('Watching ');
+      // Nobody can press Enter.
+      await watch.closeInput();
+
+      Directory('${fixture.root}/assets/icons').renameSync('${fixture.temp.path}/icons');
+      // Longer than it takes to notice that.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // The directory is back before all of its files are.
+      fixture.write('assets/icons/b.txt', 'b');
+      await watch.next('b.txt changed, restarting.');
+      await watch.next('done: bundling the assets failed, waiting for a change of the assets or the pubspec.');
+      fixture.write('assets/icons/a.txt', 'a');
+      await watch.nextSummary(passed: 1);
+      expect(await watch.signal(ProcessSignal.sigterm), Platform.isWindows ? isNot(0) : 143, reason: watch.log);
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
+
+  test(
+    'Flutter: Enter retries and q quits while waiting for a missing asset',
+    () async {
+      final fixture = await Fixture.flutter('hottest_watch_quit_asset_');
+      addTearDown(fixture.dispose);
+      final pubspec = File('${fixture.root}/pubspec.yaml');
+      final modified = pubspec.lastModifiedSync();
+      pubspec
+        ..writeAsStringSync('flutter:\n  assets:\n    - assets/icons/a.txt\n', mode: FileMode.append)
+        ..setLastModifiedSync(modified);
+      fixture
+        ..write('assets/icons/a.txt', 'a')
+        ..write('test/a_test.dart', '''
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('a', () {});
+}
+''');
+      final watch = await fixture.watch(['--workers=1']);
+      await watch.nextSummary(passed: 1);
+      await watch.next('Watching ');
+      File('${fixture.root}/assets/icons/a.txt').deleteSync();
+      await watch.next('bundling the assets failed');
+      // Leave the asset missing so only Enter can trigger another attempt.
+      watch.send('');
+      await watch.next('bundling the assets failed');
+      expect(await watch.quit(), 0, reason: watch.log);
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
 
   test(
     'Flutter: --isolate-fonts keeps a worker whose fonts a change does not affect',
