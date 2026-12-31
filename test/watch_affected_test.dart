@@ -838,6 +838,32 @@ void main() {
   );
 
   test(
+    'Flutter: ends when an asset is missing at the first start',
+    () async {
+      final fixture = await Fixture.flutter('hottest_watch_first_asset_');
+      addTearDown(fixture.dispose);
+      final pubspec = File('${fixture.root}/pubspec.yaml');
+      final modified = pubspec.lastModifiedSync();
+      pubspec
+        ..writeAsStringSync('flutter:\n  assets:\n    - assets/icons/a.txt\n', mode: FileMode.append)
+        ..setLastModifiedSync(modified);
+      fixture.write('test/a_test.dart', '''
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('a', () {});
+}
+''');
+      final watch = await fixture.watch(['--workers=1']);
+      expect(await watch.exitCode, isNot(0), reason: watch.log);
+      expect(watch.log, contains('assets/icons/a.txt'));
+      expect(watch.log, isNot(contains('waiting for a change of the assets')));
+    },
+    tags: 'flutter',
+    skip: skipWithoutFlutter,
+  );
+
+  test(
     'Flutter: waits when an asset is missing at a restart and goes on once it is back',
     () async {
       final fixture = await Fixture.flutter('hottest_watch_missing_asset_');
@@ -884,7 +910,7 @@ void main() {
   );
 
   test(
-    'Flutter: quits while it waits for a missing asset',
+    'Flutter: Enter retries and q quits while waiting for a missing asset',
     () async {
       final fixture = await Fixture.flutter('hottest_watch_quit_asset_');
       addTearDown(fixture.dispose);
@@ -906,6 +932,9 @@ void main() {
       await watch.nextSummary(passed: 1);
       await watch.next('Watching ');
       File('${fixture.root}/assets/icons/a.txt').deleteSync();
+      await watch.next('bundling the assets failed');
+      // Leave the asset missing so only Enter can trigger another attempt.
+      watch.send('');
       await watch.next('bundling the assets failed');
       expect(await watch.quit(), 0, reason: watch.log);
     },

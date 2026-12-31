@@ -152,6 +152,7 @@ Iterable<String> _stringsIn(Object? yaml) sync* {
 /// that are missing.
 String _declaredInputs(AssetPackages packages) {
   final lines = [_declarations(packages)];
+  final variants = <String, Set<String>>{};
   for (final path in ['pubspec.yaml', ...packages.pubspecs]) {
     final pubspec = File(path);
     // Assets, fonts and shaders. Other strings name no file, now or later.
@@ -161,9 +162,21 @@ String _declaredInputs(AssetPackages packages) {
         '${withSeparator(pubspec.absolute.parent.path)}$relative',
         ...packages._candidates(declared),
       }) {
-        lines.add('$file:${fileStamp(File(file))}');
         if (Directory(file).existsSync()) {
-          lines.addAll([for (final it in _neighbors(file)) '$it:${fileStamp(File(it))}']);
+          for (final directory in withVariantDirectories([file])) {
+            lines.add('$directory:${fileStamp(File(directory))}');
+            lines.addAll([for (final it in _neighbors(directory)) '$it:${fileStamp(File(it))}']);
+          }
+        } else {
+          // Flutter accepts a variant even when the base asset is missing.
+          final parent = File(file).parent.path;
+          final directories = variants.putIfAbsent(parent, () => withVariantDirectories([parent]));
+          for (final directory in directories) {
+            final asset = '${withSeparator(directory)}${baseName(file)}';
+            if (File(asset).existsSync()) {
+              lines.add('$asset:${fileStamp(File(asset))}');
+            }
+          }
         }
       }
     }
@@ -202,6 +215,9 @@ class AssetBundleError extends ProcessException {
   /// Null while a file goes away, or a pubspec is only half edited.
   String? _inputsNow() {
     try {
+      if (!File(packageConfigPath).existsSync()) {
+        return null;
+      }
       return _declaredInputs(_packages);
     } on FileSystemException {
       return null;

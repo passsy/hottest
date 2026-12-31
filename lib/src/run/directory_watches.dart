@@ -23,6 +23,7 @@ class DirectoryWatches {
   /// reports what changed in them before that.
   final void Function(String path, Set<String> directories) onReplaced;
 
+  /// Called when a watch fails while the directory still exists.
   final void Function(String directory, Object error) onError;
 
   final _directories = <String>{};
