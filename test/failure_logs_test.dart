@@ -55,12 +55,18 @@ void main() {
       expect(File(login).existsSync(), isTrue);
     });
 
-    test('keeps a log that is newer than the code the run read', () {
-      final log = logs.writeHookFailure(testFile: 'test/gone_test.dart', name: '(setUpAll)', errors: [], setup: true)!;
-      final writtenAt = File(log).lastModifiedSync();
-      logs.retainTests([], complete: const {}, readAt: writtenAt.subtract(const Duration(seconds: 5)));
+    test('keeps a log that is newer than the code the run read, to the microsecond', () {
+      final writtenAt = DateTime(2026, 12, 24, 22, 0, 0, 0, 500);
+      final log = FailureLogs(directory: logs.directory, now: () => writtenAt).writeFailure(
+        test: _declaration('test/a_test.dart', 'parses\nTimestamp: 2030-01-01T00:00:00.000Z'),
+        result: TestResult(1, const ['error'], null),
+        isolation: Isolation.file,
+        flutter: false,
+      )!;
+      const complete = {'test/a_test.dart'};
+      logs.retainTests([], complete: complete, readAt: writtenAt.subtract(const Duration(microseconds: 1)));
       expect(File(log).existsSync(), isTrue);
-      logs.retainTests([], complete: const {}, readAt: writtenAt.add(const Duration(seconds: 5)));
+      logs.retainTests([], complete: complete, readAt: writtenAt.add(const Duration(microseconds: 1)));
       expect(File(log).existsSync(), isFalse);
     });
 
