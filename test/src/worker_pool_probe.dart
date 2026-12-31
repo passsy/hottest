@@ -201,14 +201,7 @@ Future<void> main() async {
       await compiler.quit();
     }
     final decisions = StreamController<ScaleDecision>.broadcast(sync: true);
-    final pool = WorkerPool(
-      sdk,
-      dill,
-      options,
-      files,
-      scaleDecisions: decisions.stream,
-      timelineClock: Stopwatch()..start(),
-    );
+    final pool = WorkerPool(sdk, dill, options, files, scaleDecisions: decisions.stream);
     addTearDown(() async {
       File('finish').createSync();
       await pool.exit();
@@ -272,7 +265,9 @@ Future<void> main() async {
     expect(second.pid, isNot(first.pid));
     decisions.add((delta: -1, retireParked: false));
     File('release_${survivor.index}').createSync();
-    await waitUntil(() => pool.timeline.length == 2);
+    // The first test and its teardown already account for two timeline
+    // entries. Wait for the survivor to park before releasing its peer.
+    await waitUntil(File('closed_${survivor.index}').existsSync);
     File('release_${second.index}').createSync();
     final continued = await nextWorker();
     expect(continued.pid, second.pid);
