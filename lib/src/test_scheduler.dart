@@ -47,9 +47,10 @@ abstract interface class Scheduler {
 /// process reuses its JIT-compiled code for that file's imports. A file stays
 /// on one worker while it may hold a resource that two workers can't share:
 /// always with a `tearDownAll` or an `addTearDown` in a `setUpAll`, otherwise
-/// until each of its `setUpAll` ran once, which happens first. Other files recruit only enough sticky helpers
-/// (`ceil(leftMs / evenShareMs)`) when they exceed an even share across
-/// workers, and balance by per-worker share at the tail.
+/// until each of its `setUpAll` ran once, which happens first. Other files
+/// recruit only enough sticky helpers (`ceil(leftMs / evenShareMs)`) when they
+/// exceed an even share across workers, and balance by per-worker share at the
+/// tail.
 class TestScheduler implements Scheduler {
   /// [testsByFile] in the order to claim files, each file's tests in the order
   /// to run them (longest first, or shuffled). [expectedMs] is how long a test
@@ -441,11 +442,17 @@ class _FileQueue {
   /// [tests] with one test of each of the [setUps] first. Those without a
   /// selected test never run.
   factory _FileQueue.setUpAllFirst(List<int> tests, List<Set<int>> setUps) {
+    if (setUps.isEmpty) {
+      return _FileQueue([...tests], []);
+    }
     final selected = tests.toSet();
-    final pending = setUps.map(selected.intersection).where((it) => it.isNotEmpty).toList();
+    final pending = setUps.map((it) => it.intersection(selected)).where((it) => it.isNotEmpty).toList();
     final notCovered = [...pending];
     final first = <int>{};
     for (final index in tests) {
+      if (notCovered.isEmpty) {
+        break;
+      }
       if (notCovered.any((it) => it.contains(index))) {
         first.add(index);
         notCovered.removeWhere((it) => it.contains(index));
