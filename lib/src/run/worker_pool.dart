@@ -1745,11 +1745,14 @@ class WorkerPool {
       (passedMs[file] ??= {})[position] = max(0, ms);
     }
     final notTearingDownFiles = <String>{
-      for (final file in ranTests)
-        if (!incompleteFiles.contains(file) &&
-            !tearingDownFiles.contains(file) &&
-            ranPositions[file]!.length == _countOfFile[file])
-          file,
+      // Tests left out by tags are not declared, so _countOfFile misses them and
+      // what they tear down.
+      if (!_options.selectsTags)
+        for (final file in ranTests)
+          if (!incompleteFiles.contains(file) &&
+              !tearingDownFiles.contains(file) &&
+              ranPositions[file]!.length == _countOfFile[file])
+            file,
     };
     _history.recordTimings(
       _countOfFile,

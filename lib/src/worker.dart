@@ -996,8 +996,8 @@ class _RecordingDeclarer implements Declarer {
         }
         member = _declarer.test;
       case #group:
-        var childExcluded = excluded;
-        if (filter != null && !childExcluded) {
+        bool childExcluded = excluded;
+        if (!childExcluded) {
           final testOn = invocation.namedArguments[#testOn];
           if (testOn is String && !PlatformSelector.parse(testOn).evaluate(_platform)) {
             childExcluded = true;

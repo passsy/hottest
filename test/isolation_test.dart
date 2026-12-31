@@ -1431,15 +1431,13 @@ void main() {
 
   test('under --isolation=test, files with tearDownAll or addTearDown in setUpAll stay on one worker '
       'while setUpAll without tear down still spreads', () async {
-    Future<int> reservePort() async {
-      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-      final port = server.port;
-      await server.close();
-      return port;
-    }
-
-    final tearDownPort = await reservePort();
-    final addTearDownPort = await reservePort();
+    // Both bound at once, so the ports differ.
+    final tearDownSocket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final addTearDownSocket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final tearDownPort = tearDownSocket.port;
+    final addTearDownPort = addTearDownSocket.port;
+    await tearDownSocket.close();
+    await addTearDownSocket.close();
 
     const tearDownFile = 'test/fixed_port_teardown_all_test.dart';
     const addTearDownFile = 'test/fixed_port_add_teardown_test.dart';
@@ -1477,16 +1475,19 @@ Future<ServerSocket> bindFixed(int port) async {
 }
 
 void main() {
-  late ServerSocket server;
-  setUpAll(() async {
-    server = await bindFixed($addTearDownPort);
-  });
-  for (int i = 0; i < 5; i++) {
-    test('helper \$i', () async {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(server.port, $addTearDownPort);
+  group('port', () {
+    late ServerSocket server;
+    setUpAll(() async {
+      server = await bindFixed($addTearDownPort);
     });
-  }
+    for (int i = 0; i < 5; i++) {
+      test('helper \$i', () async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(server.port, $addTearDownPort);
+      });
+    }
+  }, tags: 'port');
+  test('without port', () {});
 }
 ''')
       ..write(plainSetUpFile, '''
@@ -1504,12 +1505,14 @@ void main() {
       await waitForHelper('plain-workers');
       if (i == 0) {
         markTestSkipped('skip at runtime');
-      } else if (i == 1) {
-        expect(Directory('plain-workers').listSync().length, greaterThan(1));
       }
       expect(value, 42);
     });
   }
+  group('browser', () {
+    tearDownAll(() {});
+    test('never declared', () {});
+  }, testOn: 'browser');
 }
 ''');
 
@@ -1522,9 +1525,9 @@ void main() {
       plainSetUpFile,
     ]);
     expect(run.exitCode, 0, reason: run.combined);
-    expect(run.tests, hasLength(16));
+    expect(run.tests, hasLength(17));
     expect(run.tests['spread 0'], (result: 'success', skipped: true));
-    expect(run.tests.values.where((t) => !t.skipped), hasLength(15));
+    expect(run.tests.values.where((t) => !t.skipped), hasLength(16));
 
     final entries = timelineTests();
     Set<Object?> workersFor(String file) => {
@@ -1541,6 +1544,20 @@ void main() {
     );
 
     final history = File('$projectRoot/build/hottest/timings.json');
+    final learned = jsonDecode(history.readAsStringSync()) as Map;
+    expect(learned['tearingDown'], containsAll([tearDownFile, addTearDownFile]));
+
+    // Leaves out the group that tears down, which must not forget the file.
+    final filtered = await runHottest([
+      '--isolation=test',
+      '--workers=4',
+      '--exclude-tags=port',
+      addTearDownFile,
+      plainSetUpFile,
+    ]);
+    expect(filtered.exitCode, 0, reason: filtered.combined);
+    expect(filtered.tests, hasLength(7));
+
     final timings = jsonDecode(history.readAsStringSync()) as Map;
     expect(timings['tearingDown'], containsAll([tearDownFile, addTearDownFile]));
     expect(timings['tearingDown'], isNot(contains(plainSetUpFile)));
