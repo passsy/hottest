@@ -1654,6 +1654,7 @@ Future<void> _runWorker(
         'endUs': testEndUs,
       },
       if (blockedBy != null) 'blockedBy': blockedBy,
+      'reported': true,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(file)) 'tearsDown': true,
       if (hasTearDownAll) 'hasTearDownAll': true,

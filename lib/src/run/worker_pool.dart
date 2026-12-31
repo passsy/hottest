@@ -803,7 +803,7 @@ class WorkerPool {
               );
               await replacement.ready;
             } on Object catch (error) {
-              if (!scheduler.tryReleaseSlot(slot) || concurrency.live <= 1) {
+              if (!concurrency.tryReleaseExitedSlot(slot) || concurrency.live <= 1) {
                 rethrow;
               }
               stderr.writeln('Worker ${_workers[slot].id} did not restart, its tests run on the others: $error');
@@ -1019,15 +1019,11 @@ class WorkerPool {
               }
               results[index] = result;
               // The round trip, as thousands of tiny tests take mostly that.
-              if (scheduler case final TestScheduler testScheduler) {
+              if (scheduler is TestScheduler) {
                 if (result.tearsDown) {
-                  testScheduler.keepTogether(file);
+                  scheduler.keepTogether(file);
                 }
-                testScheduler.finished(
-                  index,
-                  ms: roundTrip.elapsedMilliseconds,
-                  reported: !result.skipped && !result.infraFailure && result.blockedBy == null,
-                );
+                scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, reported: result.reported);
               } else {
                 scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
               }
@@ -1445,6 +1441,7 @@ class WorkerPool {
                       ranAlone: shared.ranAlone,
                       infraFailure: shared.infraFailure,
                       setUpAllMs: shared.setUpAllMs,
+                      reported: shared.reported,
                       tearsDown: shared.tearsDown,
                       cpuMs: shared.cpuMs,
                       processCpuMs: shared.processCpuMs,
@@ -1507,6 +1504,7 @@ class WorkerPool {
                       passedAlone: true,
                       differingSettings: differing,
                       setUpAllMs: shared.setUpAllMs,
+                      reported: shared.reported,
                       tearsDown: shared.tearsDown,
                       cpuMs: shared.cpuMs,
                       processCpuMs: shared.processCpuMs,
@@ -1712,7 +1710,8 @@ class WorkerPool {
     final failedMs = <String, Map<int, int?>>{};
     final ranPositions = <String, Set<int>>{};
     final tearingDownFiles = <String>{};
-    final completedWithoutTearDown = <String, Set<int>>{};
+    final ranTests = <String>{};
+    final incompleteFiles = <String>{};
     for (final MapEntry(key: index, value: result) in results.entries) {
       final file = declarations[index].file;
       final first = _firstOfFile[file];
@@ -1723,8 +1722,11 @@ class WorkerPool {
       (ranPositions[file] ??= {}).add(position);
       if (result.tearsDown) {
         tearingDownFiles.add(file);
-      } else if (!result.skipped && !result.infraFailure && result.blockedBy == null) {
-        (completedWithoutTearDown[file] ??= {}).add(position);
+      }
+      if (result.infraFailure || result.blockedBy != null || (!result.reported && !result.skipped)) {
+        incompleteFiles.add(file);
+      } else if (result.reported) {
+        ranTests.add(file);
       }
       // Under per-test isolation every test pays its own setUpAll; under file
       // isolation setUpAll runs once per file and worker.
@@ -1743,8 +1745,11 @@ class WorkerPool {
       (passedMs[file] ??= {})[position] = max(0, ms);
     }
     final notTearingDownFiles = <String>{
-      for (final MapEntry(key: file, value: positions) in completedWithoutTearDown.entries)
-        if (!tearingDownFiles.contains(file) && positions.length == _countOfFile[file]) file,
+      for (final file in ranTests)
+        if (!incompleteFiles.contains(file) &&
+            !tearingDownFiles.contains(file) &&
+            ranPositions[file]!.length == _countOfFile[file])
+          file,
     };
     _history.recordTimings(
       _countOfFile,
@@ -1853,8 +1858,19 @@ class WorkerConcurrency {
     _peakLive = max(_peakLive, live);
   }
 
+  /// A dead worker cannot keep a test file pinned. File isolation still
+  /// requires a replacement in the same slot to continue an unfinished file.
+  bool tryReleaseExitedSlot(int slot) {
+    final current = scheduler;
+    if (current is TestScheduler) {
+      current.releaseExitedSlot(slot);
+      return true;
+    }
+    return current.tryReleaseSlot(slot);
+  }
+
   void finished(int slot) {
-    scheduler.tryReleaseSlot(slot);
+    tryReleaseExitedSlot(slot);
     _live--;
     _parked.remove(slot);
     if (!scheduler.isDrained && active < scheduler.workers && _parked.isNotEmpty) {

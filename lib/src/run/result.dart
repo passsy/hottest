@@ -42,6 +42,7 @@ class TestResult {
     this.blockedBy,
     this.recheckSetup = false,
     this.setUpAllMs = 0,
+    this.reported = false,
     this.tearsDown = false,
     this.ranAlone = false,
     this.passedAlone = false,
@@ -74,6 +75,9 @@ class TestResult {
 
   /// Time spent in setup before this test, excluded from [ms].
   final int setUpAllMs;
+
+  /// The worker reached the test or its hooks, even if setup failed or the test skipped itself.
+  final bool reported;
 
   /// Its file registered a `tearDownAll` or an `addTearDown` inside `setUpAll`.
   final bool tearsDown;

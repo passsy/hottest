@@ -643,6 +643,7 @@ class Worker {
             infraFailure: map['infraFailure'] == true,
             notRun: map['notRun'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
+            reported: map['reported'] == true,
             tearsDown: map['tearsDown'] == true,
             flutterSettings: {
               for (final MapEntry(:key, :value) in ((map['flutterSettings'] as Map?) ?? const {}).entries)

@@ -1381,6 +1381,54 @@ void main() {
     expect(run.stdout, contains('Split it into smaller test files'));
   });
 
+  // The first test must report before a helper can join its file.
+  const waitForHelper = r'''
+Future<void> waitForHelper(String name) async {
+  final dir = Directory(name);
+  final first = !dir.existsSync();
+  dir.createSync();
+  File('${dir.path}/$pid').createSync();
+  if (first) {
+    return;
+  }
+  final elapsed = Stopwatch()..start();
+  while (dir.listSync().length < 2 && elapsed.elapsed < const Duration(seconds: 5)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+''';
+
+  List<Map> timelineTests() {
+    final html = File('$projectRoot/build/hottest/timeline.html').readAsStringSync();
+    final data =
+        jsonDecode(html.split('''<script type='application/json' id='data'>''').last.split('</script>').first) as Map;
+    return (data['tests'] as List).cast<Map>().where((e) => e['hook'] != true).toList();
+  }
+
+  test('a failed setUpAll still lets other workers join under --isolation=test', () async {
+    const file = 'test/blocked_spread_test.dart';
+    fixture.write(file, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+$waitForHelper
+void main() {
+  setUpAll(() async {
+    await waitForHelper('blocked-workers');
+    throw StateError('failed setup');
+  });
+  for (int i = 0; i < 4; i++) {
+    test('blocked \$i', () {});
+  }
+}
+''');
+    final run = await runHottest(['--isolation=test', '--workers=2', '--timeline', file]);
+    expect(run.exitCode, 1, reason: run.combined);
+    final entries = timelineTests();
+    expect(entries, hasLength(4));
+    expect(entries.map((entry) => entry['worker']).toSet(), hasLength(2));
+  });
+
   test('under --isolation=test, files with tearDownAll or addTearDown in setUpAll stay on one worker '
       'while setUpAll without tear down still spreads', () async {
     Future<int> reservePort() async {
@@ -1442,8 +1490,10 @@ void main() {
 }
 ''')
       ..write(plainSetUpFile, '''
+import 'dart:io';
 import 'package:test/test.dart';
 
+$waitForHelper
 void main() {
   int value = 0;
   setUpAll(() {
@@ -1451,7 +1501,12 @@ void main() {
   });
   for (int i = 0; i < 6; i++) {
     test('spread \$i', () async {
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await waitForHelper('plain-workers');
+      if (i == 0) {
+        markTestSkipped('skip at runtime');
+      } else if (i == 1) {
+        expect(Directory('plain-workers').listSync().length, greaterThan(1));
+      }
       expect(value, 42);
     });
   }
@@ -1468,12 +1523,10 @@ void main() {
     ]);
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.tests, hasLength(16));
-    expect(run.tests.values, everyElement((result: 'success', skipped: false)));
+    expect(run.tests['spread 0'], (result: 'success', skipped: true));
+    expect(run.tests.values.where((t) => !t.skipped), hasLength(15));
 
-    final html = File('$projectRoot/build/hottest/timeline.html').readAsStringSync();
-    final data =
-        jsonDecode(html.split('''<script type='application/json' id='data'>''').last.split('</script>').first) as Map;
-    final entries = (data['tests'] as List).cast<Map>().where((e) => e['hook'] != true).toList();
+    final entries = timelineTests();
     Set<Object?> workersFor(String file) => {
       for (final entry in entries)
         if (entry['file'] == file) entry['worker'],
@@ -1487,9 +1540,43 @@ void main() {
       reason: 'setUpAll without tear down should spread across workers',
     );
 
-    final timings = jsonDecode(File('$projectRoot/build/hottest/timings.json').readAsStringSync()) as Map;
-    final remembered = (timings['tearingDown'] as List).cast<String>().toSet();
-    expect(remembered, containsAll([tearDownFile, addTearDownFile]));
-    expect(remembered, isNot(contains(plainSetUpFile)));
+    final history = File('$projectRoot/build/hottest/timings.json');
+    final timings = jsonDecode(history.readAsStringSync()) as Map;
+    expect(timings['tearingDown'], containsAll([tearDownFile, addTearDownFile]));
+    expect(timings['tearingDown'], isNot(contains(plainSetUpFile)));
+
+    // Give all five tests tiny estimates. Only a remembered file can take
+    // them in one batch when four workers are available.
+    (timings['files'] as Map)[tearDownFile] = List.filled(5, 1);
+    history.writeAsStringSync(jsonEncode(timings));
+
+    // The next run still uses the previous pin, then forgets it despite the skip.
+    fixture.write(tearDownFile, '''
+import 'package:test/test.dart';
+
+void main() {
+  for (int i = 0; i < 5; i++) {
+    test('server \$i', () {}, skip: i == 4);
+  }
+}
+''');
+    fixture.write(addTearDownFile, '''
+import 'package:test/test.dart';
+
+void main() {
+  test('never runs', () {}, skip: true);
+}
+''');
+    final again = await runHottest(['--isolation=test', '--workers=4', '--timeline', tearDownFile, addTearDownFile]);
+    expect(again.exitCode, 0, reason: again.combined);
+    expect(again.tests, hasLength(6));
+    expect(again.tests['never runs'], (result: 'success', skipped: true));
+    expect(again.tests['server 4'], (result: 'success', skipped: true));
+    final servers = timelineTests().where((entry) => entry['file'] == tearDownFile);
+    expect(servers.map((entry) => entry['worker']).toSet(), hasLength(1));
+    expect((servers.first['schedule'] as Map)['batchSize'], 5);
+    final updated = jsonDecode(history.readAsStringSync()) as Map;
+    expect(updated['tearingDown'], isNot(contains(tearDownFile)));
+    expect(updated['tearingDown'], contains(addTearDownFile));
   });
 }

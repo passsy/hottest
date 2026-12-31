@@ -44,7 +44,7 @@ By default, `hottest` runs tests file by file like `flutter test`. If your tests
 
 ## Real apps, real numbers
 
-`hottest` runs each file in a fresh engine by default. With `--isolation=test`, every test gets a fresh engine and tests in the same file can run in parallel.
+`hottest` runs each file in a fresh engine by default. With `--isolation=test`, every test gets a fresh engine. Tests in the same file can run in parallel unless the file tears down a shared resource.
 Both modes adjust worker counts automatically.
 
 On an **M5 Max**, file isolation had the lower median after an edit on lotti and plezy. Test isolation had the lower median on zulip, mhabit and wger.
@@ -242,7 +242,7 @@ See [How hottest caches kernels](doc/kernel_cache.md) for cache internals and [I
 
 By default (`--isolation=file`), `hottest` runs every test file in its own fresh lightweight Flutter engine (`Spawn`) or Dart isolate (`Isolate.spawn`) inside warm workers, resetting `Directory.current` between files. A file's tests run strictly in order in that engine or isolate, matching `flutter test` and `dart test` (`setUpAll`, `tearDownAll`, and intra-file state behave the same), while files stay isolated from each other and share the compiled kernel and warm JIT.
 
-- **`--isolation=test`:** Runs every test in its own fresh lightweight Flutter engine or Dart isolate. Tests within a file can run in parallel across workers (useful when one large file stalls a run), and hidden order dependencies fail reliably on every run. Note that `setUpAll` / `tearDownAll` run per test in this mode.
+- **`--isolation=test`:** Runs every test in its own fresh lightweight Flutter engine or Dart isolate. Tests within a file can run in parallel across workers (useful when one large file stalls a run), and hidden order dependencies fail reliably on every run. `setUpAll` and `tearDownAll` run per test. Once hottest sees a `tearDownAll` or an `addTearDown` inside `setUpAll`, it keeps the remaining tests of that file on one worker and remembers the file for the next run.
 - **`--isolate-fonts`:** `flutter_tester` shares its native `FontCollection` across spawned engines with no API to unload fonts ([flutter/flutter#78997](https://github.com/flutter/flutter/issues/78997), [flutter/flutter#186925](https://github.com/flutter/flutter/issues/186925), [passsy/hottest#39](https://github.com/passsy/hottest/issues/39)), so fonts loaded via `FontLoader` / `loadFontFromList` persist across files by default to keep workers warm. Pass `--isolate-fonts` to recycle font-dirty Flutter workers at the active isolation boundary if a suite mixes custom font loading with tests that rely on Flutter's default square Ahem test font. Fonts count wherever they are loaded: in a `flutter_test_config.dart`, a `main()`, a test or a `tearDownAll`. Files keep sharing a worker when their common `flutter_test_config.dart` loads the fonts before it calls `testMain`.
 - **Failure diagnosis and flake detection:** Under `--isolation=file`, each failed test is rechecked once alone in a fresh engine or isolate. If the first test of a file (or one whose worker crashed or hung) passes on rerun, it is reported as **flaky**. If a test fails after earlier tests in its file and passes alone, it **stays failed** (exit 1) so intra-file state leaks don't turn CI green, and for Flutter tests `hottest` lists the exact Flutter settings that differed at its start (such as `view.devicePixelRatio`, `view.physicalSize`, locale, text scale, brightness, platform override, or `timeDilation`). Under `--isolation=test`, every test already runs alone so failures are final without replay.
 - **Network access:** Non-loopback HTTP requests are blocked by default in all tests (widget tests keep Flutter's HTTP mock; `localhost` / loopback stays reachable). Pass `--allow-network` to allow external network access.
@@ -379,7 +379,7 @@ With `Timeout.none`, file isolation still has a safety limit for stalled workers
 
 Before failed tests run again alone, `Result:` counts only tests. `Result:` excludes files that fail to compile or declare their tests. Hottest reports those files at the end, or before the tests in `--watch`.
 
-Coding agents should use `hottest --skip-unchanged --isolation=test` while they work on the code or run only some tests. It runs the tests of a file in parallel and does not run failed tests a second time. At the end, one `hottest --skip-unchanged` runs the tests of a file in order, like `flutter test`. It runs all selected files again then, as a result only counts for the mode it ran with and replaces the one of the other mode.
+Coding agents should use `hottest --skip-unchanged --isolation=test` while they work on the code or run only some tests. It can run tests within a file in parallel and does not run failed tests a second time. At the end, one `hottest --skip-unchanged` runs the tests of a file in order, like `flutter test`. It runs all selected files again then, as a result only counts for the mode it ran with and replaces the one of the other mode.
 
 With `--watch`, it also says when a run starts and ends, and what is fixed. Save a file and wait for the next line with `done:`:
 

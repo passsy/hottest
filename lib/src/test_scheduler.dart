@@ -15,8 +15,8 @@ abstract interface class Scheduler {
   /// The estimated time left of all tests not yet handed out.
   int get remainingMs;
 
-  /// Maximum number of additional workers that could immediately claim work
-  /// (unclaimed files under file isolation, remaining tests under test isolation).
+  /// Upper bound on additional workers that could claim work. Counts unclaimed
+  /// files under file isolation and for known tear downs, otherwise remaining tests.
   int get claimableWork;
 
   /// How many workers share the tests.
@@ -136,9 +136,7 @@ class TestScheduler implements Scheduler {
     if (tests == null || tests.activeSlots.length <= 1) {
       return;
     }
-    final kept = tests.owner != null && tests.activeSlots.contains(tests.owner)
-        ? tests.owner!
-        : tests.activeSlots.first;
+    final kept = tests.owner ?? tests.activeSlots.first;
     tests.owner = kept;
     for (final slot in tests.activeSlots.toList()) {
       if (slot != kept) {
@@ -150,14 +148,20 @@ class TestScheduler implements Scheduler {
 
   bool _canShare(String file, _FileQueue tests) => tests.reported && !_keepTogether.contains(file);
 
-  bool _isPinned(String file, _FileQueue tests) => !tests.reported || _keepTogether.contains(file);
+  /// Makes unfinished work available even if the worker owned a pinned file.
+  void releaseExitedSlot(int slot) {
+    if (_owned.containsKey(slot)) {
+      _release(slot);
+      _notify();
+    }
+  }
 
   @override
   bool tryReleaseSlot(int slot) {
     final owned = _owned[slot];
     if (owned != null) {
       final tests = _files[owned]!;
-      if (tests.remaining.isNotEmpty && _isPinned(owned, tests)) {
+      if (tests.remaining.isNotEmpty && !_canShare(owned, tests)) {
         return false;
       }
     }
@@ -270,7 +274,11 @@ class TestScheduler implements Scheduler {
       return batch;
     }
     final remaining = _files[file]!.remaining;
-    final limit = _keepTogether.contains(file) ? maxCount : min(maxCount, max(1, (_left + 1) ~/ max(1, workers)));
+    int limit = maxCount;
+    if (!_keepTogether.contains(file)) {
+      final share = max(1, (_left + 1) ~/ max(1, workers));
+      limit = min(limit, share);
+    }
     int budget = budgetMs - firstEstimate;
     while (remaining.isNotEmpty && batch.length < limit) {
       final estimate = _expectedMs(remaining.first);
@@ -305,6 +313,8 @@ class TestScheduler implements Scheduler {
     _notify();
   }
 
+  /// Only a worker that reached the test or its hooks [reported] whether
+  /// the file tears down. Static skips and synthetic failures keep it pinned.
   @override
   void finished(int index, {required int ms, bool reported = true}) {
     _finished = (ms: _finished.ms + ms, count: _finished.count + 1);
