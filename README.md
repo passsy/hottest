@@ -406,84 +406,150 @@ Standard flags match `flutter test` and `dart test`: `-n`/`--name`, `-t`/`--tags
 <summary><strong>Full CLI reference (<code>hottest -h</code>)</strong></summary>
 
 ```text
-Runs the tests of a Flutter or Dart project in warm workers.
+Executes tests of a Dart and Flutter project most efficiently
 
 Usage: hottest [options] [paths...]
-       hottest upgrade [version]    Install the latest release, or that one.
-       hottest cache [clean | max-size [size]]
-                                    Show, delete or limit the kernel cache.
 
-Run it in the project, after pub get. Without paths it runs test/, paths
-may name test files or folders anywhere in the project, like e2e/.
-Options take their value as --name=<value> or --name <value>, a flag turns
-off as --no-<flag>, and -- ends the options.
+Without any arguments it runs all tests in test/, paths may name test files or
+folders anywhere in the project, like e2e/.
+
+`hottest` runs tests in two modes. `--isolation=file` (default) runs tests in
+one file one after another, exactly like `dart test` / `flutter test`, with
+shared memory in the same isolate.
+`hottest --isolation=test` runs each test in its own isolate. This prevents
+accidental shared memory between tests and allows the worker threads to run all
+tests in parallel.
+Neither mode is "better". Try both, use what makes the tests in your project run
+fast.
+
+Run
+  --isolation=<file|test>
+    file: executes files in parallel but tests within a file sequencial. Each
+    file shares a fresh isolate or engine across all tests, like `flutter test`
+    (default).
+    test: every test in executed in a fresh isolate or engine. Best
+    parallelization due to full isolation.
+    test Limitation: files witha a tearDownAll are expected to share a resource
+    and will not be split across multiple workers.
+
+    Neither mode is better than the other. Try both an see what runs faster for
+    your code base.
+    --isolation=file can be faster for tousands of tests that complete in 1-2ms,
+    files with a slow setupAll, or widget tests loading fonts.
+    --isolation=test is usually faster when many slow tests (e.g. widget tests)
+    share a single test file.
+  --isolate-fonts
+    Recycle Flutter workers that loaded custom fonts (FontLoader /
+    loadFontFromList) before the next test or file. Off by default for speed.
+    This is slow, because it requires a new engine per test. But it exposes
+    tests that depend on fonts, loaded by earlier tests. See
+    https://github.com/passsy/hottest/issues/39
+  -j, --workers=<n>
+    Maximum workers. Low memory can reduce this.
+    Default starts at 3 per 4 cores and adapts. Watch mode aims for 80% of the
+    CPU.
+    Also --concurrency, like flutter test.
+  --no-memory-guard
+    Disable RAM limits on worker count and size-based recycling (keeps the
+    200-engine cap; or set HOTTEST_MEMORY_GUARD=off).
+  --allow-network
+    Let tests reach the network, which they can't by default. Widget tests keep
+    Flutter's mock.
+  --dart-define=<KEY=value>
+    Like flutter test, repeatable.
+  --dart-flags=<flags>
+    Flags for the Dart VM of the workers.
+  --force-compile
+    Compile even when no source changed.
+  --watch
+    Keep running: hot reload saved files and rerun.
+    In a pipe or file, each run ends with a line that says done.
+  --skip-unchanged
+    Leave out test files whose tests all passed in an earlier run and that use
+    no file that changed since. Failed tests always run again.
+
+    Hottest detects unchanged files by a hash of the test file itself and all
+    its dart imports, pub dependencies, local dependencies. File/Directory reads
+    in the test are also part of hash and monitored.
+    A file whose test calls spawnUri or spawnHybrid always runs, and so does a
+    file with the comment // hottest: always-run.
+    Not tracked, add the comment to tests that depend on them:
+    - external programs (like python) and what they read
+    - reads outside the project, like /tmp or the home folder
+    - reads of native code, plugins and platform channels
+    - environment variables, time and network
+    Not with --coverage, --total-shards or --test-randomize-ordering-seed.
+
+Select tests
+  -n, --name=<text>
+    Only tests whose name contains the text.
+  --exclude=<file>[,<file>]
+    Leave out these test files.
+  -t, --tags=<selector>
+    Only tests whose tags match, repeatable.
+  -x, --exclude-tags=<selector>
+    Leave out tests whose tags match, repeatable.
+  --total-shards=<n> --shard-index=<i>
+    Split the tests into n shards and run shard i, from 0.
+  --test-randomize-ordering-seed=<n|random>
+    Shuffle the tests with this seed.
+
+Report
+  --verbose
+    Print where the time went.
+  --coverage
+    Write coverage/lcov.info.
+  --coverage-path=<path>
+    Write the coverage there instead.
+  --live=<timeline|workers|log>
+    Show worker progress with their latest tests (default) or without, in
+    interactive terminals. log prints the long log of CI, with a line per
+    second, full errors, scaling and slow tests.
+    In a pipe or file, a short log links to the full errors.
+  --timeline
+    Write build/hottest/timeline.html with test spans, worker CPU and memory.
+    Refreshes on watch runs.
+  --timeline-path=<path>
+    Write the timeline there instead.
+  --file-reporter=<json|junit>:<path>
+    Also write the results to a file, repeatable.
+
+SDK, by default the one pub get ran with
+  --flutter-sdk=<folder>, --dart-sdk=<folder>
+    The folder of the SDK.
+  --flutter-binary=<path>, --dart-binary=<path>
+    The flutter or dart executable.
+  --flutter-command=<command>, --dart-command=<command>
+    A command that runs the SDK, like "puro flutter".
+
+Help
+  -h, --help
+    Print this.
+  --version
+    Print the version of hottest.
+
+Commands
+  hottest upgrade [version]
+    Install the latest release, or that one.
+  hottest cache [clean | max-size [size]]
+    Show, delete or limit the kernel cache.
+
+Options take their value as --name=<value> or --name <value>, a flag turns off
+as --no-<flag>, and -- ends the options.
+
+Once a day, hottest looks for a new release and says so after a run, not on CI
+and not with HOTTEST_NO_UPDATE_CHECK set.
 
 Each failure is printed the moment it happens, with a log file that has its
 errors and output. For fast feedback, read the output while the tests run and
 start on the first failure, long before the slowest test ends.
 
-Select tests
-  -n, --name=<text>             Only tests whose name contains the text.
-  --exclude=<file>[,<file>]     Leave out these test files.
-  -t, --tags=<selector>         Only tests whose tags match, repeatable.
-  -x, --exclude-tags=<selector> Leave out tests whose tags match, repeatable.
-  --total-shards=<n>            Split the tests into n shards,
-  --shard-index=<i>             and run shard i, from 0.
-  --test-randomize-ordering-seed=<n|random>
-                                Shuffle the tests with this seed.
-  --skip-unchanged              Reuse passed and skipped tests in unchanged files.
-                                Failed and flaky tests always run again.
-                                Not with --coverage, --total-shards or a seed.
-
-Run
-  --watch                       Keep running: hot reload saved files and rerun.
-  -j, --workers=<n>             Maximum workers. Low memory can reduce this.
-                                Default starts at 3 per 4 cores and adapts.
-                                Watch mode aims for 80% of the CPU.
-                                Also --concurrency, like flutter test.
-  --no-memory-guard             Disable RAM limits on worker count and
-                                size-based recycling (keeps the 200-engine cap;
-                                or set HOTTEST_MEMORY_GUARD=off).
-  --isolation=<file|test>       file: a file's tests one after another in a fresh
-                                isolate or engine, like flutter test (default).
-                                test: every test in a fresh isolate or engine of
-                                its own. Runs a file's tests in parallel and
-                                catches hidden dependencies between tests.
-  --isolate-fonts               Recycle Flutter workers that loaded custom fonts
-                                (FontLoader / loadFontFromList) before the next
-                                test or file. Off by default for speed.
-  --allow-network               Let tests reach the network, which they can't
-                                by default. Widget tests keep Flutter's mock.
-  --dart-define=<KEY=value>     Like flutter test, repeatable.
-  --dart-flags=<flags>          Flags for the Dart VM of the workers.
-  --force-compile               Compile even when no source changed.
-
-Report
-  --verbose                     Print where the time went.
-  --coverage                    Write coverage/lcov.info.
-  --coverage-path=<path>        Write the coverage there instead.
-  --live=<timeline|workers|log> Show worker progress with their latest tests
-                                (default) or without, in interactive terminals.
-                                log prints the long log of CI, with a line per
-                                second, full errors, scaling and slow tests.
-                                With --watch, or in a pipe or file, a short log
-                                links to the full errors.
-  --timeline                    Write build/hottest/timeline.html with test spans,
-                                worker CPU and memory. Refreshes on watch runs.
-  --timeline-path=<path>        Write the timeline there instead.
-  --file-reporter=<json|junit>:<path>
-                                Also write the results to a file, repeatable.
-
-SDK, by default the one pub get ran with
-  --flutter-sdk=<folder>        --dart-sdk=<folder>
-  --flutter-binary=<path>       --dart-binary=<path>
-  --flutter-command=<command>   --dart-command=<command>, like "puro flutter"
-
-  -h, --help                    Print this.
-      --version                 Print the version of hottest.
-
-Once a day, hottest looks for a new release and says so after a run, not on
-CI and not with HOTTEST_NO_UPDATE_CHECK set.
+While you work on the code, or to run only some tests, use
+  hottest --skip-unchanged --isolation=test [paths...]
+It leaves out what still passes, runs the tests of a file in parallel and does
+not run failed tests a second time. When you are done, run
+  hottest --skip-unchanged
+once, which runs the tests of a file in order, like flutter test and CI.
 ```
 
 </details>
