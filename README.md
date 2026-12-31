@@ -406,44 +406,44 @@ Standard flags match `flutter test` and `dart test`: `-n`/`--name`, `-t`/`--tags
 <summary><strong>Full CLI reference (<code>hottest -h</code>)</strong></summary>
 
 ```text
-Executes tests of a Dart and Flutter project most efficiently
+Executes tests of a Dart or Flutter project as efficiently as possible.
 
 Usage: hottest [options] [paths...]
 
-Without any arguments it runs all tests in test/, paths may name test files or
-folders anywhere in the project, like e2e/.
+Without paths, it runs all tests in test/. Paths may name test files or folders
+anywhere in the project, like e2e/.
 
-`hottest` runs tests in two modes. `--isolation=file` (default) runs tests in
-one file one after another, exactly like `dart test` / `flutter test`, with
+"hottest" runs tests in two modes. "--isolation=file" (default) runs the tests
+of a file one after another, exactly like "dart test" / "flutter test", with
 shared memory in the same isolate.
-`hottest --isolation=test` runs each test in its own isolate. This prevents
+"hottest --isolation=test" runs each test in its own isolate. This prevents
 accidental shared memory between tests and allows the worker threads to run all
 tests in parallel.
-Neither mode is "better". Try both, use what makes the tests in your project run
-fast.
+Neither mode is "better". Try both and use whichever makes the tests in your
+project run faster.
 
 Run
   --isolation=<file|test>
-    file: executes files in parallel but tests within a file sequencial. Each
-    file shares a fresh isolate or engine across all tests, like `flutter test`
+    file: executes files in parallel, but the tests within a file sequentially.
+    All tests of a file share a fresh isolate or engine, like "flutter test"
     (default).
-    test: every test in executed in a fresh isolate or engine. Best
+    test: every test is executed in a fresh isolate or engine. Best
     parallelization due to full isolation.
-    test Limitation: files witha a tearDownAll are expected to share a resource
-    and will not be split across multiple workers.
+    Limitation of test: files with a tearDownAll are expected to share a
+    resource and will not be split across multiple workers.
 
-    Neither mode is better than the other. Try both an see what runs faster for
+    Neither mode is better than the other. Try both and see what runs faster for
     your code base.
-    --isolation=file can be faster for tousands of tests that complete in 1-2ms,
-    files with a slow setupAll, or widget tests loading fonts.
+    --isolation=file can be faster for thousands of tests that complete in
+    1-2ms, files with a slow setUpAll, or widget tests loading fonts.
     --isolation=test is usually faster when many slow tests (e.g. widget tests)
     share a single test file.
   --isolate-fonts
     Recycle Flutter workers that loaded custom fonts (FontLoader /
-    loadFontFromList) before the next test or file. Off by default for speed.
-    This is slow, because it requires a new engine per test. But it exposes
-    tests that depend on fonts, loaded by earlier tests. See
-    https://github.com/passsy/hottest/issues/39
+    loadFontFromList) before the next file (--isolation=file) or test
+    (--isolation=test). Off by default for speed. This is slow because it can
+    require a new worker process. But it exposes tests that depend on fonts
+    loaded by earlier tests. See https://github.com/passsy/hottest/issues/39
   -j, --workers=<n>
     Maximum workers. Low memory can reduce this.
     Default starts at 3 per 4 cores and adapts. Watch mode aims for 80% of the
@@ -465,17 +465,20 @@ Run
     Keep running: hot reload saved files and rerun.
     In a pipe or file, each run ends with a line that says done.
   --skip-unchanged
-    Leave out test files whose tests all passed in an earlier run and that use
-    no file that changed since. Failed tests always run again.
+    Leave out test files whose selected tests all passed or were skipped in an
+    earlier run and whose inputs have not changed since. Failed and flaky tests
+    always run again.
 
-    Hottest detects unchanged files by a hash of the test file itself and all
-    its dart imports, pub dependencies, local dependencies. File/Directory reads
-    in the test are also part of hash and monitored.
+    hottest checks the size and modification time of the test file and its local
+    Dart sources, including path dependencies. It checks the package
+    configuration and lockfile and assumes packages in the pub cache are
+    unchanged. It hashes ordinary file reads in the project and its path
+    dependencies. Directory listings there prevent skipping the test file.
     A file whose test calls spawnUri or spawnHybrid always runs, and so does a
     file with the comment // hottest: always-run.
-    Not tracked, add the comment to tests that depend on them:
-    - external programs (like python) and what they read
-    - reads outside the project, like /tmp or the home folder
+    Not tracked, so add the comment to tests that depend on them:
+    - external programs (like Python) and what they read
+    - reads outside the project and its path dependencies, like /tmp or ~/
     - reads of native code, plugins and platform channels
     - environment variables, time and network
     Not with --coverage, --total-shards or --test-randomize-ordering-seed.
@@ -486,9 +489,9 @@ Select tests
   --exclude=<file>[,<file>]
     Leave out these test files.
   -t, --tags=<selector>
-    Only tests whose tags match, repeatable.
+    Only tests whose tags match, repeatable. Also --tag.
   -x, --exclude-tags=<selector>
-    Leave out tests whose tags match, repeatable.
+    Leave out tests whose tags match, repeatable. Also --exclude-tag.
   --total-shards=<n> --shard-index=<i>
     Split the tests into n shards and run shard i, from 0.
   --test-randomize-ordering-seed=<n|random>
@@ -502,9 +505,9 @@ Report
   --coverage-path=<path>
     Write the coverage there instead.
   --live=<timeline|workers|log>
-    Show worker progress with their latest tests (default) or without, in
-    interactive terminals. log prints the long log of CI, with a line per
-    second, full errors, scaling and slow tests.
+    Show worker progress with their latest tests (timeline, default) or without
+    (workers) in interactive terminals. log prints the long log of CI, with a
+    line per second, full errors, scaling and slow tests.
     In a pipe or file, a short log links to the full errors.
   --timeline
     Write build/hottest/timeline.html with test spans, worker CPU and memory.
@@ -534,8 +537,8 @@ Commands
   hottest cache [clean | max-size [size]]
     Show, delete or limit the kernel cache.
 
-Options take their value as --name=<value> or --name <value>, a flag turns off
-as --no-<flag>, and -- ends the options.
+Options take their value as --name=<value> or --name <value>. A flag is turned
+off with --no-<flag>, and -- ends the options.
 
 Once a day, hottest looks for a new release and says so after a run, not on CI
 and not with HOTTEST_NO_UPDATE_CHECK set.
