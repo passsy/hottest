@@ -1397,7 +1397,7 @@ class WorkerPool {
                 (worker, i) async {
                   progress.busy(worker.id, file, 'recheck in a fresh $unit');
                   try {
-                    final before = collectCov ? await worker.coverage(packageName()) : null;
+                    final before = collectCov ? await worker.coverage() : null;
                     if (!await worker.closeEngine() || !worker.isIdle || isCancelled()) {
                       return false;
                     }
@@ -1417,7 +1417,7 @@ class WorkerPool {
                       return false;
                     }
                     if (before != null && worker.isIdle) {
-                      _finishedCoverage.add(coverageDiff(before, await worker.coverage(packageName())));
+                      _finishedCoverage.add(coverageDiff(before, await worker.coverage()));
                     }
                     final shared = results[i]!;
                     final updated = results[i] = TestResult(
@@ -1569,7 +1569,7 @@ class WorkerPool {
       return;
     }
     worker.coverageSnapshot = null;
-    _finishedCoverage.add(await worker.coverage(packageName()));
+    _finishedCoverage.add(await worker.coverage());
   }
 
   /// Whether the first snapshot of this pool is underway, which tells what
@@ -1610,7 +1610,7 @@ class WorkerPool {
     final took = Stopwatch()..start();
     final measuring = _measuringSnapshot = cost == null;
     worker.snapshotting = worker
-        .coverage(packageName(), forceCompile: false)
+        .coverage(forceCompile: false)
         .then(
           (report) {
             _snapshotCost = took.elapsed;
@@ -1655,7 +1655,7 @@ class WorkerPool {
     worker.coverageSnapshot = null;
     if (!worker.hasExited) {
       try {
-        report = await worker.coverage(packageName(), forceCompile: forceCompile).timeout(const Duration(seconds: 5));
+        report = await worker.coverage(forceCompile: forceCompile).timeout(const Duration(seconds: 5));
       } on Object {
         // Stuck too deep to answer, or exited meanwhile. The kill that
         // follows disposes the connection, which ends the request.
@@ -1777,15 +1777,15 @@ class WorkerPool {
     return start();
   }
 
-  /// Line coverage of the libraries of [package] in every worker.
+  /// Line coverage of the libraries of [coveredPackages] in every worker.
   ///
   /// A worker that crashed counts with its last snapshot, so tests that ran
   /// in it after that snapshot miss, see [_snapshotCoverage].
-  Future<List<vm.SourceReport>> coverage(String package) async {
+  Future<List<vm.SourceReport>> coverage() async {
     final ran = _workers.where(
       (w) => w.isReady && !w.hasExited && !_retired.contains(w) && !_coverageCollected.contains(w),
     );
-    return [..._finishedCoverage, ...await Future.wait(ran.map((w) => w.coverage(package)))];
+    return [..._finishedCoverage, ...await Future.wait(ran.map((w) => w.coverage()))];
   }
 
   /// Kills the workers that never got ready, they ran nothing.

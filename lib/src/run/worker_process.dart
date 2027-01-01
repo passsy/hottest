@@ -823,18 +823,18 @@ class Worker {
   Future<void> updateGraph(ImportGraph graph, {required Set<String> changed, required PackageConfig packages}) async =>
       await graph.update(await _connect(), changed: changed, packages: packages);
 
-  /// Line coverage of the libraries of [package] so far.
+  /// Line coverage of the libraries of [coveredPackages] so far.
   ///
   /// Without [forceCompile] it is cheaper but has no misses for functions
   /// that never ran, see [WorkerPool] for the snapshots that use it.
-  Future<vm.SourceReport> coverage(String package, {bool forceCompile = true}) async {
+  Future<vm.SourceReport> coverage({bool forceCompile = true}) async {
     final service = await _connect();
     return await service.getSourceReport(
       await _isolateId(),
       [vm.SourceReportKind.kCoverage],
       reportLines: true,
       forceCompile: forceCompile,
-      libraryFilters: ['package:$package/'],
+      libraryFilters: [for (final name in coveredPackages.keys) 'package:$name/'],
     );
   }
 

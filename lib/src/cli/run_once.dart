@@ -295,14 +295,15 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   final coveragePath = options.coveragePath;
   if (coveragePath != null) {
     phase = Stopwatch()..start();
-    final package = packageName();
     final coverage = LineCoverage();
-    for (final report in await pool.coverage(package)) {
-      // Like flutter test: the project's own lib, relative to the project.
-      coverage.add(
-        report,
-        (uri) => uri.startsWith('package:$package/') ? 'lib/${uri.split('/').skip(1).join('/')}' : null,
-      );
+    for (final report in await pool.coverage()) {
+      // Like flutter test: the lib of the project and of the packages in its
+      // workspace, relative to the project.
+      coverage.add(report, (uri) {
+        final [package, ...path] = uri.split('/');
+        final folder = coveredPackages[package.replaceFirst('package:', '')];
+        return folder == null ? null : '${folder}lib/${path.join('/')}';
+      });
     }
     final String lcov;
     try {

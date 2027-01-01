@@ -558,6 +558,7 @@ once, which runs the tests of a file in order, like flutter test and CI.
 </details>
 
 `--coverage` writes line coverage for the project's `lib/` to `coverage/lcov.info`.
+In a pub workspace, it also covers the workspace packages below the current directory, like `flutter test`.
 Like Flutter, hottest uses `package:coverage` to apply `// coverage:ignore-file`, `// coverage:ignore-line` and inclusive `// coverage:ignore-start` and `// coverage:ignore-end` ranges.
 An unmatched range marker fails the run unless the whole file is ignored.
 

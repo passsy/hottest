@@ -27,6 +27,8 @@
 - An invalid `--tags` or `--exclude-tags` selector prints a usage error and exits with 64 before compiling, instead of crashing the workers ([#108](https://github.com/passsy/hottest/issues/108)).
 - Fixed hottest exiting 0 when `--tags` and `--exclude-tags` leave no test to run ([#107](https://github.com/passsy/hottest/issues/107)).
   It exits 79, like `dart test` and `flutter test`.
+- `--coverage` at the root of a pub workspace now covers all packages of the workspace, like `flutter test` and `dart test`.
+  It covered only the root package.
 - `--isolation=test` runs `main()` of a test file once per test instead of twice with `--tags`, `--exclude-tags`, `@TestOn`, or `test_on` or `tags` in `dart_test.yaml` ([#110](https://github.com/passsy/hottest/issues/110)).
   This also fixes Flutter tests that failed there because `main()` tried to create its own binding twice.
 
