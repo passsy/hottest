@@ -1,12 +1,12 @@
 import 'dart:io';
 import 'dart:math';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
-import 'package:hottest/src/test_scheduler.dart';
 
 /// The Flutter settings that differed between a test's run alone and in
 /// order, and how a test puts them back.
@@ -266,7 +266,7 @@ String? pinnedFileHint({
   return [
     for (final it in slow)
       '⚠ ${it.file} (${it.tests} tests) ran on one worker for ${took(it.ms)} because of its ${pinned[it.file]}.',
-    '  If its setup can run several times at once, add `$parallelComment` to the file to run its tests in parallel.',
+    '  If its tests and setup can run on several workers at once, add `${FileComment.parallel.text}` to the file.',
   ].join('\n');
 }
 

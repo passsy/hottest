@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:hottest/src/test_scheduler.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -1552,10 +1552,10 @@ void main() {
     );
   });
 
-  test('under --isolation=test, `$parallelComment` shares files that tear down', () async {
+  test('under --isolation=test, `${FileComment.parallel.text}` shares files that tear down', () async {
     String source(String name, String setUp) =>
         '''
-$parallelComment
+${FileComment.parallel.text}
 import 'dart:io';
 import 'package:test/test.dart';
 
@@ -1580,7 +1580,7 @@ void main() {
     }
   });
 
-  test('suggests `$parallelComment` when a pinned file holds up the run', () async {
+  test('suggests `${FileComment.parallel.text}` when a pinned file holds up the run', () async {
     const file = 'test/pinned_slow_test.dart';
     fixture.write(file, '''
 import 'package:test/test.dart';
@@ -1598,6 +1598,6 @@ void main() {
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.stdout, contains('⚠ $file (2 tests) ran on one worker for'));
     expect(run.stdout, contains('because of its addTearDown in a setUpAll.'));
-    expect(run.stdout, contains('add `$parallelComment` to the file'));
+    expect(run.stdout, contains('add `${FileComment.parallel.text}` to the file'));
   });
 }

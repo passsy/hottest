@@ -52,8 +52,15 @@ List<int> selectTests(
 /// in a fresh engine or isolate of its own in the worker, see `_isolation`
 /// in worker.dart, so files with different test bindings share workers.
 class WorkerPool {
-  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles, {this.timelineClock, this.scaleDecisions})
-    : allFiles = [...testFiles];
+  WorkerPool(
+    this._sdk,
+    this._dill,
+    this._options,
+    List<String> testFiles, {
+    this._isParallel = _never,
+    this.timelineClock,
+    this.scaleDecisions,
+  }) : allFiles = [...testFiles];
 
   /// Every test file of the program, relative to the project, in the order the
   /// entry declares them.
@@ -125,6 +132,11 @@ class WorkerPool {
   final _setUps = <String, List<Set<int>>>{};
   final _tearingDown = <String>{};
 
+  /// Whether a file declares [FileComment.parallel], in the source that the
+  /// workers run.
+  final bool Function(String file) _isParallel;
+  static bool _never(String file) => false;
+
   /// The files of the last run that stayed on one worker under
   /// `--isolation=test`, with what tears down in them.
   final pinnedFiles = <String, String>{};
@@ -189,15 +201,6 @@ class WorkerPool {
       sizes[smallest] += weight(file);
     }
     return shards;
-  }
-
-  bool _declaresParallel(String file) {
-    try {
-      return File(file).readAsStringSync().contains(parallelComment);
-    } on FileSystemException {
-      // Deleted or not UTF-8.
-      return false;
-    }
   }
 
   /// The tests of [declared], file by file in the order of the entry, so the
@@ -548,7 +551,7 @@ class WorkerPool {
       }
     }
     pinnedFiles.clear();
-    final parallel = <String>{};
+    final parallel = files.where(_isParallel).toSet();
     final Scheduler scheduler;
     if (isolation == Isolation.test) {
       final failedFiles = <String>{};
@@ -583,11 +586,7 @@ class WorkerPool {
         ..clear()
         ..addAll(files.expand((file) => byFile[file]!));
       for (final file in files) {
-        final tearsDown = _tearingDown.contains(file);
-        // Other files are shared anyway.
-        if ((tearsDown || _setUps.containsKey(file)) && _declaresParallel(file)) {
-          parallel.add(file);
-        } else if (tearsDown) {
+        if (_tearingDown.contains(file) && !parallel.contains(file)) {
           pinnedFiles[file] = 'tearDownAll';
         }
       }

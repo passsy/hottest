@@ -12,6 +12,7 @@ import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -302,7 +303,7 @@ Future<({String? filter, bool restart})> _watchSession(
   var phase = Stopwatch()..start();
   final analysis = _watchAnalysis ??= analysisFor(sdk)..warmUp();
   final readAt = DateTime.now();
-  final arguments = await selectTestFiles(options, analysis);
+  final (:arguments, parallel: _) = await selectTestFiles(options, analysis);
   final testFiles = arguments.keys.toList();
   final saved = options.skipUnchanged ? SavedResults(sdk, options, packages, initialFilter) : null;
   final candidates = saved?.begin(testFiles) ?? const UnchangedFiles();
@@ -388,6 +389,11 @@ Future<({String? filter, bool restart})> _watchSession(
     dill,
     options,
     testFiles,
+    // As of the last reload.
+    isParallel: (file) => switch (compiled[File(file).absolute.uri.toFilePath()]) {
+      final source? => FileComment.parallel.isIn(source),
+      null => false,
+    },
     timelineClock: options.timelinePath == null ? null : stopwatch,
   );
   // Before the workers declare the tests, a save from now on counts.
@@ -1044,7 +1050,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   Future<Set<String>> selectedTests() async {
     try {
-      return (await selectTestFiles(options, analysis)).keys.map(pathOf).toSet();
+      return (await selectTestFiles(options, analysis)).arguments.keys.map(pathOf).toSet();
     } on TestAnnotationException catch (error) {
       prompt.log(error.message);
       return knownTests;

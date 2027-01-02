@@ -430,9 +430,10 @@ Run
     test: every test is executed in a fresh isolate or engine. Best
     parallelization due to full isolation.
     Limitation of test: files with a tearDownAll are expected to share a
-    resource and will not be split across multiple workers. Add the comment //
-    hottest: parallel to a file whose tests and setup can run on several workers
-    at once.
+    resource and will not be split across multiple workers.
+    Add this comment to a file whose tests and setup can run on several workers
+    at once:
+      // hottest: parallel
 
     Neither mode is better than the other. Try both and see what runs faster for
     your code base.

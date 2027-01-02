@@ -68,7 +68,9 @@ const List<(String, List<_Option>)> _sections = [
         description: '''
 file: executes files in parallel, but the tests within a file sequentially. All tests of a file share a fresh isolate or engine, like "flutter test" (default).
 test: every test is executed in a fresh isolate or engine. Best parallelization due to full isolation.
-Limitation of test: files with a tearDownAll are expected to share a resource and will not be split across multiple workers. Add the comment // hottest: parallel to a file whose tests and setup can run on several workers at once.
+Limitation of test: files with a tearDownAll are expected to share a resource and will not be split across multiple workers. 
+Add this comment to a file whose tests and setup can run on several workers at once:
+  // hottest: parallel
 
 Neither mode is better than the other. Try both and see what runs faster for your code base.
 --isolation=file can be faster for thousands of tests that complete in 1-2ms, files with a slow setUpAll, or widget tests loading fonts.
