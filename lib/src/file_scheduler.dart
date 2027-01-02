@@ -2,10 +2,27 @@ import 'dart:async';
 import 'dart:math';
 import 'package:hottest/src/test_scheduler.dart';
 
+/// Cuts the [tests] of a parallel file into parts that follow each other.
+///
+/// Only the number of tests decides, not the workers or earlier timings. So a
+/// test that relies on an earlier one passes or fails the same way on each
+/// machine. 32 parts keep the workers busy until the end of the file, and
+/// thousands of tiny tests don't pay for an engine each.
+List<List<int>> partsOf(List<int> tests) {
+  final count = min(32, tests.length);
+  return [
+    for (int part = 0; part < count; part++)
+      tests.sublist(part * tests.length ~/ count, (part + 1) * tests.length ~/ count),
+  ];
+}
+
 /// Hands out tests file by file, like `dart test` / `flutter test` runs every
 /// file in one isolate or engine: a worker claims a file and runs all of its
 /// tests strictly in order, so `setUpAll`, `tearDownAll`, and intra-file state
 /// match upstream semantics.
+///
+/// A part of a file that declares `// hottest: parallel` counts as a file of its
+/// own, see [partsOf].
 class FileScheduler implements Scheduler {
   /// [testsByFile] in the order to claim the files, each in the order to
   /// run its tests. [expectedMs] is how long a test took last time, null for

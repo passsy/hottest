@@ -21,7 +21,9 @@ We also tried looking for shared setup in the source and remembering which files
 Neither tells us whether two copies of `setUpAll` can safely open the same database or bind the same port at the same time.
 
 With [file isolation](https://github.com/passsy/hottest/pull/42), one worker keeps the file.
-If it dominates the run, hottest names it so the author can decide where to split it.
+If it dominates the run, hottest names it so the author can decide.
+Only the author knows whether its tests are independent, so `// hottest: parallel` in the file brings splitting back for that file.
+Its parts depend on the number of tests alone, so a dependent test doesn't pass or fail by which worker was idle.
 
 ### Give every test a fresh engine or isolate by default
 

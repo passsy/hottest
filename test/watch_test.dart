@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -87,6 +88,44 @@ void main() {
       expect(await watch.quit(), 0, reason: watch.log);
     });
   }
+
+  test('`${FileComment.parallel.text}` applies from the save that adds it', () async {
+    final fixture = await Fixture.dart('hottest_watch_parallel_');
+    addTearDown(fixture.dispose);
+    // Outside the project, a change there reruns nothing.
+    final setUps = File('${fixture.temp.path}/setups');
+    final source = '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() => File(r'${setUps.path}').writeAsStringSync('x', mode: FileMode.append));
+  test('a', () {});
+  test('b', () {});
+  test('c', () {});
+}
+''';
+    int takeSetUps() {
+      final count = setUps.lengthSync();
+      setUps.deleteSync();
+      return count;
+    }
+
+    fixture.write('test/parallel_test.dart', source);
+    final watch = await fixture.watch(['--workers=2', 'test/parallel_test.dart']);
+    await watch.nextSummary(passed: 3);
+    await watch.next('Watching ');
+    expect(takeSetUps(), 1);
+
+    fixture.write('test/parallel_test.dart', '${FileComment.parallel.text}\n$source');
+    await watch.nextSummary(passed: 3);
+    expect(takeSetUps(), 3, reason: watch.log);
+
+    fixture.write('test/parallel_test.dart', source);
+    await watch.nextSummary(passed: 3);
+    expect(takeSetUps(), 1, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
 
   test('watch reports unavailable annotations and discovers prefixed annotations after a save', () async {
     final fixture = await Fixture.dart('hottest_watch_annotations_');

@@ -52,8 +52,18 @@ void main() {
     expect(warning, contains('19.0s'));
     expect(warning, contains('20.0s'));
     expect(warning, contains('1 of 4 workers'));
-    expect(warning, contains('Split it into smaller test files'));
-    expect(warning, contains('--isolation=test'));
+    expect(warning, contains('add `// hottest: parallel` to the file'));
+    expect(warning, contains('split it into smaller test files'));
+    expect(
+      slowFileWarning(
+        declarations: declarations,
+        results: results,
+        testsPhaseMs: 20000,
+        workers: 4,
+        parallel: {'test/big_test.dart'},
+      ),
+      isNull,
+    );
   });
 
   test('slowFileWarning lists multiple bottleneck files when more than one dominates on many workers', () {

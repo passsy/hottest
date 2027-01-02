@@ -96,7 +96,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   status.show('finding the test files');
   final readAt = DateTime.now();
   final analysis = analysisFor(sdk);
-  final arguments = await selectTestFiles(options, analysis).whenComplete(analysis.close);
+  final (:arguments, :parallel) = await selectTestFiles(options, analysis).whenComplete(analysis.close);
   List<String> testFiles = arguments.keys.toList();
   if (testFiles.isEmpty) {
     status.clear();
@@ -233,7 +233,14 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
   final recordTimeline = resourceDir != null || options.timelinePath != null;
-  final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: recordTimeline ? total : null);
+  final pool = WorkerPool(
+    sdk,
+    dill,
+    options,
+    testFiles,
+    isParallel: parallel.contains,
+    timelineClock: recordTimeline ? total : null,
+  );
   // Also with --workers, whose workers are recycled by the memory they use.
   final resourceMonitor = ResourceMonitor(
     clock: total,
@@ -474,6 +481,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
       results: results,
       testsPhaseMs: phases['tests'] ?? 0,
       workers: pool.workersUsed,
+      parallel: parallel,
     );
     if (warning != null) {
       stdout.writeln('\n$warning');

@@ -216,7 +216,7 @@ Instead of changing how you write tests, `hottest` changes how the runner spends
 ### 1. Warm workers, adaptive scaling, and longest-first scheduling
 `flutter test` starts a new `flutter_tester` OS process for every single test file.
 
-`hottest` starts as a native executable (no `flutter` CLI boot lag), keeps a pool of warm `flutter_tester` and Dart VM workers alive, and runs each test file in its own fresh lightweight engine or isolate. Using timings from earlier runs, it runs **failed files first** (so you see red immediately) and schedules the **longest files first** so workers finish together. Once every file has an owner, workers that finish their last file shut down to release memory. Watch mode keeps them ready for the next run. If one giant test file dominates a run, `hottest` names it and suggests splitting it (or opting into `--isolation=test`).
+`hottest` starts as a native executable (no `flutter` CLI boot lag), keeps a pool of warm `flutter_tester` and Dart VM workers alive, and runs each test file in its own fresh lightweight engine or isolate. Using timings from earlier runs, it runs **failed files first** (so you see red immediately) and schedules the **longest files first** so workers finish together. Once every file has an owner, workers that finish their last file shut down to release memory. Watch mode keeps them ready for the next run. If one giant test file dominates a run, `hottest` names it and suggests [running its tests in parallel](#run-the-tests-of-one-file-in-parallel) or splitting it.
 
 By default, `hottest` starts at three-quarters of available CPU cores (two on a 2-core machine, capped by available RAM for Flutter, and respecting Linux cgroup CPU and memory limits) and **scales workers automatically** during the run: adding workers when the CPU has room, soft-parking warm workers when the CPU saturates, and retiring or recycling Flutter workers to stay within the memory other processes leave over (down to a single worker if needed). On macOS, `hottest` reads kernel memory pressure (`kern.memorystatus_vm_pressure_level`) and counts cold inactive pages under `normal` pressure without retiring active workers until workers alone exceed physical RAM minus the OS reserve. Pass `-j` / `--workers` to set a ceiling (low memory can still reduce it), or pass `--no-memory-guard` (or set `HOTTEST_MEMORY_GUARD=off`) to disable RAM limits on worker count and size-based worker recycling while keeping the 200-engine cap. Watch mode scales too, but leaves room for your editor: it starts with 55% of the cores (two on a 2-core machine), aims for about 80% CPU of the whole machine, and keeps added workers for the next run.
 
@@ -242,10 +242,31 @@ See [How hottest caches kernels](doc/kernel_cache.md) for cache internals and [I
 
 By default (`--isolation=file`), `hottest` runs every test file in its own fresh lightweight Flutter engine (`Spawn`) or Dart isolate (`Isolate.spawn`) inside warm workers, resetting `Directory.current` between files. A file's tests run strictly in order in that engine or isolate, matching `flutter test` and `dart test` (`setUpAll`, `tearDownAll`, and intra-file state behave the same), while files stay isolated from each other and share the compiled kernel and warm JIT.
 
-- **`--isolation=test`:** Runs every test in its own fresh lightweight Flutter engine or Dart isolate. Tests within a file can run in parallel across workers (useful when one large file stalls a run), and hidden order dependencies fail reliably on every run. `setUpAll` and `tearDownAll` run per test, so they are costly here. A file with a `tearDownAll`, or an `addTearDown` inside a `setUpAll`, stays on one worker, as two workers can't share a resource like a fixed port. To find out, hottest first runs one test of each `setUpAll` on one worker. A `setUpAll` that calls `addTearDown` only sometimes can still overlap. Files without `setUpAll` and `tearDownAll` run in parallel right away. Add `// hottest: parallel` to a test file whose tests and setup can run on several workers at once, for example because its server picks a free port. Its tests then run in parallel right away too. hottest suggests it when such a file holds up the run.
+- **`--isolation=test`:** Runs every test in its own fresh lightweight Flutter engine or Dart isolate. Tests within a file can run in parallel across workers (useful when one large file stalls a run), and hidden order dependencies fail reliably on every run. `setUpAll` and `tearDownAll` run per test, so they are costly here. A file with a `tearDownAll`, or an `addTearDown` inside a `setUpAll`, stays on one worker, as two workers can't share a resource like a fixed port. To find out, hottest first runs one test of each `setUpAll` on one worker. A `setUpAll` that calls `addTearDown` only sometimes can still overlap. Files without `setUpAll` and `tearDownAll` run in parallel right away. A file with [`// hottest: parallel`](#run-the-tests-of-one-file-in-parallel) does too.
 - **`--isolate-fonts`:** `flutter_tester` shares its native `FontCollection` across spawned engines with no API to unload fonts ([flutter/flutter#78997](https://github.com/flutter/flutter/issues/78997), [flutter/flutter#186925](https://github.com/flutter/flutter/issues/186925), [passsy/hottest#39](https://github.com/passsy/hottest/issues/39)), so fonts loaded via `FontLoader` / `loadFontFromList` persist across files by default to keep workers warm. Pass `--isolate-fonts` to recycle font-dirty Flutter workers at the active isolation boundary if a suite mixes custom font loading with tests that rely on Flutter's default square Ahem test font. Fonts count wherever they are loaded: in a `flutter_test_config.dart`, a `main()`, a test or a `tearDownAll`. Files keep sharing a worker when their common `flutter_test_config.dart` loads the fonts before it calls `testMain`.
 - **Failure diagnosis and flake detection:** Under `--isolation=file`, each failed test is rechecked once alone in a fresh engine or isolate. If the first test of a file (or one whose worker crashed or hung) passes on rerun, it is reported as **flaky**. If a test fails after earlier tests in its file and passes alone, it **stays failed** (exit 1) so intra-file state leaks don't turn CI green, and for Flutter tests `hottest` lists the exact Flutter settings that differed at its start (such as `view.devicePixelRatio`, `view.physicalSize`, locale, text scale, brightness, platform override, or `timeDilation`). Under `--isolation=test`, every test already runs alone so failures are final without replay.
 - **Network access:** Non-loopback HTTP requests are blocked by default in all tests (widget tests keep Flutter's HTTP mock; `localhost` / loopback stays reachable). Pass `--allow-network` to allow external network access.
+
+### Run the tests of one file in parallel
+
+By default, one worker runs all tests of a file in order, so a single big file can hold up the run.
+If its tests don't depend on each other, say so in the file:
+
+```dart
+// hottest: parallel
+import 'package:test/test.dart';
+```
+
+- With `--isolation=file`, hottest splits the file into up to 32 parts that run on different workers.
+  Each part runs like a test file of its own, in a fresh engine or isolate, with its tests in order and its own `setUpAll` and `tearDownAll`.
+  That suits thousands of tiny tests, which would spend more time starting engines with `--isolation=test`.
+- With `--isolation=test`, workers share the file right away, even with a `tearDownAll`.
+
+Several copies of the setup run at the same time, so a server has to pick a free port and a database needs a file of its own.
+hottest can't check that.
+The same tests always end up in the same parts, whatever the machine, but adding a test or using `--name` moves them.
+A test that relies on an earlier one can then start to fail.
+hottest suggests the comment when a file holds up the run.
 
 ### Finding order-dependent tests with `--isolation=test`
 
@@ -430,9 +451,8 @@ Run
     test: every test is executed in a fresh isolate or engine. Best
     parallelization due to full isolation.
     Limitation of test: files with a tearDownAll are expected to share a
-    resource and will not be split across multiple workers. Add the comment //
-    hottest: parallel to a file whose tests and setup can run on several workers
-    at once.
+    resource and will not be split across multiple workers, unless they have the
+    comment // hottest: parallel.
 
     Neither mode is better than the other. Try both and see what runs faster for
     your code base.
@@ -477,7 +497,7 @@ Run
     unchanged. It hashes ordinary file reads in the project and its path
     dependencies. Directory listings there prevent skipping the test file.
     A file whose test calls spawnUri or spawnHybrid always runs, and so does a
-    file with the comment // hottest: always-run.
+    file with the comment // hottest: no-skip-unchanged.
     Not tracked, so add the comment to tests that depend on them:
     - external programs (like Python) and what they read
     - reads outside the project and its path dependencies, like /tmp or ~/
@@ -518,6 +538,16 @@ Report
     Write the timeline there instead.
   --file-reporter=<json|junit>:<path>
     Also write the results to a file, repeatable.
+
+Comments in a test file, on a line of their own
+  // hottest: parallel
+    The tests of this file and their setup can run on several workers at once.
+    --isolation=file: splits the file into up to 32 parts. Each part runs like a
+    file of its own, with its own setUpAll and tearDownAll. Worth it for a file
+    with many independent tests that holds up the run.
+    --isolation=test: shares the file between workers even with a tearDownAll.
+  // hottest: no-skip-unchanged
+    Run this file also when --skip-unchanged would leave it out.
 
 SDK, by default the one pub get ran with
   --flutter-sdk=<folder>, --dart-sdk=<folder>
@@ -626,7 +656,7 @@ test('validates the project config', () async {
 ```
 
 Reading `bin/cli.dart` links only that file, without the files it imports.
-**If you don't know all the inputs**, add `// hottest: always-run` to the test file.
+**If you don't know all the inputs**, add `// hottest: no-skip-unchanged` to the test file.
 Hottest runs it whenever selected.
 
 `--file-reporter` includes only tests run this time.

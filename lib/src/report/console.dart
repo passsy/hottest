@@ -1,12 +1,12 @@
 import 'dart:io';
 import 'dart:math';
 import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:hottest/src/report/failure_logs.dart';
 import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
-import 'package:hottest/src/test_scheduler.dart';
 
 /// The Flutter settings that differed between a test's run alone and in
 /// order, and how a test puts them back.
@@ -200,13 +200,14 @@ Set<String> reportTearDownCrashes({FailureLogs? failureLogs}) {
 }
 
 /// Returns a warning when a single file dominated a multi-file file-isolation
-/// run while other workers sat idle, suggesting splitting the file (or using
-/// `--isolation=test`) to save execution time. Returns null otherwise.
+/// run while other workers sat idle, suggesting to run its tests in parallel or
+/// to split the file. Returns null otherwise, and for the [parallel] files.
 String? slowFileWarning({
   required List<Declaration> declarations,
   required Map<int, TestResult> results,
   required int testsPhaseMs,
   required int workers,
+  Set<String> parallel = const {},
 }) {
   final ran = results.entries.where((it) => !it.value.skipped);
   if (ran.map((it) => declarations[it.key].file).toSet().length <= 1) {
@@ -217,7 +218,7 @@ String? slowFileWarning({
     results: results,
     testsPhaseMs: testsPhaseMs,
     workers: workers,
-  );
+  ).where((it) => !parallel.contains(it.file)).toList();
   if (bottlenecks.isEmpty) {
     return null;
   }
@@ -226,8 +227,8 @@ String? slowFileWarning({
     final b = bottlenecks.single;
     final fileLabel = formatDuration(Duration(milliseconds: min(b.ms, testsPhaseMs)));
     return '⚠ ${b.file} (${b.tests} tests) took $fileLabel of the $phaseLabel test run on 1 of $workers workers.\n'
-        '  Split it into smaller test files to run it across workers and save time, '
-        'or pass --isolation=test if its tests are independent.';
+        '  If its tests are independent, add `${FileComment.parallel.text}` to the file to run them across workers, '
+        'or split it into smaller test files.';
   }
   final shown = bottlenecks.take(3).toList();
   final more = bottlenecks.length - shown.length;
@@ -236,7 +237,7 @@ String? slowFileWarning({
     for (final b in shown)
       '  ${b.file} (${b.tests} tests, ${formatDuration(Duration(milliseconds: min(b.ms, testsPhaseMs)))})',
     if (more > 0) '  and $more more',
-    '  Split them into smaller test files to run them across workers and save time, or pass --isolation=test if their tests are independent.',
+    '  If their tests are independent, add `${FileComment.parallel.text}` to the files to run them across workers, or split them into smaller test files.',
   ].join('\n');
 }
 
@@ -266,7 +267,7 @@ String? pinnedFileHint({
   return [
     for (final it in slow)
       '⚠ ${it.file} (${it.tests} tests) ran on one worker for ${took(it.ms)} because of its ${pinned[it.file]}.',
-    '  If its setup can run several times at once, add `$parallelComment` to the file to run its tests in parallel.',
+    '  If its setup can run several times at once, add `${FileComment.parallel.text}` to the file to run its tests in parallel.',
   ].join('\n');
 }
 

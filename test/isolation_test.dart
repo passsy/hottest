@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:hottest/src/test_scheduler.dart';
+import 'package:hottest/src/file_scheduler.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -1379,7 +1380,7 @@ void main() {
     expect(run.tests, hasLength(3));
     expect(run.stdout, contains('⚠ test/slow_straggler_test.dart (2 tests) took'));
     expect(run.stdout, contains('on 1 of 2 workers'));
-    expect(run.stdout, contains('Split it into smaller test files'));
+    expect(run.stdout, contains('add `${FileComment.parallel.text}` to the file'));
   });
 
   // The first test must report before a helper can join its file.
@@ -1552,10 +1553,10 @@ void main() {
     );
   });
 
-  test('under --isolation=test, `$parallelComment` shares files that tear down', () async {
+  test('under --isolation=test, `${FileComment.parallel.text}` shares files that tear down', () async {
     String source(String name, String setUp) =>
         '''
-$parallelComment
+${FileComment.parallel.text}
 import 'dart:io';
 import 'package:test/test.dart';
 
@@ -1580,7 +1581,7 @@ void main() {
     }
   });
 
-  test('suggests `$parallelComment` when a pinned file holds up the run', () async {
+  test('suggests `${FileComment.parallel.text}` when a pinned file holds up the run', () async {
     const file = 'test/pinned_slow_test.dart';
     fixture.write(file, '''
 import 'package:test/test.dart';
@@ -1598,6 +1599,69 @@ void main() {
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.stdout, contains('⚠ $file (2 tests) ran on one worker for'));
     expect(run.stdout, contains('because of its addTearDown in a setUpAll.'));
-    expect(run.stdout, contains('add `$parallelComment` to the file'));
+    expect(run.stdout, contains('add `${FileComment.parallel.text}` to the file'));
+  });
+
+  test('`${FileComment.parallel.text}` splits a file into parts with their own setup and order', () async {
+    const file = 'test/parallel_parts_test.dart';
+    fixture.write(file, '''
+${FileComment.parallel.text}
+import 'dart:io';
+import 'package:test/test.dart';
+
+$waitForHelper
+final log = File('parts/\${DateTime.now().microsecondsSinceEpoch}-\$pid-\${identityHashCode(Object())}');
+int next = -1;
+void main() {
+  setUpAll(() {
+    log.createSync(recursive: true);
+    log.writeAsStringSync('setUpAll ', mode: FileMode.append);
+  });
+  tearDownAll(() => log.writeAsStringSync('tearDownAll', mode: FileMode.append));
+  for (int i = 0; i < 70; i++) {
+    test('t\$i', () async {
+      await waitForHelper('part-workers');
+      expect(next == -1 || next == i, isTrue, reason: 'in order');
+      next = i + 1;
+      log.writeAsStringSync('\$i ', mode: FileMode.append);
+    });
+  }
+}
+''');
+    final run = await runHottest(['--workers=2', '--timeline', file]);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests, hasLength(70));
+    expect(timelineTests().map((entry) => entry['worker']).toSet(), hasLength(2));
+    final parts = [for (final part in Directory('$projectRoot/parts').listSync().cast<File>()) part.readAsStringSync()];
+    expect(parts, hasLength(32));
+    expect(
+      parts,
+      unorderedEquals([
+        for (final tests in partsOf(List.generate(70, (i) => i))) 'setUpAll ${tests.join(' ')} tearDownAll',
+      ]),
+    );
+  });
+
+  test('a setUpAll that recovers in one part and keeps failing in another fails the run', () async {
+    const file = 'test/parallel_setup_test.dart';
+    fixture.write(file, '''
+${FileComment.parallel.text}
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() {
+    final attempts = File('setup-attempts');
+    attempts.writeAsStringSync('x', mode: FileMode.append);
+    // The first part recovers in its second attempt, the second part never.
+    if (attempts.lengthSync() != 2) throw StateError('setup failed');
+  });
+  test('one', () {});
+  test('two', () {});
+}
+''');
+    final run = await runHottest(['--workers=1', file]);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.stdout, contains('✗ 1 failed  ✓ 1 passed  ○ 1 skipped'), reason: run.combined);
   });
 }

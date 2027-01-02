@@ -1,10 +1,6 @@
 import 'dart:async';
 import 'dart:math';
 
-/// Declares in a test file that its tests and setup can run on several workers
-/// at once, so `--isolation=test` shares the file although it tears down.
-const parallelComment = '// hottest: parallel';
-
 /// Schedules tests onto worker slots.
 abstract interface class Scheduler {
   /// Whether every test was handed out.

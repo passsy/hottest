@@ -68,7 +68,7 @@ const List<(String, List<_Option>)> _sections = [
         description: '''
 file: executes files in parallel, but the tests within a file sequentially. All tests of a file share a fresh isolate or engine, like "flutter test" (default).
 test: every test is executed in a fresh isolate or engine. Best parallelization due to full isolation.
-Limitation of test: files with a tearDownAll are expected to share a resource and will not be split across multiple workers. Add the comment // hottest: parallel to a file whose tests and setup can run on several workers at once.
+Limitation of test: files with a tearDownAll are expected to share a resource and will not be split across multiple workers, unless they have the comment // hottest: parallel.
 
 Neither mode is better than the other. Try both and see what runs faster for your code base.
 --isolation=file can be faster for thousands of tests that complete in 1-2ms, files with a slow setUpAll, or widget tests loading fonts.
@@ -118,7 +118,7 @@ In a pipe or file, each run ends with a line that says done.
 Leave out test files whose selected tests all passed or were skipped in an earlier run and whose inputs have not changed since. Failed and flaky tests always run again.
 
 hottest checks the size and modification time of the test file and its local Dart sources, including path dependencies. It checks the package configuration and lockfile and assumes packages in the pub cache are unchanged. It hashes ordinary file reads in the project and its path dependencies. Directory listings there prevent skipping the test file.
-A file whose test calls spawnUri or spawnHybrid always runs, and so does a file with the comment // hottest: always-run.
+A file whose test calls spawnUri or spawnHybrid always runs, and so does a file with the comment // hottest: no-skip-unchanged.
 Not tracked, so add the comment to tests that depend on them:
 - external programs (like Python) and what they read
 - reads outside the project and its path dependencies, like /tmp or ~/
@@ -167,6 +167,23 @@ Write build/hottest/timeline.html with test spans, worker CPU and memory. Refres
       ),
       (flags: '--timeline-path=<path>', description: 'Write the timeline there instead.'),
       (flags: '--file-reporter=<json|junit>:<path>', description: 'Also write the results to a file, repeatable.'),
+    ],
+  ),
+  (
+    'Comments in a test file, on a line of their own',
+    [
+      (
+        flags: '// hottest: parallel',
+        description: '''
+The tests of this file and their setup can run on several workers at once.
+--isolation=file: splits the file into up to 32 parts. Each part runs like a file of its own, with its own setUpAll and tearDownAll. Worth it for a file with many independent tests that holds up the run.
+--isolation=test: shares the file between workers even with a tearDownAll.
+''',
+      ),
+      (
+        flags: '// hottest: no-skip-unchanged',
+        description: 'Run this file also when --skip-unchanged would leave it out.',
+      ),
     ],
   ),
   (
