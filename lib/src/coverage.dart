@@ -37,9 +37,14 @@ class LineCoverage {
   }
 
   /// Applies the same ignore directives as Flutter once per merged source.
-  Future<String> toLcov() async {
+  ///
+  /// Many reports can share one [resolver] and [ignoredLines] cache.
+  Future<String> toLcov({Resolver? resolver, Map<String, List<List<int>>?>? ignoredLines}) async {
     final sources = {for (final entry in _hits.entries) Uri.base.resolve(entry.key).toString(): HitMap(entry.value)};
-    final filtered = sources.filterIgnored(ignoredLinesInFilesCache: {}, resolver: await Resolver.create());
+    final filtered = sources.filterIgnored(
+      ignoredLinesInFilesCache: ignoredLines ?? {},
+      resolver: resolver ?? await Resolver.create(),
+    );
     final buffer = StringBuffer();
     for (final path in _hits.keys.toList()..sort()) {
       final lines = filtered[Uri.base.resolve(path).toString()]?.lineHits;

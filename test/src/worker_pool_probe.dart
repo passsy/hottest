@@ -182,7 +182,7 @@ Future<void> main() async {
 import 'dart:io';
 import 'entry.dart' as entry;
 
-Future<void> main() async {
+Future<void> main(List<String> args, [Object? message]) async {
   if (File('block_start').existsSync()) {
     File('pending').createSync();
     while (File('block_start').existsSync() && !File('finish').existsSync()) {
@@ -190,7 +190,7 @@ Future<void> main() async {
     }
     exit(3);
   }
-  await entry.main();
+  await entry.main(args, message);
 }
 ''');
     final dill = File('build/hottest/pool.dill');

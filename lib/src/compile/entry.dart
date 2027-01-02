@@ -102,10 +102,19 @@ Future<({File file, String content})> writeEntry(
       ..writeln('    });')
       ..writeln('  }${arguments[file] ?? ''});');
   }
-  buffer
-    ..writeln('}')
-    ..writeln('Future<void> main() {')
-    ..writeln('  startNetwork();');
+  buffer.writeln('}');
+  if (flutter) {
+    buffer.writeln('Future<void> main() {');
+  } else {
+    // A new isolate group of the worker gets a message, see runDartEngine.
+    buffer
+      ..writeln('Future<void> main(List<String> args, [Object? message]) async {')
+      ..writeln('  if (message != null) {')
+      ..writeln('    startNetwork();')
+      ..writeln('    return runDartEngine(_main, (main) => main(), message);')
+      ..writeln('  }');
+  }
+  buffer.writeln('  startNetwork();');
   if (flutter) {
     // Files that are fine with the default binding declare on it, a file
     // that wants another one fails to install it and declares in an engine
