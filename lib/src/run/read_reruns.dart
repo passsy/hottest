@@ -390,22 +390,35 @@ class ReadReruns {
   /// A creation event can arrive after the next run. Until then, keep the
   /// file new so a different name in the same directory counts as a repeat.
   void _rememberUntouched() {
+    final start = _previousRunStart ?? _runStart;
+    final digestBefore = _runStart.subtract(const Duration(seconds: 1));
     for (final (kind, path) in reads.paths) {
       if (kind != ReadKind.path || _changes.containsKey(path) || _digests.containsKey(path)) {
         continue;
       }
       final changedAt = _changedAt(path);
-      if (changedAt == null || !changedAt.isBefore(_previousRunStart ?? _runStart)) {
+      if (changedAt == null) {
         continue;
       }
-      _older.add(path);
-      // Windows tells whole seconds only.
-      if (changedAt.isBefore(_runStart.subtract(const Duration(seconds: 1)))) {
+      // A file old enough to fingerprint is already outside the window
+      // for attributing a late event to this run.
+      if (changedAt.isBefore(digestBefore)) {
+        _older.add(path);
         if (files.digestOf(path) case final digest?) {
           _digests[path] = digest;
         }
+      } else if (_predatesRun(changedAt, start)) {
+        _older.add(path);
       }
     }
+  }
+
+  // A whole-second timestamp on Windows can refer to any point in that second.
+  bool _predatesRun(DateTime changedAt, DateTime start) {
+    if (changedAt.millisecond == 0 && changedAt.microsecond == 0) {
+      return changedAt.isBefore(start.copyWith(millisecond: 0, microsecond: 0));
+    }
+    return changedAt.isBefore(start);
   }
 
   DateTime? _changedAt(String path) => files.timesOf(path)?.latest;
