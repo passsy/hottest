@@ -297,7 +297,7 @@ Future<void> main() async {
     expect(completed.values.every((result) => result.passed), isTrue);
     expect(pool.workersUsed, 2);
     final coverage = LineCoverage();
-    for (final report in await pool.coverage('fixture')) {
+    for (final report in await pool.coverage()) {
       coverage.add(report, (uri) => uri == 'package:fixture/work.dart' ? 'lib/work.dart' : null);
     }
     final lcov = await coverage.toLcov();

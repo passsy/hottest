@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:hottest/src/cpu_profile.dart';
 import 'package:hottest/src/embedded_sources.dart';
+import 'package:package_config/package_config.dart';
 
 const outDir = 'build/hottest';
 
@@ -140,6 +142,31 @@ String baseName(String path) => path.split(Platform.isWindows ? RegExp(r'[/\\]')
 String packageName() {
   final name = RegExp(r'^name:\s*(\S+)', multiLine: true).firstMatch(File('pubspec.yaml').readAsStringSync());
   return name!.group(1)!;
+}
+
+/// The packages `--coverage` reports, each with its folder relative to the
+/// project: the project itself and, like flutter test, the packages of its
+/// pub workspace.
+final Map<String, String> coveredPackages = _coveredPackages();
+
+Map<String, String> _coveredPackages() {
+  final covered = {packageName(): ''};
+  final config = File(packageConfigPath).absolute;
+  // Pub of Dart 3.7 and older writes none.
+  final graph = File('${config.parent.path}/package_graph.json');
+  if (!graph.existsSync()) {
+    return covered;
+  }
+  final workspace = ((jsonDecode(graph.readAsStringSync()) as Map)['roots'] as List).toSet();
+  final project = Directory.current.uri.toString();
+  for (final package in PackageConfig.parseString(config.readAsStringSync(), config.uri).packages) {
+    final folder = package.root.toString();
+    // From a package of the workspace, the others are no part of the project.
+    if (workspace.contains(package.name) && folder.startsWith(project)) {
+      covered[package.name] = Uri.decodeFull(folder.substring(project.length));
+    }
+  }
+  return covered;
 }
 
 /// Where hottest caches kernels across checkouts.

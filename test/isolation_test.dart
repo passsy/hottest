@@ -694,6 +694,50 @@ void main() {
     expect(lcov, 'SF:lib/counted.dart\nDA:1,1\nDA:6,1\nLF:2\nLH:2\nend_of_record\n');
   });
 
+  test('--coverage covers the packages of a pub workspace, but no other package in its folder', () async {
+    final workspace = await Fixture.dart('hottest_workspace_');
+    addTearDown(workspace.dispose);
+    final configFile = File('${workspace.root}/.dart_tool/package_config.json');
+    final config = jsonDecode(configFile.readAsStringSync()) as Map<String, dynamic>;
+    for (final name in ['member', 'vendored']) {
+      (config['packages'] as List).add({'name': name, 'rootUri': '../packages/$name', 'packageUri': 'lib/'});
+      workspace
+        ..write('packages/$name/pubspec.yaml', 'name: $name\n')
+        ..write('packages/$name/lib/$name.dart', 'int $name() => 1;\n');
+    }
+    configFile.writeAsStringSync(jsonEncode(config));
+    workspace
+      ..write(
+        '.dart_tool/package_graph.json',
+        jsonEncode({
+          'roots': ['fixture', 'member'],
+          'packages': [
+            for (final package in (config['packages'] as List).cast<Map<String, dynamic>>())
+              {'name': package['name'], 'version': '1.0.0', 'dependencies': <String>[]},
+          ],
+          'configVersion': 1,
+        }),
+      )
+      ..write('lib/fixture.dart', 'int fixture() => 1;\n')
+      ..write('packages/member/test/member_test.dart', '''
+import 'package:fixture/fixture.dart';
+import 'package:member/member.dart';
+import 'package:test/test.dart';
+import 'package:vendored/vendored.dart';
+
+void main() {
+  test('runs all three', () => expect(fixture() + member() + vendored(), 3));
+}
+''');
+    final run = await workspace.run(['--workers=1', '--coverage', 'packages/member/test/member_test.dart']);
+    expect(run.exitCode, 0, reason: run.combined);
+    final lcov = File('${workspace.root}/coverage/lcov.info').readAsStringSync();
+    expect(lcov.split('\n').where((line) => line.startsWith('SF:')), [
+      'SF:lib/fixture.dart',
+      'SF:packages/member/lib/member.dart',
+    ]);
+  });
+
   test('a failed retry cannot hide the next passing retry’s hits in the same file', () async {
     fixture
       ..write('lib/retries.dart', '''
