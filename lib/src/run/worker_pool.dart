@@ -721,11 +721,8 @@ class WorkerPool {
     final retryWorkers = <Worker>[];
     // Tests that crashed their worker once, see driveSlot.
     final crashRetried = <int>{};
-    // By unit. Finish it (including unaffected siblings) before retrying only
-    // the blocked tests together in a fresh engine. Never retry a hook alone.
-    final blocked = <String, Map<int, String>>{};
-    final retryingSetup = <String>{};
-    final blockedAfterExit = <int, String>{};
+    // Tests of a group whose setUpAll failed, with its name. They don't run.
+    final blocked = <int, String>{};
     final totalMemoryBytes = _sdk.isFlutter ? availableMemoryBytes() : null;
 
     // Whether [worker] has to make room before it runs more engines, see
@@ -944,13 +941,13 @@ class WorkerPool {
           worker.progress = progress;
           final running = worker.runBatch([
             for (final index in batch)
-              if (!blockedAfterExit.containsKey(index)) _address(index),
+              if (!blocked.containsKey(index)) _address(index),
           ]);
           var nextResult = 0;
           final pending = [
             for (final index in batch)
-              if (blockedAfterExit.containsKey(index))
-                Future.value(TestResult(0, const [], null, blockedBy: blockedAfterExit[index]))
+              if (blocked.containsKey(index))
+                Future.value(TestResult(0, const [], null, blockedBy: blocked[index]))
               else
                 running[nextResult++],
           ];
@@ -1022,13 +1019,14 @@ class WorkerPool {
               }
               // Its worker crashed under it, not after it passed.
               final crashed = !hung && worker.hasExited && result.infraFailure && result.blockedBy == null;
-              // A replacement worker must not attempt the same blocking setup
-              // once per remaining test. Unrelated groups still run normally.
+              // A failed setUpAll is not tried again, neither by a replacement
+              // worker nor in another part of the file. Other groups still run.
+              // With --isolation=test, each test has a setUpAll of its own.
               final range = _setupRanges[(file, result.blockedBy)];
-              if (range != null && (hung || worker.hasExited || result.infraFailure)) {
+              if (range != null && (isolation == Isolation.file || hung || worker.hasExited || result.infraFailure)) {
                 final offset = _firstOfFile[file]!;
                 for (var position = range.first; position < min(range.end, _countOfFile[file]!); position++) {
-                  blockedAfterExit[offset + position] = result.blockedBy!;
+                  blocked[offset + position] = result.blockedBy!;
                 }
               }
               // Every test already runs alone, so a test that crashed its worker
@@ -1041,22 +1039,6 @@ class WorkerPool {
                   scheduler.giveBack(batch.sublist(i));
                   break;
                 }
-              }
-              if (isolation == Isolation.file &&
-                  !retryingSetup.contains(unit) &&
-                  result.blockedBy != null &&
-                  !blockedAfterExit.containsKey(index)) {
-                (blocked[unit!] ??= {})[index] = result.blockedBy!;
-                live?.timeline?.cancel(slot);
-                progress.stopped(worker.id);
-                continue;
-              }
-              final setup = blocked[unit]?[index];
-              if (setup != null && result.blockedBy == null && !result.infraFailure) {
-                hooks.get(file, setup, setup: true).recovered = true;
-              }
-              if (result.blockedBy case final hook?) {
-                hooks.get(file, hook, setup: true).blocksTests = true;
               }
               final start = spanStartUs;
               if (start != null && spanEndUs != null) {
@@ -1138,17 +1120,6 @@ class WorkerPool {
             }
           } finally {
             windows?.endFile(batchFile);
-          }
-          final deferred = blocked[unit];
-          final finishedUnit =
-              batch.last == units[unit]?.last &&
-              (deferred?.containsKey(batch.last) == true || results.containsKey(batch.last));
-          if (deferred != null && finishedUnit && !retryingSetup.contains(unit)) {
-            retryingSetup.add(unit!);
-            requeued.addAll(deferred.keys);
-            if (!hung && !worker.hasExited && !worker.isKilled) {
-              await closeFileEngine(slot);
-            }
           }
           final isGone = worker.hasExited || worker.isKilled;
           final needsReplacement = hung || engineEnded || isGone;

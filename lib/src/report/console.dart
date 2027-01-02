@@ -134,8 +134,6 @@ void reportHookFailures(
       for (final MapEntry(key: i, value: result) in results.entries)
         if (tests[i].file == file && result.blockedBy == hook.name) tests[i].testName,
     ];
-    final badge = hook.flaky ? '⚠' : '✗';
-    final status = hook.flaky ? ' passed on recheck (flaky)' : '';
     final note = blocked.isEmpty ? '' : ', ${blocked.length} ${blocked.length == 1 ? 'test' : 'tests'} not run';
     final errors = [
       ...hook.errors,
@@ -143,19 +141,12 @@ void reportHookFailures(
       for (final test in blocked) 'Not run: $test',
     ];
     if (failureLogs != null) {
-      final path = failureLogs.writeHookFailure(
-        testFile: file,
-        name: hook.name,
-        errors: errors,
-        setup: hook.setup,
-        flaky: hook.flaky,
-      );
-      final color = hook.flaky ? 33 : 31;
-      _writeLink('\x1B[${color}m$badge\x1B[0m \x1B[2m$file\x1B[0m "${hook.name}"$status$note${_logLine(path)}');
+      final path = failureLogs.writeHookFailure(testFile: file, name: hook.name, errors: errors, setup: hook.setup);
+      _writeLink('\x1B[31m✗\x1B[0m \x1B[2m$file\x1B[0m "${hook.name}"$note${_logLine(path)}');
       continue;
     }
     stdout
-      ..writeln('\n$badge $file "${hook.name}"$status (${hook.duration.inMilliseconds}ms)$note')
+      ..writeln('\n✗ $file "${hook.name}" (${hook.duration.inMilliseconds}ms)$note')
       ..writeln(errors.join('\n').trim());
   }
 }

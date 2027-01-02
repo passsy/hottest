@@ -12,7 +12,7 @@
 - Fixed a killed run whose compiler finished later replacing the newer kernel of the next run.
 - Fixed `--watch` running tests with the `--dart-define`s of the last watch, or the `FlutterVersion` from before a Flutter upgrade.
 - `setUpAll` and `tearDownAll` now have their own timings, timeouts and failure reports ([#115](https://github.com/passsy/hottest/pull/115)).
-  A failed setup blocks the group's tests.
+  A failed setup blocks the group's tests and is not tried again.
   A failed cleanup leaves completed results intact.
   Thanks to @akzarma for [#98](https://github.com/passsy/hottest/pull/98).
 - On Linux, `--watch` notices saves again in a directory that was deleted and created again, for example by switching branches ([#87](https://github.com/passsy/hottest/issues/87)).

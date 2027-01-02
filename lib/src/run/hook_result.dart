@@ -9,19 +9,7 @@ class HookResult {
   final output = StringBuffer();
   Duration duration = Duration.zero;
 
-  /// A fresh engine recovered after a failed setup in file isolation.
-  bool recovered = false;
-
-  /// Tests stay blocked by it. In a parallel file, it can recover in one part
-  /// and keep failing in another.
-  bool blocksTests = false;
-
-  bool get flaky => recovered && !blocksTests;
-
-  /// A failed or recovered hook prevents reuse on the next run.
-  bool get preventsReuse => failed || flaky;
-
-  bool get failed => errors.isNotEmpty && !flaky;
+  bool get failed => errors.isNotEmpty;
 }
 
 /// A hook may run on several workers. A later pass must not erase a failure.

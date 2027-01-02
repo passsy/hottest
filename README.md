@@ -388,16 +388,16 @@ A slow setup no longer adds to the first test's time.
 With `Timeout.none`, file isolation still has a safety limit for stalled workers.
 
 - If `setUpAll` throws, the group's tests cannot run.
-  With file isolation, hottest retries them together once in a fresh engine or isolate after the file, or its part of a parallel file, finishes.
-  If setup recovers, hottest reports it as flaky and shows the original error.
-  If setup still fails, the report lists the blocked tests as skipped and names the failed hook.
+  hottest does not try a failed setup again, also not in the other parts of a parallel file.
+  The report lists the blocked tests as skipped and names the failed hook.
+  With `--isolation=test`, each test runs its own setup, so only the test whose setup failed is blocked.
 - If `tearDownAll` fails, the run fails and completed test results stand.
 - If a hook times out, hottest stops the worker.
   A timed-out setup blocks the rest of its group without another attempt.
   Cleanup in the stopped worker cannot be guaranteed.
   Unaffected siblings can still run.
 - JSON reports mark passing hooks as hidden.
-  JUnit includes their time in the suite and lists only failed or flaky hooks as test cases.
+  JUnit includes their time in the suite and lists only failed hooks as test cases.
   With `--isolation=test`, repeated runs of a group's hook share one entry with their combined time.
 
 Before failed tests run again alone, `Result:` counts only tests. `Result:` excludes files that fail to compile or declare their tests. Hottest reports those files at the end, or before the tests in `--watch`.

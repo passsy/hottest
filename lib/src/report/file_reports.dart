@@ -23,11 +23,7 @@ void writeFileReports(
     file: hook.file,
     name: hook.name,
     hook: true,
-    outcome: switch (hook) {
-      HookResult(failed: true) => TestOutcome.failed,
-      HookResult(flaky: true) => TestOutcome.flaky,
-      _ => TestOutcome.passed,
-    },
+    outcome: hook.failed ? TestOutcome.failed : TestOutcome.passed,
     duration: hook.duration,
     errors: hook.errors.toList(),
     output: hook.output.toString(),

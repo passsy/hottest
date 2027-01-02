@@ -389,13 +389,11 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   }
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
   final suiteHooks = pool.hooks.take();
-  final reported = suiteHooks.where((h) => h.preventsReuse).toList();
-  final failures = reported.where((h) => h.failed).toList();
-  final flakyHooks = reported.length - failures.length;
+  final failures = suiteHooks.where((h) => h.failed).toList();
   failureLogs?.clearHookFailures({for (final index in results.keys) pool.declarations[index].file});
-  reportHookFailures(reported, pool.declarations, results, failureLogs: failureLogs);
+  reportHookFailures(failures, pool.declarations, results, failureLogs: failureLogs);
   final crashed = reportTearDownCrashes(failureLogs: failureLogs);
-  final uncertain = {...broken.keys, ...reported.map((h) => h.file), ...crashed, ...pool.crashRetriedFiles};
+  final uncertain = {...broken.keys, ...failures.map((h) => h.file), ...crashed, ...pool.crashRetriedFiles};
   plain?.finish(
     declarations: pool.declarations,
     selected: selectTests(pool.declarations, options.name, files: null, options: options),
@@ -434,7 +432,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     passed: passed,
     failed: failed,
     skipped: skipped,
-    flaky: flaky + flakyHooks,
+    flaky: flaky,
     took: total.elapsed,
     workers: pool.workersUsed,
     color: isInteractive,
