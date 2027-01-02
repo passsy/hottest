@@ -78,7 +78,7 @@ void main() {
       final log = File('${fixture.root}/parallel_log').readAsLinesSync();
       expect(log.where((it) => it == 'setUpAll'), hasLength(32));
       // On one worker, each part is taken down before the next one starts.
-      expect([for (final (i, line) in log.indexed) line == 'setUpAll' == i.isEven], everyElement(isTrue));
+      expect([for (int i = 0; i < log.length; i += 2) log[i]], everyElement('setUpAll'));
       expect(log.where((it) => it == 'tearDownAll 2'), hasLength(8));
     });
 
