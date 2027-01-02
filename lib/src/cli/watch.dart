@@ -303,7 +303,7 @@ Future<({String? filter, bool restart})> _watchSession(
   var phase = Stopwatch()..start();
   final analysis = _watchAnalysis ??= analysisFor(sdk)..warmUp();
   final readAt = DateTime.now();
-  final (:arguments, parallel: _) = await selectTestFiles(options, analysis);
+  final (:arguments, :parallel) = await selectTestFiles(options, analysis);
   final testFiles = arguments.keys.toList();
   final saved = options.skipUnchanged ? SavedResults(sdk, options, packages, initialFilter) : null;
   final candidates = saved?.begin(testFiles) ?? const UnchangedFiles();
@@ -371,6 +371,9 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   readNewSources();
+  // The test files that run in parallel, by the code in the workers.
+  final parallelPaths = {for (final file in parallel.where(isStillParallel)) File(file).absolute.uri.toFilePath()};
+
   final reads = fileReads = FileReads(
     saved?.roots ??
         [
@@ -389,11 +392,7 @@ Future<({String? filter, bool restart})> _watchSession(
     dill,
     options,
     testFiles,
-    // As of the last reload.
-    isParallel: (file) => switch (compiled[File(file).absolute.uri.toFilePath()]) {
-      final source? => FileComment.parallel.isIn(source),
-      null => false,
-    },
+    isParallel: (file) => parallelPaths.contains(File(file).absolute.uri.toFilePath()),
     timelineClock: options.timelinePath == null ? null : stopwatch,
   );
   // Before the workers declare the tests, a save from now on counts.
@@ -1289,6 +1288,12 @@ Future<({String? filter, bool restart})> _watchSession(
         final taken = readReruns.take(files);
         onTaken(taken);
         contents.forEach(remember);
+        for (final MapEntry(key: path, value: content) in contents.entries) {
+          parallelPaths.remove(path);
+          if (FileComment.parallel.isIn(content) && isStillParallel(path)) {
+            parallelPaths.add(path);
+          }
+        }
         readNewSources();
         await readReruns.whileTestsRun(() async {
           if (!await redeclare()) {

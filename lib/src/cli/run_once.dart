@@ -16,6 +16,7 @@ import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -238,7 +239,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     dill,
     options,
     testFiles,
-    isParallel: parallel.contains,
+    isParallel: parallel.where(isStillParallel).toSet().contains,
     timelineClock: recordTimeline ? total : null,
   );
   // Also with --workers, whose workers are recycled by the memory they use.
