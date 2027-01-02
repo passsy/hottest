@@ -2,24 +2,35 @@ import 'package:hottest/src/project/file_comments.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('a file comment counts on a line of its own above the imports', () {
+  const import = "import 'a.dart';";
+
+  test('a file is parallel with the comment at its top, below other line comments only', () {
     for (final source in [
       '// hottest: parallel',
-      "// Copyright\r\n\r\n  // hottest: parallel \r\nimport 'a.dart';",
-      "/* Copyright\n */\n@Tags(['a'])\nlibrary;\n\n// hottest: parallel\nimport 'a.dart';",
+      '// Copyright\r\n\r\n  // hottest: parallel \r\n$import',
+      "\uFEFF// hottest: no-skip-unchanged\n// hottest: parallel\n@Tags(['a'])\nlibrary;",
     ]) {
       expect(FileComment.parallel.isIn(source), isTrue, reason: source);
-      expect(FileComment.noSkipUnchanged.isIn(source), isFalse, reason: source);
     }
     for (final source in [
-      '// Without // hottest: parallel it takes longer.',
-      '// hottest: parallel-setup',
-      "/*\n// hottest: parallel\n*/\nimport 'a.dart';",
-      // The source of another test.
-      "import 'a.dart';\nconst source = '''\n// hottest: parallel\n''';",
+      '// Without // hottest: parallel it takes longer.\n$import',
+      '// hottest: parallel-setup\n$import',
+      '/*\n/* Copyright */\n// hottest: parallel\n*/\n$import',
+      "@Skip('''\n// hottest: parallel\n''')\nlibrary;",
+      "library; $import\nconst source = '''\n// hottest: parallel\n''';",
     ]) {
       expect(FileComment.parallel.isIn(source), isFalse, reason: source);
     }
-    expect(FileComment.noSkipUnchanged.isIn('// hottest: no-skip-unchanged, it runs python'), isTrue);
+  });
+
+  test('a file is not skipped with the comment on any line of its own', () {
+    for (final source in [
+      '// hottest: no-skip-unchanged, it runs python\n$import',
+      '/* Copyright */\n$import\n\n  // hottest: no-skip-unchanged\nvoid main() {}',
+    ]) {
+      expect(FileComment.noSkipUnchanged.isIn(source), isTrue, reason: source);
+      expect(FileComment.parallel.isIn(source), isFalse, reason: source);
+    }
+    expect(FileComment.noSkipUnchanged.isIn('$import // hottest: no-skip-unchanged'), isFalse);
   });
 }

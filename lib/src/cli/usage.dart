@@ -66,7 +66,7 @@ const List<(String, List<_Option>)> _sections = [
       (
         flags: '--isolation=<file|test>',
         description: '''
-file: executes files in parallel, but the tests within a file sequentially. All tests of a file share a fresh isolate or engine, like "flutter test" (default).
+file: executes files in parallel, but the tests within a file sequentially. All tests of a file share a fresh isolate or engine, like "flutter test" (default). Files with the comment // hottest: parallel are split into parts.
 test: every test is executed in a fresh isolate or engine. Best parallelization due to full isolation.
 Limitation of test: files with a tearDownAll are expected to share a resource and will not be split across multiple workers, unless they have the comment // hottest: parallel.
 
@@ -170,7 +170,7 @@ Write build/hottest/timeline.html with test spans, worker CPU and memory. Refres
     ],
   ),
   (
-    'Comments in a test file, above its imports',
+    'Comments at the top of a test file',
     [
       (
         flags: '// hottest: parallel',

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// What a test file says about itself in a comment above its imports, like
+/// What a test file says about itself in a comment at its top, like
 /// `// hottest: parallel`. One that changes a flag for the file is named like
 /// the flag.
 enum FileComment {
@@ -17,27 +17,22 @@ enum FileComment {
 
   String get text => '// hottest: $_name';
 
-  /// Only above the first import, like `// @dart=3.0`. Further down, it can be
-  /// part of a string, like the source of another test.
+  /// [parallel] only counts at the top, below nothing but other `//` comments.
+  /// Anywhere else it can be part of a string or a block comment, and would
+  /// split a file that never asked for it. [noSkipUnchanged] counts on any line
+  /// of its own, as one in a string only causes a needless run.
   bool isIn(String source) {
     if (!source.contains(text)) {
       // Most files have none.
       return false;
     }
-    bool isInBlock = false;
-    for (final line in LineSplitter.split(source).map((it) => it.trim())) {
-      if (isInBlock || line.startsWith('/*')) {
-        isInBlock = !line.contains('*/');
-      } else if (line.startsWith(_directive)) {
-        return false;
-      } else if (line.startsWith(_line)) {
-        return true;
-      }
-    }
-    return false;
+    final lines = LineSplitter.split(source).map((it) => it.trim());
+    final candidates = switch (this) {
+      parallel => lines.takeWhile((it) => it.isEmpty || it.startsWith('//')),
+      noSkipUnchanged => lines,
+    };
+    return candidates.any((it) => it.startsWith(_line));
   }
-
-  static final _directive = RegExp(r'(import|export|part)\b');
 
   RegExp get _line => RegExp('$text(?![\\w-])');
 }

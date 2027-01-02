@@ -52,7 +52,7 @@ void main() {
     expect(warning, contains('19.0s'));
     expect(warning, contains('20.0s'));
     expect(warning, contains('1 of 4 workers'));
-    expect(warning, contains('add `// hottest: parallel` above its imports'));
+    expect(warning, contains('add `// hottest: parallel` at the top of the file'));
     expect(warning, contains('split it into smaller test files'));
     expect(
       slowFileWarning(

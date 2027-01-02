@@ -250,7 +250,7 @@ By default (`--isolation=file`), `hottest` runs every test file in its own fresh
 ### Run the tests of one file in parallel
 
 By default, one worker runs all tests of a file in order, so a single big file can hold up the run.
-If its tests don't depend on each other, say so above the imports of the file:
+If its tests don't depend on each other, say so at the top of the file, where only other `//` comments can be above it:
 
 ```dart
 // hottest: parallel
@@ -449,7 +449,7 @@ Run
   --isolation=<file|test>
     file: executes files in parallel, but the tests within a file sequentially.
     All tests of a file share a fresh isolate or engine, like "flutter test"
-    (default).
+    (default). Files with the comment // hottest: parallel are split into parts.
     test: every test is executed in a fresh isolate or engine. Best
     parallelization due to full isolation.
     Limitation of test: files with a tearDownAll are expected to share a
@@ -541,7 +541,7 @@ Report
   --file-reporter=<json|junit>:<path>
     Also write the results to a file, repeatable.
 
-Comments in a test file, above its imports
+Comments at the top of a test file
   // hottest: parallel
     The tests of this file and their setup can run on several workers at once.
     --isolation=file: splits the file into up to 32 parts. Each part runs like a
@@ -658,7 +658,7 @@ test('validates the project config', () async {
 ```
 
 Reading `bin/cli.dart` links only that file, without the files it imports.
-**If you don't know all the inputs**, add `// hottest: no-skip-unchanged` above the imports of the test file.
+**If you don't know all the inputs**, add `// hottest: no-skip-unchanged` to the test file, on a line of its own.
 Hottest runs it whenever selected.
 
 `--file-reporter` includes only tests run this time.
