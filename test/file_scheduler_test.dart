@@ -2,6 +2,21 @@ import 'package:hottest/src/file_scheduler.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('partsOf cuts a parallel file by its number of tests alone', () {
+    expect(partsOf([7]), [
+      [7],
+    ]);
+    expect(partsOf([1, 2, 3]), [
+      [1],
+      [2],
+      [3],
+    ]);
+    final parts = partsOf(List.generate(1000, (i) => i));
+    expect(parts, hasLength(32));
+    expect(parts.expand((it) => it), List.generate(1000, (i) => i));
+    expect(parts.map((it) => it.length).toSet(), {31, 32});
+  });
+
   test('every worker claims a file and runs its tests in order', () {
     final scheduler = FileScheduler({
       'a_test.dart': [0, 1],

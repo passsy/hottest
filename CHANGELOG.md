@@ -3,8 +3,10 @@
 ## Unreleased
 
 - With `--isolation=test`, a file with a `tearDownAll`, or an `addTearDown` inside a `setUpAll`, runs on one worker again. Two workers could start its server or database at the same time. A file with other `setUpAll`s runs in parallel once each of them ran.
-  Add `// hottest: parallel` to a test file whose tests and setup can run on several workers at once, to run it in parallel anyway.
-  hottest suggests it when such a file holds up the run.
+- Add `// hottest: parallel` at the top of a test file whose tests and setup can run on several workers at once.
+  The default `--isolation=file` then splits it into up to 32 parts, each with its own `setUpAll` and `tearDownAll`.
+  `--isolation=test` shares it between workers even with a `tearDownAll`.
+  hottest suggests the comment when a file holds up the run ([#60](https://github.com/passsy/hottest/issues/60)).
 - Several hottest can run in one project at the same time. Two that started together could run each other's tests, and one said `✓ 0 passed`. `build/hottest/failures/` now keeps the failure logs of tests that did not run, instead of being emptied by each run.
 - `--watch` exits with an error when another one already watches some of the same test files or folders.
 - Fixed a killed run whose compiler finished later replacing the newer kernel of the next run.

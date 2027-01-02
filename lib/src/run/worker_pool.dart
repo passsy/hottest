@@ -552,6 +552,10 @@ class WorkerPool {
     }
     pinnedFiles.clear();
     final parallel = files.where(_isParallel).toSet();
+    // The tests that run in one engine or isolate, in order: those of a file,
+    // or of one part of a parallel file with --isolation=file.
+    final units = <String, List<int>>{};
+    final unitOf = <int, String>{};
     final Scheduler scheduler;
     if (isolation == Isolation.test) {
       final failedFiles = <String>{};
@@ -618,23 +622,43 @@ class WorkerPool {
         for (final tests in byFile.values) {
           tests.shuffle(random);
         }
-      } else {
-        int rank(String file) => byFile[file]!.any(failedLast) ? 0 : 1;
-        int duration(String file) => byFile[file]!.fold(0, (sum, index) => sum + (expectedMs(index) ?? 100));
-        files.sort((a, b) {
+      }
+      final extraUnits = <String, List<String>>{};
+      for (final file in files) {
+        final tests = byFile[file]!;
+        final parts = parallel.contains(file) ? partsOf(tests) : [tests];
+        for (final (part, tests) in parts.indexed) {
+          final unit = part == 0 ? file : '$file part ${part + 1}';
+          if (part > 0) {
+            (extraUnits[file] ??= []).add(unit);
+          }
+          units[unit] = tests;
+          for (final index in tests) {
+            unitOf[index] = unit;
+          }
+        }
+      }
+      final order = units.keys.toList();
+      if (seed == null) {
+        int rank(String unit) => units[unit]!.any(failedLast) ? 0 : 1;
+        int duration(String unit) => units[unit]!.fold(0, (sum, index) => sum + (expectedMs(index) ?? 100));
+        order.sort((a, b) {
           final byFailure = rank(a).compareTo(rank(b));
           return byFailure != 0 ? byFailure : duration(b).compareTo(duration(a));
         });
       }
       queue
         ..clear()
-        ..addAll(files.expand((file) => byFile[file]!));
+        ..addAll(order.expand((unit) => units[unit]!));
       scheduler = FileScheduler(
-        {for (final file in files) file: byFile[file]!},
+        {for (final unit in order) unit: units[unit]!},
         expectedMs: expectedMs,
         onPick: clock == null ? null : recordPick,
         workers: slots,
-        declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
+        declared: {
+          for (final (slot, shard) in _shards.indexed)
+            slot: extraUnits.isEmpty ? shard : {...shard, for (final file in shard) ...?extraUnits[file]},
+        },
       );
     }
     Duration expected(int index) => Duration(milliseconds: _historyTimingMs(index) ?? 0);
@@ -667,6 +691,7 @@ class WorkerPool {
       ];
     }
     final readySlots = <int>{};
+    final lastUnits = <int, String>{};
 
     // A file stays on its owning slot, even when a crash returns a batch.
     // Once the last file is claimed, no other slot can help with the tail.
@@ -696,7 +721,7 @@ class WorkerPool {
     final retryWorkers = <Worker>[];
     // Tests that crashed their worker once, see driveSlot.
     final crashRetried = <int>{};
-    // Finish the file (including unaffected siblings) before retrying only
+    // By unit. Finish it (including unaffected siblings) before retrying only
     // the blocked tests together in a fresh engine. Never retry a hook alone.
     final blocked = <String, Map<int, String>>{};
     final retryingSetup = <String>{};
@@ -878,9 +903,12 @@ class WorkerPool {
           final decision = pick;
           final batchFile = declarations[batch.first].file;
           // A file's tests stay in one worker with --isolation=file.
-          final startsUnit = isolation == Isolation.test || worker.lastFile != batchFile;
-          if (_isolateFonts && startsUnit && worker.lastFile != null && !worker.hasExited) {
-            // Its tearDownAll can load fonts too.
+          final unit = unitOf[batch.first];
+          final startsPart = worker.lastFile == batchFile && lastUnits[slot] != unit;
+          final startsUnit = isolation == Isolation.test || worker.lastFile != batchFile || startsPart;
+          // The worker only starts a new engine for another file by itself.
+          // With --isolate-fonts, its tearDownAll can load fonts too.
+          if ((startsPart || _isolateFonts && startsUnit) && worker.lastFile != null && !worker.hasExited) {
             await closeFileEngine(slot);
           }
           if (startsUnit && (_hasOtherFonts(worker, batchFile) || isOversized(worker))) {
@@ -910,6 +938,9 @@ class WorkerPool {
           worker.enginesSpawned += isolation == Isolation.test ? batch.length : (worker.lastFile == batchFile ? 0 : 1);
           final fileBefore = worker.lastFile;
           worker.lastFile = batchFile;
+          if (unit != null) {
+            lastUnits[slot] = unit;
+          }
           worker.progress = progress;
           final running = worker.runBatch([
             for (final index in batch)
@@ -1012,17 +1043,20 @@ class WorkerPool {
                 }
               }
               if (isolation == Isolation.file &&
-                  !retryingSetup.contains(file) &&
+                  !retryingSetup.contains(unit) &&
                   result.blockedBy != null &&
                   !blockedAfterExit.containsKey(index)) {
-                (blocked[file] ??= {})[index] = result.blockedBy!;
+                (blocked[unit!] ??= {})[index] = result.blockedBy!;
                 live?.timeline?.cancel(slot);
                 progress.stopped(worker.id);
                 continue;
               }
-              final setup = blocked[file]?[index];
+              final setup = blocked[unit]?[index];
               if (setup != null && result.blockedBy == null && !result.infraFailure) {
-                hooks.get(file, setup, setup: true).flaky = true;
+                hooks.get(file, setup, setup: true).recovered = true;
+              }
+              if (result.blockedBy case final hook?) {
+                hooks.get(file, hook, setup: true).blocksTests = true;
               }
               final start = spanStartUs;
               if (start != null && spanEndUs != null) {
@@ -1105,12 +1139,12 @@ class WorkerPool {
           } finally {
             windows?.endFile(batchFile);
           }
-          final deferred = blocked[batchFile];
-          final finishedFile =
-              batch.last == byFile[batchFile]!.last &&
+          final deferred = blocked[unit];
+          final finishedUnit =
+              batch.last == units[unit]?.last &&
               (deferred?.containsKey(batch.last) == true || results.containsKey(batch.last));
-          if (deferred != null && finishedFile && !retryingSetup.contains(batchFile)) {
-            retryingSetup.add(batchFile);
+          if (deferred != null && finishedUnit && !retryingSetup.contains(unit)) {
+            retryingSetup.add(unit!);
             requeued.addAll(deferred.keys);
             if (!hung && !worker.hasExited && !worker.isKilled) {
               await closeFileEngine(slot);

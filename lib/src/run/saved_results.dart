@@ -8,6 +8,7 @@ import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/embedded_sources.dart';
 import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -148,7 +149,7 @@ class SavedResults extends _PassStore {
   final String? _key;
   final _compiled = <String, String>{};
   final _starters = <String>{};
-  final _alwaysRun = <String>{};
+  final _neverSkipped = <String>{};
   final _configs = <String, String?>{};
   DateTime? _started;
 
@@ -207,8 +208,8 @@ class SavedResults extends _PassStore {
         if (startsIsolate(source)) {
           _starters.add(path);
         }
-        if (source.contains('// hottest: always-run')) {
-          _alwaysRun.add(path);
+        if (FileComment.noSkipUnchanged.isIn(source)) {
+          _neverSkipped.add(path);
         }
       } on FileSystemException {
         // We cannot rule out a separately loaded program.
@@ -266,7 +267,7 @@ class SavedResults extends _PassStore {
       }
       final inputs = _readsOf(reads, {file, ?config});
       final sources = dependencies?[path] ?? _compiled.keys;
-      if (inputs == null || _alwaysRun.contains(path) || sources.any(_starters.contains)) {
+      if (inputs == null || _neverSkipped.contains(path) || sources.any(_starters.contains)) {
         continue;
       }
       _passes[file] = _Pass(

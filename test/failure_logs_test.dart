@@ -151,7 +151,7 @@ void main() {
         flutter: false,
         becameFlaky: true,
         passedAlone: false,
-        diagnosis: 'It failed as the first test of its file, and passed on a rerun in a fresh isolate.',
+        diagnosis: 'It failed as the first test in its isolate, and passed on a rerun in a fresh isolate.',
       )!;
       expect(recheckPath, endsWith('.recheck.log'));
       expect(recheckPath, isNot(failPath));

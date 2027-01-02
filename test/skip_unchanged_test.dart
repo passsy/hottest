@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -243,7 +244,7 @@ void main() => test('read', () => expect(File('${temp.path}/project/d.txt').read
   test('opted out files, links and listings always run', () async {
     final fixture = await _fixture();
     fixture
-      ..write('test/opt_out_test.dart', '// hottest: always-run\n$_pass')
+      ..write('test/opt_out_test.dart', '${FileComment.noSkipUnchanged.text}\n$_pass')
       ..write('test/link_test.dart', '''
 import 'dart:io';
 import 'package:test/test.dart';
