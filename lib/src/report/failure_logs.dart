@@ -214,14 +214,13 @@ class FailureLogs {
     required String name,
     required List<String> errors,
     required bool setup,
-    bool flaky = false,
   }) {
     final kind = setup ? 'setUpAll' : 'tearDownAll';
     final fileName = '${_fileSlug(testFile, maxLength: 50)}__${kind}_${stableHash([testFile, name])}.log';
     final logFile = File('$directory/$fileName');
     final buffer = _header(testFile)
       ..writeln('Phase:     $name')
-      ..writeln(flaky ? 'Status:    FLAKY (passed on recheck)' : 'Status:    FAILED')
+      ..writeln('Status:    FAILED')
       ..writeln('Rerun:     ${_rerunCommand(testFile, '')}')
       ..writeln()
       ..writeln('--- Errors ---')

@@ -1034,45 +1034,35 @@ void main() {
     expect(run.suites, orderedEquals(files));
   });
 
-  test('rechecks a failed setUpAll together with its blocked tests only', () async {
-    const file = 'test/flaky_setup_test.dart';
+  test('a failed setUpAll is not tried again and its file is not skipped next time', () async {
+    const file = 'test/failed_once_setup_test.dart';
     fixture.write(file, '''
 import 'dart:io';
 import 'package:test/test.dart';
 
 void main() {
-  final marker = File(r'${fixture.temp.resolveSymbolicLinksSync()}/setup_attempted');
   group('inside', () {
-    var count = 0;
     setUpAll(() {
+      final marker = File(r'${fixture.temp.resolveSymbolicLinksSync()}/setup_attempted');
       if (!marker.existsSync()) {
         marker.writeAsStringSync('');
         fail('first setup failed');
       }
     });
-    test('one', () => expect(++count, 1));
-    test('two', () => expect(++count, 2));
+    test('one', () {});
+    test('two', () {});
   });
-  test('outside', () {
-    final log = File(r'${fixture.temp.resolveSymbolicLinksSync()}/sibling_runs');
-    log.writeAsStringSync('x', mode: FileMode.append);
-  });
+  test('outside', () {});
 }
 ''');
     const args = ['--workers=1', '--skip-unchanged', file];
     final run = await runHottest(args);
-    expect(run.exitCode, 0, reason: run.combined);
-    expect(run.stdout, contains('"inside (setUpAll)"'), reason: run.combined);
-    expect(run.stdout, contains('passed on recheck (flaky)'));
-    expect(run.tests['inside one'], (result: 'success', skipped: false));
-    expect(run.tests['inside two'], (result: 'success', skipped: false));
-    expect(File('${fixture.temp.path}/sibling_runs').readAsStringSync(), 'x');
+    expect(run.exitCode, 1, reason: run.combined);
     expect(run.stdout, contains('first setup failed'));
+    expect(run.stdout, contains('✗ 1 failed  ✓ 1 passed  ○ 2 skipped'));
     final next = await runHottest(args);
     expect(next.exitCode, 0, reason: next.combined);
-    expect(File('${fixture.temp.path}/sibling_runs').readAsStringSync(), 'xx');
-    final cached = await runHottest(args);
-    expect(cached.stdout, contains('nothing to run'), reason: cached.combined);
+    expect(next.stdout, contains('✓ 3 passed'));
   });
 
   for (final isolation in ['file', 'test']) {
@@ -1669,7 +1659,7 @@ void main() {
     expect(timelineTests().first['name'], '$file third', reason: second.combined);
   });
 
-  test('a setUpAll that recovers in one part and keeps failing in another fails the run', () async {
+  test('a setUpAll that failed in one part is not tried in the others', () async {
     const file = 'test/parallel_setup_test.dart';
     fixture.write(file, '''
 ${FileComment.parallel.text}
@@ -1677,18 +1667,57 @@ import 'dart:io';
 import 'package:test/test.dart';
 
 void main() {
-  setUpAll(() {
-    final attempts = File('setup-attempts');
-    attempts.writeAsStringSync('x', mode: FileMode.append);
-    // The first part recovers in its second attempt, the second part never.
-    if (attempts.lengthSync() != 2) throw StateError('setup failed');
+  group('broken', () {
+    setUpAll(() {
+      File('setup-attempts').writeAsStringSync('x', mode: FileMode.append);
+      throw StateError('setup failed');
+    });
+    for (int i = 0; i < 40; i++) {
+      test('\$i', () {});
+    }
   });
-  test('one', () {});
-  test('two', () {});
+  test('outside', () {});
 }
 ''');
     final run = await runHottest(['--workers=1', file]);
     expect(run.exitCode, 1, reason: run.combined);
-    expect(run.stdout, contains('✗ 1 failed  ✓ 1 passed  ○ 1 skipped'), reason: run.combined);
+    expect(run.stdout, contains('✗ 1 failed  ✓ 1 passed  ○ 40 skipped'), reason: run.combined);
+    expect(File('$projectRoot/setup-attempts').readAsStringSync(), 'x');
+  });
+
+  test('a blocked part between two parts of another file keeps their state isolated', () async {
+    const broken = 'test/parallel_broken_test.dart';
+    const stateful = 'test/parallel_state_test.dart';
+    fixture.write(broken, '''
+${FileComment.parallel.text}
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() => fail('setup failed'));
+  test('one', () {});
+  test('two', () {});
+}
+''');
+    fixture.write(stateful, '''
+${FileComment.parallel.text}
+import 'package:fixture/state.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('change state', () => counter++);
+  test('fresh state', () => expect(counter, 0));
+}
+''');
+    // Run the failing setup, change state, skip the blocked part, then check state.
+    fixture.write('build/hottest/timings.json', '{"version":1,"files":{"$broken":[4,2],"$stateful":[3,1]}}');
+    final run = await runHottest(['--workers=1', broken, stateful]);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.tests, {
+      '(setUpAll)': failed,
+      'one': skipped,
+      'two': skipped,
+      'change state': passed,
+      'fresh state': passed,
+    }, reason: run.combined);
   });
 }
