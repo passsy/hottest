@@ -250,7 +250,7 @@ By default (`--isolation=file`), `hottest` runs every test file in its own fresh
 ### Run the tests of one file in parallel
 
 By default, one worker runs all tests of a file in order, so a single big file can hold up the run.
-If its tests don't depend on each other, say so at the top of the file, where only other `//` comments can be above it:
+If its tests don't depend on each other, say so at the top of the file, on a line of its own and with only other `//` comments above it:
 
 ```dart
 // hottest: parallel

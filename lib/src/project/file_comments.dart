@@ -17,24 +17,24 @@ enum FileComment {
 
   String get text => '// hottest: $_name';
 
+  /// Nothing but whitespace can be before the comment on its line.
+  ///
   /// [parallel] only counts at the top, below nothing but other `//` comments.
   /// Anywhere else it can be part of a string or a block comment, and would
-  /// split a file that never asked for it. [noSkipUnchanged] counts on any line
-  /// of its own, as one in a string only causes a needless run.
+  /// split a file that never asked for it. So only the top of a file is read.
+  /// [noSkipUnchanged] counts on any line, as one in a string only causes a
+  /// needless run.
   bool isIn(String source) {
-    if (!source.contains(text)) {
+    final lines = LineSplitter.split(source).map((it) => it.trimLeft());
+    return switch (this) {
+      parallel => lines.takeWhile((it) => it.isEmpty || it.startsWith('//')).any(_startsLine),
       // Most files have none.
-      return false;
-    }
-    final lines = LineSplitter.split(source).map((it) => it.trim());
-    final candidates = switch (this) {
-      parallel => lines.takeWhile((it) => it.isEmpty || it.startsWith('//')),
-      noSkipUnchanged => lines,
+      noSkipUnchanged => source.contains(text) && lines.any(_startsLine),
     };
-    return candidates.any((it) => it.startsWith(_line));
   }
 
-  RegExp get _line => RegExp('$text(?![\\w-])');
+  /// Not when a longer word follows, like `parallel-setup`.
+  bool _startsLine(String line) => line.startsWith(text) && !line.startsWith(RegExp(r'[\w-]'), text.length);
 }
 
 /// Whether [file], which was parallel before it compiled, still is. In between,
