@@ -28,7 +28,8 @@ jobs:
       matrix:
         os: [ ubuntu-latest, macos-latest, windows-latest ]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Up to 21 minutes on the macOS runners with 3 cores.
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
