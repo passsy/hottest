@@ -89,12 +89,58 @@ void main() {
     });
   }
 
+  test('`${FileComment.parallel.text}` in a save that does not compile waits for the next one that does', () async {
+    final fixture = await Fixture.dart('hottest_watch_parallel_');
+    addTearDown(fixture.dispose);
+    // Outside the project, a change there reruns nothing.
+    final workers = Directory('${fixture.temp.path}/workers');
+    const file = 'test/parallel_test.dart';
+    final source =
+        '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  tearDownAll(() {});
+  for (int i = 0; i < 4; i++) {
+    test('\$i', () async {
+      File(r'${workers.path}/' '\$pid').createSync(recursive: true);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+  }
+}
+''';
+    int takeWorkers() {
+      final count = workers.listSync().length;
+      workers.deleteSync(recursive: true);
+      return count;
+    }
+
+    fixture.write(file, source);
+    final watch = await fixture.watch(['--workers=2', '--isolation=test', file]);
+    await watch.nextSummary(passed: 4);
+    await watch.next('Watching ');
+    expect(takeWorkers(), 1);
+
+    fixture.write(file, '${FileComment.parallel.text}\n$source void broken() => missing();\n');
+    await watch.next('compile failed');
+    watch.send('');
+    await watch.next('old code, the last change does not compile');
+    expect(takeWorkers(), 1, reason: watch.log);
+
+    fixture.write(file, '${FileComment.parallel.text}\n$source');
+    await watch.nextSummary(passed: 4);
+    expect(takeWorkers(), 2, reason: watch.log);
+    expect(await watch.quit(), 0, reason: watch.log);
+  });
+
   test('`${FileComment.parallel.text}` applies from the save that adds it', () async {
     final fixture = await Fixture.dart('hottest_watch_parallel_');
     addTearDown(fixture.dispose);
     // Outside the project, a change there reruns nothing.
     final setUps = File('${fixture.temp.path}/setups');
-    final source = '''
+    final source =
+        '''
 import 'dart:io';
 import 'package:test/test.dart';
 

@@ -132,7 +132,8 @@ class WorkerPool {
   final _setUps = <String, List<Set<int>>>{};
   final _tearingDown = <String>{};
 
-  /// Whether a file declares [FileComment.parallel].
+  /// Whether a file declares [FileComment.parallel], in the source that the
+  /// workers run.
   final bool Function(String file) _isParallel;
   static bool _never(String file) => false;
 

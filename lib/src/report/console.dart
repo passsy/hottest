@@ -267,7 +267,7 @@ String? pinnedFileHint({
   return [
     for (final it in slow)
       '⚠ ${it.file} (${it.tests} tests) ran on one worker for ${took(it.ms)} because of its ${pinned[it.file]}.',
-    '  If its setup can run several times at once, add `${FileComment.parallel.text}` to the file to run its tests in parallel.',
+    '  If its tests and setup can run on several workers at once, add `${FileComment.parallel.text}` to the file.',
   ].join('\n');
 }
 
