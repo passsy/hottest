@@ -16,6 +16,7 @@ import 'package:hottest/src/perfetto_trace.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -96,7 +97,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   status.show('finding the test files');
   final readAt = DateTime.now();
   final analysis = analysisFor(sdk);
-  final arguments = await selectTestFiles(options, analysis).whenComplete(analysis.close);
+  final (:arguments, :parallel) = await selectTestFiles(options, analysis).whenComplete(analysis.close);
   List<String> testFiles = arguments.keys.toList();
   if (testFiles.isEmpty) {
     status.clear();
@@ -233,7 +234,14 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
   final recordTimeline = resourceDir != null || options.timelinePath != null;
-  final pool = WorkerPool(sdk, dill, options, testFiles, timelineClock: recordTimeline ? total : null);
+  final pool = WorkerPool(
+    sdk,
+    dill,
+    options,
+    testFiles,
+    isParallel: parallel.where(isStillParallel).toSet().contains,
+    timelineClock: recordTimeline ? total : null,
+  );
   // Also with --workers, whose workers are recycled by the memory they use.
   final resourceMonitor = ResourceMonitor(
     clock: total,
@@ -449,13 +457,22 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     stdout.writeln(summary);
   }
   if (options.isolatePerTest) {
-    final hint = isolateFilesHint(
-      ranTests: results.length - skipped,
-      fileCount: testFiles.length,
-      testBodyMs: testMs,
-      testsPhaseMs: phases['tests'] ?? 0,
-      flutter: sdk.isFlutter,
-    );
+    final hint =
+        pinnedFileHint(
+          pinned: pool.pinnedFiles,
+          declarations: pool.declarations,
+          results: results,
+          hooks: suiteHooks,
+          testsPhaseMs: phases['tests'] ?? 0,
+          workers: options.workers,
+        ) ??
+        isolateFilesHint(
+          ranTests: results.length - skipped,
+          fileCount: testFiles.length,
+          testBodyMs: testMs,
+          testsPhaseMs: phases['tests'] ?? 0,
+          flutter: sdk.isFlutter,
+        );
     if (hint != null) {
       stdout.writeln(hint);
     }

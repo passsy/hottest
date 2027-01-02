@@ -532,6 +532,11 @@ class Worker {
         final declared = (
           tests: declarations,
           setupRanges: ranges,
+          setUps: {
+            for (final MapEntry(:key, :value) in ((map['setUps'] as Map?) ?? const {}).entries)
+              key as String: [for (final positions in value as List) (positions as List).cast<int>().toSet()],
+          },
+          tearingDown: {...((map['tearsDown'] as List?) ?? const []).cast<String>()},
           undeclarable: ((map['undeclarable'] as Map?) ?? const {}).cast<String, String>(),
         );
         final redeclared = _redeclared;
@@ -643,6 +648,8 @@ class Worker {
             infraFailure: map['infraFailure'] == true,
             notRun: map['notRun'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
+            reported: map['reported'] == true,
+            tearsDown: map['tearsDown'] == true,
             flutterSettings: {
               for (final MapEntry(:key, :value) in ((map['flutterSettings'] as Map?) ?? const {}).entries)
                 key as String: (value as List).cast<String?>(),

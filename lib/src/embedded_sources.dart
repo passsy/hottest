@@ -959,26 +959,40 @@ class _TargetFilter {
 /// down is a resource, like a database, that only one worker should start.
 final _tearingDown = <String>{};
 
+/// The files with a `setUpAll` of their own or of their config outside of any
+/// group, where hottest adds some too, see [internalSetUpAll].
+final _setUpAllFiles = <String>{};
+
+/// Declares a `setUpAll` of hottest itself. It holds no resource, so it does
+/// not keep the file on one worker.
+void internalSetUpAll(void Function() body) {
+  final declarer = Declarer.current!;
+  (declarer is _RecordingDeclarer ? declarer._declarer : declarer).setUpAll(body);
+}
+
 /// Passes the declarations of the file at [_file] on to [_declarer], and
 /// records which files tear down, which the declarer keeps to itself.
 ///
 /// It forwards by name, so it fits every version of test_api, whose
 /// declarer gained parameters over time.
 class _RecordingDeclarer implements Declarer {
-  _RecordingDeclarer(this._declarer, this._file, {this.filter, this.excluded = false});
+  _RecordingDeclarer(this._declarer, this._file, {this.filter, this.excluded = false, this.isInGroup = false});
 
   final Declarer _declarer;
   final String _file;
   final _TargetFilter? filter;
   final bool excluded;
+  final bool isInGroup;
 
   /// [body] with this recorder as the declarer that `test`, `group` and
   /// `addTearDown` find, around the declarer the zone has by then.
   dynamic Function() _recording(Function body, {required bool around, bool? childExcluded}) {
     return () {
-      final recorder = around
-          ? _RecordingDeclarer(Declarer.current!, _file, filter: filter, excluded: childExcluded ?? excluded)
-          : this;
+      _RecordingDeclarer recorder = this;
+      if (around) {
+        final isExcluded = childExcluded ?? excluded;
+        recorder = _RecordingDeclarer(Declarer.current!, _file, filter: filter, excluded: isExcluded, isInGroup: true);
+      }
       return runZoned(() => (body as dynamic)(), zoneValues: {#test.declarer: recorder});
     };
   }
@@ -1004,8 +1018,8 @@ class _RecordingDeclarer implements Declarer {
         }
         member = _declarer.test;
       case #group:
-        var childExcluded = excluded;
-        if (filter != null && !childExcluded) {
+        bool childExcluded = excluded;
+        if (!childExcluded) {
           final testOn = invocation.namedArguments[#testOn];
           if (testOn is String && !PlatformSelector.parse(testOn).evaluate(_platform)) {
             childExcluded = true;
@@ -1020,11 +1034,16 @@ class _RecordingDeclarer implements Declarer {
         member = _declarer.tearDown;
       case #setUpAll:
         member = _declarer.setUpAll;
+        if (!isInGroup) {
+          _setUpAllFiles.add(_file);
+        }
         // An addTearDown in it goes to the current declarer.
         arguments[0] = _recording(arguments[0] as Function, around: false);
       case #tearDownAll:
         member = _declarer.tearDownAll;
-        _tearingDown.add(_file);
+        if (!excluded) {
+          _tearingDown.add(_file);
+        }
       case #addTearDownAll:
         member = _declarer.addTearDownAll;
         _tearingDown.add(_file);
@@ -1063,6 +1082,7 @@ Future<void> _runWorker(
   final SendPort? worker = engineReplies;
   _hostStdout ??= stdout;
   final engineHooks = <Object?>[];
+  final engineSetUps = <String, Object?>{};
   if (engineFile != null) {
     _declaring = {engineFile};
     // Not through the worker, which waits for the result of the test. A test can
@@ -1234,6 +1254,8 @@ Future<void> _runWorker(
         } else {
           _engineTests[file] = declaring.declared['tests']! as List<Object?>;
           engineHooks.addAll(declaring.declared['hooks']! as List<Object?>);
+          engineSetUps.addAll((declaring.declared['setUps']! as Map).cast<String, Object?>());
+          _tearingDown.addAll((declaring.declared['tearsDown']! as List).cast<String>());
         }
       } on Object catch (engineError, stack) {
         if (_isolateFonts) {
@@ -1263,12 +1285,15 @@ Future<void> _runWorker(
   final rootOf = <Group, Group>{};
   final hookNames = <Test, String>{};
   final hookLocations = <Map<String, Object?>>[];
+  // For each setUpAll of a file the positions of the tests that run it.
+  final setUps = <String, List<List<int>>>{};
   Suite build() {
     final suite = Suite(Group.root(const []), SuitePlatform(Runtime.vm));
     tests.clear();
     testsOfFile.clear();
     hookNames.clear();
     hookLocations.clear();
+    setUps.clear();
     final occurrences = <(String, String), int>{};
     void collect(Group group, List<Group> parents) {
       final groups = [...parents, group];
@@ -1317,6 +1342,14 @@ Future<void> _runWorker(
           'first': first,
           'end': testsOfFile[file]?.length ?? first,
         });
+        // groups[1] is the group of the file.
+        if (groups.length > 2 || _setUpAllFiles.contains(file)) {
+          final ofFile = testsOfFile[file] ?? const [];
+          (setUps[file!] ??= []).add([
+            for (int position = first; position < ofFile.length; position++)
+              if (!tests[ofFile[position]].test.metadata.skip) position,
+          ]);
+        }
       }
     }
 
@@ -1335,9 +1368,12 @@ Future<void> _runWorker(
     _notDeclared.clear();
     _engineTests.clear();
     engineHooks.clear();
+    engineSetUps.clear();
     _undeclarable.clear();
     _fileGroups.clear();
     _filePaths.clear();
+    _tearingDown.clear();
+    _setUpAllFiles.clear();
     rootOf.clear();
     await testExecutable(testMain);
     await declareInEngines();
@@ -1495,6 +1531,8 @@ Future<void> _runWorker(
     send('READY', {
       'pid': pid,
       'hooks': [...hookLocations, ...engineHooks],
+      'setUps': {...setUps, ...engineSetUps},
+      'tearsDown': [..._tearingDown],
       'tests': [
         for (final t in tests)
           {
@@ -1650,7 +1688,9 @@ Future<void> _runWorker(
         'endUs': testEndUs,
       },
       if (blockedBy != null) 'blockedBy': blockedBy,
+      'reported': true,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
+      if (_tearingDown.contains(file)) 'tearsDown': true,
       if (hasTearDownAll) 'hasTearDownAll': true,
       if (autoClose) 'autoClosing': true,
       if (replyCommands != null) 'commands': replyCommands,

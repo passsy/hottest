@@ -1,4 +1,5 @@
 import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:test/test.dart';
 
@@ -146,6 +147,34 @@ void main() {
       ),
       isNull,
     );
+  });
+
+  test('pinnedFileHint names what kept a slow file on one worker and how to share it', () {
+    final declarations = [
+      _declaration('test/server_test.dart', 'a'),
+      _declaration('test/server_test.dart', 'b'),
+      _declaration('test/fast_test.dart', 'c'),
+    ];
+    String? hint({
+      Map<String, String> pinned = const {'test/server_test.dart': 'tearDownAll'},
+      int setUpSeconds = 8,
+      int workers = 4,
+    }) => pinnedFileHint(
+      pinned: pinned,
+      declarations: declarations,
+      results: {for (int i = 0; i < 3; i++) i: TestResult(500, const [], null)},
+      hooks: [
+        HookResult('test/server_test.dart', '(setUpAll)', setup: true)..duration = Duration(seconds: setUpSeconds),
+      ],
+      testsPhaseMs: 10000,
+      workers: workers,
+    );
+
+    expect(hint(), contains('test/server_test.dart (2 tests) ran on one worker for 9.0s because of its tearDownAll.'));
+    expect(hint(), contains('`// hottest: parallel`'));
+    expect(hint(pinned: const {}), isNull);
+    expect(hint(setUpSeconds: 2), isNull, reason: 'did not hold up the run');
+    expect(hint(workers: 1), isNull);
   });
 }
 

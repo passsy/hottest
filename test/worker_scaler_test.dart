@@ -4,6 +4,7 @@ import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/resource_monitor.dart';
 import 'package:hottest/src/run/worker_pool.dart';
 import 'package:hottest/src/run/worker_process.dart';
+import 'package:hottest/src/test_scheduler.dart';
 import 'package:hottest/src/worker_scaler.dart';
 import 'package:test/test.dart';
 
@@ -409,6 +410,27 @@ MemFree:        16000000 kB
       pool.started();
     }
     expect(pool.tryPark(0), isFalse);
+  });
+
+  test('a pinned file can move only after its worker exits', () async {
+    final scheduler = TestScheduler(
+      {
+        'server.dart': [0, 1, 2],
+      },
+      expectedMs: (_) => null,
+      keepTogether: {'server.dart'},
+    );
+    final pool = WorkerConcurrency(scheduler, live: 2);
+    expect(scheduler.nextBatch(0), [0]);
+    scheduler.finished(0, ms: 1);
+    expect(pool.tryPark(0), isFalse);
+    expect(scheduler.nextBatch(1), isEmpty);
+    final waiting = scheduler.changed;
+    pool.finished(0);
+    expect(scheduler.nextBatch(1), [1]);
+    await waiting;
+    expect(scheduler.nextBatch(1), [2]);
+    expect(scheduler.isDrained, isTrue);
   });
 
   test('parks between files and reuses warm slots as CPU demand changes', () {

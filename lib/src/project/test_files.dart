@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:hottest/src/test_config.dart';
 import 'package:hottest/src/test_on.dart';
 
@@ -19,10 +20,14 @@ class TestAnnotationException extends UsageException {
   TestAnnotationException(super.message);
 }
 
-/// Test files relative to the project and their declareFile arguments.
+/// Test files relative to the project and their declareFile arguments, and
+/// those that declare [FileComment.parallel].
 /// Selection and compilation must agree on the annotations, even on a
 /// retry that leaves out files that did not compile.
-Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) async {
+Future<({Map<String, String> arguments, Set<String> parallel})> selectTestFiles(
+  Options options,
+  Analysis analysis,
+) async {
   final files = <String>{};
   for (final path in options.paths.map(withForwardSlashes)) {
     final normalized = projectPath(path);
@@ -42,8 +47,12 @@ Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) 
     );
   }
   final selected = <String, String>{};
+  final parallel = <String>{};
   for (final file in files.difference(excludedFiles(options)).toList()..sort()) {
     final source = File(file).readAsStringSync();
+    if (FileComment.parallel.isIn(source)) {
+      parallel.add(file);
+    }
     if (!mayHaveMetadata(source)) {
       selected[file] = '';
       continue;
@@ -54,7 +63,7 @@ Future<Map<String, String>> selectTestFiles(Options options, Analysis analysis) 
     }
     if (runsOnThisVm(metadata['testOn'] as String?)) selected[file] = declareArguments(metadata);
   }
-  return selected;
+  return (arguments: selected, parallel: parallel);
 }
 
 /// The files of `--exclude`, named like the paths, so that

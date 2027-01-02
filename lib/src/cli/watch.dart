@@ -12,6 +12,7 @@ import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:hottest/src/project/package_config.dart';
 import 'package:hottest/src/project/paths.dart';
 import 'package:hottest/src/project/sdk.dart';
@@ -302,7 +303,7 @@ Future<({String? filter, bool restart})> _watchSession(
   var phase = Stopwatch()..start();
   final analysis = _watchAnalysis ??= analysisFor(sdk)..warmUp();
   final readAt = DateTime.now();
-  final arguments = await selectTestFiles(options, analysis);
+  final (:arguments, :parallel) = await selectTestFiles(options, analysis);
   final testFiles = arguments.keys.toList();
   final saved = options.skipUnchanged ? SavedResults(sdk, options, packages, initialFilter) : null;
   final candidates = saved?.begin(testFiles) ?? const UnchangedFiles();
@@ -370,6 +371,9 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   readNewSources();
+  // The test files that run in parallel, by the code in the workers.
+  final parallelPaths = {for (final file in parallel.where(isStillParallel)) File(file).absolute.uri.toFilePath()};
+
   final reads = fileReads = FileReads(
     saved?.roots ??
         [
@@ -388,6 +392,7 @@ Future<({String? filter, bool restart})> _watchSession(
     dill,
     options,
     testFiles,
+    isParallel: (file) => parallelPaths.contains(File(file).absolute.uri.toFilePath()),
     timelineClock: options.timelinePath == null ? null : stopwatch,
   );
   // Before the workers declare the tests, a save from now on counts.
@@ -1044,7 +1049,7 @@ Future<({String? filter, bool restart})> _watchSession(
 
   Future<Set<String>> selectedTests() async {
     try {
-      return (await selectTestFiles(options, analysis)).keys.map(pathOf).toSet();
+      return (await selectTestFiles(options, analysis)).arguments.keys.map(pathOf).toSet();
     } on TestAnnotationException catch (error) {
       prompt.log(error.message);
       return knownTests;
@@ -1283,6 +1288,12 @@ Future<({String? filter, bool restart})> _watchSession(
         final taken = readReruns.take(files);
         onTaken(taken);
         contents.forEach(remember);
+        for (final MapEntry(key: path, value: content) in contents.entries) {
+          parallelPaths.remove(path);
+          if (FileComment.parallel.isIn(content) && isStillParallel(path)) {
+            parallelPaths.add(path);
+          }
+        }
         readNewSources();
         await readReruns.whileTestsRun(() async {
           if (!await redeclare()) {

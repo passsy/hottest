@@ -87,7 +87,7 @@ Future<({File file, String content})> writeEntry(
       // each test, as setUp callbacks run in the order they are declared.
       buffer
         ..writeln('      var comparator = goldenFileComparator;')
-        ..writeln('      setUpAll(() => goldenFileComparator = comparator);')
+        ..writeln('      internalSetUpAll(() => goldenFileComparator = comparator);')
         ..writeln('      setUp(() => goldenFileComparator = comparator);');
     }
     // A main may be async and declare tests after an await.
@@ -96,7 +96,7 @@ Future<({File file, String content})> writeEntry(
       // The file's setUpAll may replace the comparator, its tests get that
       // one even when other files' tests ran in between. Every setUpAll
       // runs before the setUp above restores it.
-      buffer.writeln('      setUpAll(() => comparator = goldenFileComparator);');
+      buffer.writeln('      internalSetUpAll(() => comparator = goldenFileComparator);');
     }
     buffer
       ..writeln('    });')

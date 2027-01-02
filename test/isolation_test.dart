@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/project/file_comments.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -1379,5 +1380,224 @@ void main() {
     expect(run.stdout, contains('⚠ test/slow_straggler_test.dart (2 tests) took'));
     expect(run.stdout, contains('on 1 of 2 workers'));
     expect(run.stdout, contains('Split it into smaller test files'));
+  });
+
+  // The first test must report before a helper can join its file.
+  const waitForHelper = r'''
+Future<void> waitForHelper(String name) async {
+  final dir = Directory(name);
+  final first = !dir.existsSync();
+  dir.createSync();
+  File('${dir.path}/$pid').createSync();
+  if (first) {
+    return;
+  }
+  final elapsed = Stopwatch()..start();
+  while (dir.listSync().length < 2 && elapsed.elapsed < const Duration(seconds: 5)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+''';
+
+  List<Map> timelineTests() {
+    final html = File('$projectRoot/build/hottest/timeline.html').readAsStringSync();
+    final data =
+        jsonDecode(html.split('''<script type='application/json' id='data'>''').last.split('</script>').first) as Map;
+    return (data['tests'] as List).cast<Map>().where((e) => e['hook'] != true).toList();
+  }
+
+  test('a failed setUpAll still lets other workers join under --isolation=test', () async {
+    const file = 'test/blocked_spread_test.dart';
+    fixture.write(file, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+$waitForHelper
+void main() {
+  setUpAll(() async {
+    await waitForHelper('blocked-workers');
+    throw StateError('failed setup');
+  });
+  for (int i = 0; i < 4; i++) {
+    test('blocked \$i', () {});
+  }
+}
+''');
+    final run = await runHottest(['--isolation=test', '--workers=2', '--timeline', file]);
+    expect(run.exitCode, 1, reason: run.combined);
+    final entries = timelineTests();
+    expect(entries, hasLength(4));
+    expect(entries.map((entry) => entry['worker']).toSet(), hasLength(2));
+  });
+
+  test('under --isolation=test, files with tearDownAll or addTearDown in setUpAll stay on one worker '
+      'while setUpAll without tear down still spreads', () async {
+    // Both bound at once, so the ports differ.
+    final tearDownSocket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final addTearDownSocket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final tearDownPort = tearDownSocket.port;
+    final addTearDownPort = addTearDownSocket.port;
+    await tearDownSocket.close();
+    await addTearDownSocket.close();
+
+    const tearDownFile = 'test/fixed_port_teardown_all_test.dart';
+    const addTearDownFile = 'test/fixed_port_add_teardown_test.dart';
+    const plainSetUpFile = 'test/plain_setup_all_spread_test.dart';
+
+    fixture
+      ..write(tearDownFile, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+void main() {
+  late ServerSocket server;
+  setUpAll(() async {
+    server = await ServerSocket.bind(InternetAddress.loopbackIPv4, $tearDownPort);
+  });
+  tearDownAll(() async {
+    await server.close();
+  });
+  for (int i = 0; i < 5; i++) {
+    test('server \$i', () async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(server.port, $tearDownPort);
+    });
+  }
+}
+''')
+      ..write(addTearDownFile, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+Future<ServerSocket> bindFixed(int port) async {
+  final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+  addTearDown(server.close);
+  return server;
+}
+
+void main() {
+  // Neither the first test nor the first group tells that the file tears down.
+  test('without port', () {});
+  group('other', () {
+    setUpAll(() {
+      addTearDown(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    });
+    test('other', () {});
+  });
+  group('port', () {
+    late ServerSocket server;
+    setUpAll(() async {
+      server = await bindFixed($addTearDownPort);
+    });
+    for (int i = 0; i < 5; i++) {
+      test('helper \$i', () async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(server.port, $addTearDownPort);
+      });
+    }
+  });
+}
+''')
+      ..write(plainSetUpFile, '''
+import 'dart:io';
+import 'package:test/test.dart';
+
+$waitForHelper
+void main() {
+  int value = 0;
+  setUpAll(() {
+    value = 42;
+  });
+  for (int i = 0; i < 6; i++) {
+    test('spread \$i', () async {
+      await waitForHelper('plain-workers');
+      if (i == 0) {
+        markTestSkipped('skip at runtime');
+      }
+      expect(value, 42);
+    });
+  }
+  group('browser', () {
+    tearDownAll(() {});
+    test('never declared', () {});
+  }, testOn: 'browser');
+}
+''');
+
+    final run = await runHottest([
+      '--isolation=test',
+      '--workers=4',
+      '--timeline',
+      tearDownFile,
+      addTearDownFile,
+      plainSetUpFile,
+    ]);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.tests, hasLength(18));
+    expect(run.tests['spread 0'], (result: 'success', skipped: true));
+    expect(run.tests.values.where((t) => !t.skipped), hasLength(17));
+
+    final entries = timelineTests();
+    Set<Object?> workersFor(String file) => {
+      for (final entry in entries)
+        if (entry['file'] == file) entry['worker'],
+    };
+
+    expect(workersFor(tearDownFile), hasLength(1), reason: 'tearDownAll file must stay on one worker');
+    expect(workersFor(addTearDownFile), hasLength(1), reason: 'addTearDown-in-setUpAll file must stay on one worker');
+    expect(
+      workersFor(plainSetUpFile).length,
+      greaterThan(1),
+      reason: 'setUpAll without tear down should spread across workers',
+    );
+  });
+
+  test('under --isolation=test, `${FileComment.parallel.text}` shares files that tear down', () async {
+    String source(String name, String setUp) =>
+        '''
+${FileComment.parallel.text}
+import 'dart:io';
+import 'package:test/test.dart';
+
+$waitForHelper
+void main() {
+  $setUp
+  for (int i = 0; i < 4; i++) {
+    test('$name \$i', () => waitForHelper('$name-workers'));
+  }
+}
+''';
+    const tearDownFile = 'test/parallel_teardown_all_test.dart';
+    const addTearDownFile = 'test/parallel_add_teardown_test.dart';
+    fixture
+      ..write(tearDownFile, source('tearDownAll', 'tearDownAll(() {});'))
+      ..write(addTearDownFile, source('addTearDown', 'setUpAll(() => addTearDown(() {}));'));
+
+    for (final file in [tearDownFile, addTearDownFile]) {
+      final run = await runHottest(['--isolation=test', '--workers=2', '--timeline', file]);
+      expect(run.exitCode, 0, reason: run.combined);
+      expect(timelineTests().map((entry) => entry['worker']).toSet(), hasLength(2), reason: file);
+    }
+  });
+
+  test('suggests `${FileComment.parallel.text}` when a pinned file holds up the run', () async {
+    const file = 'test/pinned_slow_test.dart';
+    fixture.write(file, '''
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() async {
+    addTearDown(() {});
+    await Future<void>.delayed(const Duration(seconds: 3));
+  });
+  test('one', () {});
+  test('two', () {});
+}
+''');
+    final run = await runHottest(['--isolation=test', '--workers=2', file]);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.stdout, contains('⚠ $file (2 tests) ran on one worker for'));
+    expect(run.stdout, contains('because of its addTearDown in a setUpAll.'));
+    expect(run.stdout, contains('add `${FileComment.parallel.text}` to the file'));
   });
 }

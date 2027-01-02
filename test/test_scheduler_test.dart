@@ -268,4 +268,154 @@ void main() {
     scheduler.workers = 1;
     expect(scheduler.nextBatch(0), [6, 7]);
   });
+
+  test('runs each setUpAll once on one worker before it shares the file', () {
+    final scheduler = TestScheduler(
+      {
+        'groups_test.dart': [0, 1, 2, 3, 4, 5],
+      },
+      expectedMs: (_) => 1000,
+      workers: 2,
+      setUps: {
+        // The one of 2 is nested in the one of 1. Test 9 is not selected.
+        'groups_test.dart': [
+          {1, 2, 3},
+          {2, 3},
+          {4, 5, 9},
+          {9},
+        ],
+      },
+    );
+    for (final index in [1, 2, 4]) {
+      expect(scheduler.nextBatch(0), [index]);
+      expect(scheduler.nextBatch(1), isEmpty, reason: 'before test $index finished');
+      scheduler.finished(index, ms: 1000);
+    }
+    expect(scheduler.nextBatch(1), [0]);
+    expect(scheduler.nextBatch(0), [3]);
+    expect(scheduler.nextBatch(1), [5]);
+    expect(scheduler.isDrained, isTrue);
+  });
+
+  test('keepTogether prevents both helper recruitment and tail balancing', () {
+    final scheduler = TestScheduler(
+      {
+        'server_test.dart': [0, 1, 2, 3],
+        'other_test.dart': [4],
+      },
+      expectedMs: (i) => i < 4 ? 5000 : 100,
+      workers: 2,
+    );
+    expect(scheduler.nextBatch(0), [0]);
+    scheduler
+      ..keepTogether('server_test.dart', slot: 0)
+      ..finished(0, ms: 5000);
+    // Even though server_test.dart dominates remainingMs, worker 1 does not
+    // join as a helper and claims other_test.dart instead.
+    expect(scheduler.nextBatch(1), [4]);
+    // At the tail, worker 1 still cannot steal from server_test.dart.
+    expect(scheduler.nextBatch(1), isEmpty);
+    // Only slot 0 runs the rest of server_test.dart.
+    expect(scheduler.nextBatch(0), [1]);
+    expect(scheduler.nextBatch(0), [2]);
+    expect(scheduler.nextBatch(0), [3]);
+    expect(scheduler.isDrained, isTrue);
+  });
+
+  test('initial keepTogether keeps a file on one worker and bounds claimableWork', () {
+    final scheduler = TestScheduler(
+      {
+        'server_test.dart': [0, 1, 2, 3],
+        'other_test.dart': [4, 5],
+      },
+      expectedMs: (_) => 2000,
+      workers: 3,
+      keepTogether: {'server_test.dart'},
+    );
+    // Unclaimed server_test.dart counts as 1 claimable slot, other_test.dart as 2.
+    expect(scheduler.claimableWork, 3);
+    expect(scheduler.nextBatch(0), [0]);
+    // Once claimed, server_test.dart offers 0 claimable work to additional workers.
+    expect(scheduler.claimableWork, 2);
+    scheduler.finished(0, ms: 2000);
+    expect(scheduler.nextBatch(1), [4]);
+    scheduler.finished(4, ms: 2000);
+    expect(scheduler.nextBatch(2), [5]);
+    // Workers 1 and 2 cannot tail-steal from server_test.dart.
+    expect(scheduler.nextBatch(1), isEmpty);
+    expect(scheduler.nextBatch(2), isEmpty);
+    expect(scheduler.claimableWork, 0);
+    expect(scheduler.nextBatch(0), [1]);
+    expect(scheduler.nextBatch(0), [2]);
+    expect(scheduler.nextBatch(0), [3]);
+    expect(scheduler.isDrained, isTrue);
+  });
+
+  test('a crashed test does not tell what its setUpAll does, unless no other test runs it', () {
+    final scheduler = TestScheduler(
+      {
+        'a_test.dart': [0, 1, 2, 3],
+      },
+      expectedMs: (_) => 500,
+      workers: 2,
+      setUps: {
+        'a_test.dart': [
+          {0, 1},
+        ],
+      },
+    );
+    expect(scheduler.nextBatch(0), [0]);
+    scheduler.finished(0, ms: 0, reported: false);
+    expect(scheduler.nextBatch(1), isEmpty);
+    expect(scheduler.nextBatch(0), [1]);
+    scheduler.finished(1, ms: 0, reported: false);
+    expect(scheduler.nextBatch(1), [2]);
+  });
+
+  test('late keepTogether leaves the remaining tests to the worker that reported the tear down', () {
+    final scheduler = TestScheduler(
+      {
+        'mixed_test.dart': [0, 1, 2, 3, 4],
+      },
+      expectedMs: (_) => 1000,
+      workers: 2,
+    );
+    expect(scheduler.nextBatch(0), [0]);
+    scheduler.finished(0, ms: 1000);
+    expect(scheduler.nextBatch(1), [1]);
+    expect(scheduler.nextBatch(0), [2]);
+    // The setUpAll of test 1 calls addTearDown, which it did not before. Its worker
+    // still tears down, so the first one must not go on with this file.
+    scheduler.keepTogether('mixed_test.dart', slot: 1);
+    expect(scheduler.nextBatch(0), isEmpty);
+    expect(scheduler.nextBatch(1), [3]);
+    expect(scheduler.nextBatch(1), [4]);
+    expect(scheduler.isDrained, isTrue);
+  });
+
+  test('tryReleaseSlot refuses to unpin a file before its setUpAll ran or with keepTogether with remaining tests', () {
+    final scheduler = TestScheduler(
+      {
+        'server_test.dart': [0, 1],
+      },
+      expectedMs: (_) => 1000,
+      workers: 2,
+      setUps: {
+        'server_test.dart': [
+          {0, 1},
+        ],
+      },
+    );
+    expect(scheduler.nextBatch(0), [0]);
+    // setUpAll did not run yet: cannot release slot 0 while test 1 remains.
+    expect(scheduler.tryReleaseSlot(0), isFalse);
+    scheduler
+      ..keepTogether('server_test.dart', slot: 0)
+      ..finished(0, ms: 1000);
+    // Pinned by keepTogether: still cannot release slot 0 while test 1 remains.
+    expect(scheduler.tryReleaseSlot(0), isFalse);
+    expect(scheduler.nextBatch(0), [1]);
+    // Remaining is now empty: slot 0 can be released.
+    expect(scheduler.tryReleaseSlot(0), isTrue);
+  });
 }

@@ -52,8 +52,15 @@ List<int> selectTests(
 /// in a fresh engine or isolate of its own in the worker, see `_isolation`
 /// in worker.dart, so files with different test bindings share workers.
 class WorkerPool {
-  WorkerPool(this._sdk, this._dill, this._options, List<String> testFiles, {this.timelineClock, this.scaleDecisions})
-    : allFiles = [...testFiles];
+  WorkerPool(
+    this._sdk,
+    this._dill,
+    this._options,
+    List<String> testFiles, {
+    this._isParallel = _never,
+    this.timelineClock,
+    this.scaleDecisions,
+  }) : allFiles = [...testFiles];
 
   /// Every test file of the program, relative to the project, in the order the
   /// entry declares them.
@@ -120,6 +127,19 @@ class WorkerPool {
 
   final hooks = HookResults();
   final _setupRanges = SetupRanges();
+
+  /// See [Declared].
+  final _setUps = <String, List<Set<int>>>{};
+  final _tearingDown = <String>{};
+
+  /// Whether a file declares [FileComment.parallel], in the source that the
+  /// workers run.
+  final bool Function(String file) _isParallel;
+  static bool _never(String file) => false;
+
+  /// The files of the last run that stayed on one worker under
+  /// `--isolation=test`, with what tears down in them.
+  final pinnedFiles = <String, String>{};
   final HookLocations hookLocations = {};
 
   /// The tests by name with where they are declared, see [_locate].
@@ -188,9 +208,13 @@ class WorkerPool {
   /// counts once.
   List<Declaration> _merge(List<Declared> declared) {
     _setupRanges.clear();
+    _setUps.clear();
+    _tearingDown.clear();
     final byFile = <String, List<Declaration>>{};
     for (final it in declared) {
       _setupRanges.addAll(it.setupRanges);
+      _setUps.addAll(it.setUps);
+      _tearingDown.addAll(it.tearingDown);
       final ofWorker = <String, List<Declaration>>{};
       for (final declaration in it.tests) {
         (ofWorker[declaration.file] ??= []).add(declaration);
@@ -526,6 +550,8 @@ class WorkerPool {
         live.fileTotals[entry.key] = entry.value.length;
       }
     }
+    pinnedFiles.clear();
+    final parallel = files.where(_isParallel).toSet();
     final Scheduler scheduler;
     if (isolation == Isolation.test) {
       final failedFiles = <String>{};
@@ -559,6 +585,11 @@ class WorkerPool {
       queue
         ..clear()
         ..addAll(files.expand((file) => byFile[file]!));
+      for (final file in files) {
+        if (_tearingDown.contains(file) && !parallel.contains(file)) {
+          pinnedFiles[file] = 'tearDownAll';
+        }
+      }
       scheduler = TestScheduler(
         {for (final file in files) file: byFile[file]!},
         expectedMs: expectedMs,
@@ -566,6 +597,15 @@ class WorkerPool {
         workers: slots,
         declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
         priority: failedFiles,
+        keepTogether: _tearingDown.difference(parallel),
+        setUps: {
+          for (final file in files)
+            if (!parallel.contains(file))
+              file: [
+                for (final positions in _setUps[file] ?? const <Set<int>>[])
+                  {for (final position in positions) _firstOfFile[file]! + position},
+              ],
+        },
       );
     } else {
       // Files run in a worker of their own, in the order of their tests, like
@@ -799,7 +839,7 @@ class WorkerPool {
               );
               await replacement.ready;
             } on Object catch (error) {
-              if (!scheduler.tryReleaseSlot(slot) || concurrency.live <= 1) {
+              if (!concurrency.tryReleaseExitedSlot(slot) || concurrency.live <= 1) {
                 rethrow;
               }
               stderr.writeln('Worker ${_workers[slot].id} did not restart, its tests run on the others: $error');
@@ -1015,7 +1055,15 @@ class WorkerPool {
               }
               results[index] = result;
               // The round trip, as thousands of tiny tests take mostly that.
-              scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
+              if (scheduler is TestScheduler) {
+                if (result.tearsDown && !parallel.contains(file)) {
+                  pinnedFiles.putIfAbsent(file, () => 'addTearDown in a setUpAll');
+                  scheduler.keepTogether(file, slot: slot);
+                }
+                scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, reported: result.reported);
+              } else {
+                scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
+              }
               live?.finishTest(
                 slot,
                 file,
@@ -1430,6 +1478,8 @@ class WorkerPool {
                       ranAlone: shared.ranAlone,
                       infraFailure: shared.infraFailure,
                       setUpAllMs: shared.setUpAllMs,
+                      reported: shared.reported,
+                      tearsDown: shared.tearsDown,
                       cpuMs: shared.cpuMs,
                       processCpuMs: shared.processCpuMs,
                       worker: shared.worker,
@@ -1491,6 +1541,8 @@ class WorkerPool {
                       passedAlone: true,
                       differingSettings: differing,
                       setUpAllMs: shared.setUpAllMs,
+                      reported: shared.reported,
+                      tearsDown: shared.tearsDown,
                       cpuMs: shared.cpuMs,
                       processCpuMs: shared.processCpuMs,
                       worker: shared.worker,
@@ -1818,8 +1870,19 @@ class WorkerConcurrency {
     _peakLive = max(_peakLive, live);
   }
 
+  /// A dead worker cannot keep a test file pinned. File isolation still
+  /// requires a replacement in the same slot to continue an unfinished file.
+  bool tryReleaseExitedSlot(int slot) {
+    final current = scheduler;
+    if (current is TestScheduler) {
+      current.releaseExitedSlot(slot);
+      return true;
+    }
+    return current.tryReleaseSlot(slot);
+  }
+
   void finished(int slot) {
-    scheduler.tryReleaseSlot(slot);
+    tryReleaseExitedSlot(slot);
     _live--;
     _parked.remove(slot);
     if (!scheduler.isDrained && active < scheduler.workers && _parked.isNotEmpty) {
