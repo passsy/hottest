@@ -1035,7 +1035,9 @@ class WorkerPool {
               // worker nor in another part of the file. Other groups still run.
               // With --isolation=test, each test has a setUpAll of its own.
               final range = _setupRanges[(file, result.blockedBy)];
-              if (range != null && (isolation == Isolation.file || hung || worker.hasExited || result.infraFailure)) {
+              final isFinal = isolation == Isolation.file || hung || worker.hasExited || result.infraFailure;
+              // Once for the group, not again for each of its tests.
+              if (range != null && isFinal && !blocked.containsKey(index)) {
                 final offset = _firstOfFile[file]!;
                 for (var position = range.first; position < min(range.end, _countOfFile[file]!); position++) {
                   blocked[offset + position] = result.blockedBy!;
