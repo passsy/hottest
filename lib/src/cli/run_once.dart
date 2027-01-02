@@ -449,13 +449,22 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
     stdout.writeln(summary);
   }
   if (options.isolatePerTest) {
-    final hint = isolateFilesHint(
-      ranTests: results.length - skipped,
-      fileCount: testFiles.length,
-      testBodyMs: testMs,
-      testsPhaseMs: phases['tests'] ?? 0,
-      flutter: sdk.isFlutter,
-    );
+    final hint =
+        pinnedFileHint(
+          pinned: pool.pinnedFiles,
+          declarations: pool.declarations,
+          results: results,
+          hooks: suiteHooks,
+          testsPhaseMs: phases['tests'] ?? 0,
+          workers: options.workers,
+        ) ??
+        isolateFilesHint(
+          ranTests: results.length - skipped,
+          fileCount: testFiles.length,
+          testBodyMs: testMs,
+          testsPhaseMs: phases['tests'] ?? 0,
+          flutter: sdk.isFlutter,
+        );
     if (hint != null) {
       stdout.writeln(hint);
     }

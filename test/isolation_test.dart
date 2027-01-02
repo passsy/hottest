@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/test_scheduler.dart';
 import 'package:test/test.dart';
 
 import 'src/e2e.dart';
@@ -1549,5 +1550,54 @@ void main() {
       greaterThan(1),
       reason: 'setUpAll without tear down should spread across workers',
     );
+  });
+
+  test('under --isolation=test, `$parallelComment` shares files that tear down', () async {
+    String source(String name, String setUp) =>
+        '''
+$parallelComment
+import 'dart:io';
+import 'package:test/test.dart';
+
+$waitForHelper
+void main() {
+  $setUp
+  for (int i = 0; i < 4; i++) {
+    test('$name \$i', () => waitForHelper('$name-workers'));
+  }
+}
+''';
+    const tearDownFile = 'test/parallel_teardown_all_test.dart';
+    const addTearDownFile = 'test/parallel_add_teardown_test.dart';
+    fixture
+      ..write(tearDownFile, source('tearDownAll', 'tearDownAll(() {});'))
+      ..write(addTearDownFile, source('addTearDown', 'setUpAll(() => addTearDown(() {}));'));
+
+    for (final file in [tearDownFile, addTearDownFile]) {
+      final run = await runHottest(['--isolation=test', '--workers=2', '--timeline', file]);
+      expect(run.exitCode, 0, reason: run.combined);
+      expect(timelineTests().map((entry) => entry['worker']).toSet(), hasLength(2), reason: file);
+    }
+  });
+
+  test('suggests `$parallelComment` when a pinned file holds up the run', () async {
+    const file = 'test/pinned_slow_test.dart';
+    fixture.write(file, '''
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() async {
+    addTearDown(() {});
+    await Future<void>.delayed(const Duration(seconds: 3));
+  });
+  test('one', () {});
+  test('two', () {});
+}
+''');
+    final run = await runHottest(['--isolation=test', '--workers=2', file]);
+    expect(run.exitCode, 0, reason: run.combined);
+    expect(run.stdout, contains('⚠ $file (2 tests) ran on one worker for'));
+    expect(run.stdout, contains('because of its addTearDown in a setUpAll.'));
+    expect(run.stdout, contains('add `$parallelComment` to the file'));
   });
 }

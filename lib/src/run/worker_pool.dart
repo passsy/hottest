@@ -124,6 +124,10 @@ class WorkerPool {
   /// See [Declared].
   final _setUps = <String, List<Set<int>>>{};
   final _tearingDown = <String>{};
+
+  /// The files of the last run that stayed on one worker under
+  /// `--isolation=test`, with what tears down in them.
+  final pinnedFiles = <String, String>{};
   final HookLocations hookLocations = {};
 
   /// The tests by name with where they are declared, see [_locate].
@@ -185,6 +189,15 @@ class WorkerPool {
       sizes[smallest] += weight(file);
     }
     return shards;
+  }
+
+  bool _declaresParallel(String file) {
+    try {
+      return File(file).readAsStringSync().contains(parallelComment);
+    } on FileSystemException {
+      // Deleted or not UTF-8.
+      return false;
+    }
   }
 
   /// The tests of [declared], file by file in the order of the entry, so the
@@ -534,6 +547,8 @@ class WorkerPool {
         live.fileTotals[entry.key] = entry.value.length;
       }
     }
+    pinnedFiles.clear();
+    final parallel = <String>{};
     final Scheduler scheduler;
     if (isolation == Isolation.test) {
       final failedFiles = <String>{};
@@ -567,6 +582,15 @@ class WorkerPool {
       queue
         ..clear()
         ..addAll(files.expand((file) => byFile[file]!));
+      for (final file in files) {
+        final tearsDown = _tearingDown.contains(file);
+        // Other files are shared anyway.
+        if ((tearsDown || _setUps.containsKey(file)) && _declaresParallel(file)) {
+          parallel.add(file);
+        } else if (tearsDown) {
+          pinnedFiles[file] = 'tearDownAll';
+        }
+      }
       scheduler = TestScheduler(
         {for (final file in files) file: byFile[file]!},
         expectedMs: expectedMs,
@@ -574,13 +598,14 @@ class WorkerPool {
         workers: slots,
         declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
         priority: failedFiles,
-        keepTogether: _tearingDown,
+        keepTogether: _tearingDown.difference(parallel),
         setUps: {
           for (final file in files)
-            file: [
-              for (final positions in _setUps[file] ?? const <Set<int>>[])
-                {for (final position in positions) _firstOfFile[file]! + position},
-            ],
+            if (!parallel.contains(file))
+              file: [
+                for (final positions in _setUps[file] ?? const <Set<int>>[])
+                  {for (final position in positions) _firstOfFile[file]! + position},
+              ],
         },
       );
     } else {
@@ -1032,7 +1057,8 @@ class WorkerPool {
               results[index] = result;
               // The round trip, as thousands of tiny tests take mostly that.
               if (scheduler is TestScheduler) {
-                if (result.tearsDown) {
+                if (result.tearsDown && !parallel.contains(file)) {
+                  pinnedFiles.putIfAbsent(file, () => 'addTearDown in a setUpAll');
                   scheduler.keepTogether(file, slot: slot);
                 }
                 scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, reported: result.reported);

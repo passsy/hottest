@@ -6,6 +6,7 @@ import 'package:hottest/src/run/hook_result.dart';
 import 'package:hottest/src/run/result.dart';
 import 'package:hottest/src/run/worker_process.dart';
 import 'package:hottest/src/test_report.dart';
+import 'package:hottest/src/test_scheduler.dart';
 
 /// The Flutter settings that differed between a test's run alone and in
 /// order, and how a test puts them back.
@@ -207,29 +208,16 @@ String? slowFileWarning({
   required int testsPhaseMs,
   required int workers,
 }) {
-  if (workers <= 1 || testsPhaseMs < 5000) {
+  final ran = results.entries.where((it) => !it.value.skipped);
+  if (ran.map((it) => declarations[it.key].file).toSet().length <= 1) {
     return null;
   }
-  final byFile = <String, ({int tests, int ms})>{};
-  var totalTestMs = 0;
-  for (final MapEntry(key: index, value: result) in results.entries) {
-    if (result.skipped) {
-      continue;
-    }
-    final file = declarations[index].file;
-    final prev = byFile[file];
-    byFile[file] = (tests: (prev?.tests ?? 0) + 1, ms: (prev?.ms ?? 0) + result.ms);
-    totalTestMs += result.ms;
-  }
-  if (byFile.length <= 1 || totalTestMs <= 0) {
-    return null;
-  }
-  final evenShareMs = totalTestMs / workers;
-  final bottlenecks = [
-    for (final MapEntry(key: file, value: stats) in byFile.entries)
-      if (stats.tests >= 2 && stats.ms >= testsPhaseMs * 0.75 && stats.ms > evenShareMs * 1.25)
-        (file: file, tests: stats.tests, ms: stats.ms),
-  ]..sort((a, b) => b.ms.compareTo(a.ms));
+  final bottlenecks = _dominatingFiles(
+    declarations: declarations,
+    results: results,
+    testsPhaseMs: testsPhaseMs,
+    workers: workers,
+  );
   if (bottlenecks.isEmpty) {
     return null;
   }
@@ -250,6 +238,70 @@ String? slowFileWarning({
     if (more > 0) '  and $more more',
     '  Split them into smaller test files to run them across workers and save time, or pass --isolation=test if their tests are independent.',
   ].join('\n');
+}
+
+/// Returns a hint for files that `--isolation=test` kept on one worker while
+/// others could have helped, or null. [pinned] has what tears down in each.
+/// [workers] is how many the run was allowed to use, as it starts fewer when
+/// such a file is all that is left.
+String? pinnedFileHint({
+  required Map<String, String> pinned,
+  required List<Declaration> declarations,
+  required Map<int, TestResult> results,
+  required List<HookResult> hooks,
+  required int testsPhaseMs,
+  required int workers,
+}) {
+  final slow = _dominatingFiles(
+    declarations: declarations,
+    results: results,
+    hooks: hooks,
+    testsPhaseMs: testsPhaseMs,
+    workers: workers,
+  ).where((it) => pinned.containsKey(it.file)).take(3).toList();
+  if (slow.isEmpty) {
+    return null;
+  }
+  String took(int ms) => formatDuration(Duration(milliseconds: min(ms, testsPhaseMs)));
+  return [
+    for (final it in slow)
+      '⚠ ${it.file} (${it.tests} tests) ran on one worker for ${took(it.ms)} because of its ${pinned[it.file]}.',
+    '  If its setup can run several times at once, add `$parallelComment` to the file to run its tests in parallel.',
+  ].join('\n');
+}
+
+/// The files that kept a run of at least 5 s going on their own, the longest
+/// first. The time of [hooks] counts too.
+List<({String file, int tests, int ms})> _dominatingFiles({
+  required List<Declaration> declarations,
+  required Map<int, TestResult> results,
+  required int testsPhaseMs,
+  required int workers,
+  List<HookResult> hooks = const [],
+}) {
+  if (workers <= 1 || testsPhaseMs < 5000) {
+    return const [];
+  }
+  final byFile = <String, ({int tests, int ms})>{};
+  void add(String file, {required int tests, required int ms}) {
+    final prev = byFile[file];
+    byFile[file] = (tests: (prev?.tests ?? 0) + tests, ms: (prev?.ms ?? 0) + ms);
+  }
+
+  for (final MapEntry(key: index, value: result) in results.entries) {
+    if (!result.skipped) {
+      add(declarations[index].file, tests: 1, ms: result.ms);
+    }
+  }
+  for (final hook in hooks) {
+    add(hook.file, tests: 0, ms: hook.duration.inMilliseconds);
+  }
+  final evenShareMs = byFile.values.fold(0, (sum, it) => sum + it.ms) / workers;
+  return [
+    for (final MapEntry(key: file, value: stats) in byFile.entries)
+      if (stats.tests >= 2 && stats.ms >= testsPhaseMs * 0.75 && stats.ms > evenShareMs * 1.25)
+        (file: file, tests: stats.tests, ms: stats.ms),
+  ]..sort((a, b) => b.ms.compareTo(a.ms));
 }
 
 /// Returns a tip suggesting `--isolation=file` when a per-test run executed
