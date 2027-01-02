@@ -1684,4 +1684,40 @@ void main() {
     expect(run.stdout, contains('✗ 1 failed  ✓ 1 passed  ○ 40 skipped'), reason: run.combined);
     expect(File('$projectRoot/setup-attempts').readAsStringSync(), 'x');
   });
+
+  test('a blocked part between two parts of another file keeps their state isolated', () async {
+    const broken = 'test/parallel_broken_test.dart';
+    const stateful = 'test/parallel_state_test.dart';
+    fixture.write(broken, '''
+${FileComment.parallel.text}
+import 'package:test/test.dart';
+
+void main() {
+  setUpAll(() => fail('setup failed'));
+  test('one', () {});
+  test('two', () {});
+}
+''');
+    fixture.write(stateful, '''
+${FileComment.parallel.text}
+import 'package:fixture/state.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('change state', () => counter++);
+  test('fresh state', () => expect(counter, 0));
+}
+''');
+    // Run the failing setup, change state, skip the blocked part, then check state.
+    fixture.write('build/hottest/timings.json', '{"version":1,"files":{"$broken":[4,2],"$stateful":[3,1]}}');
+    final run = await runHottest(['--workers=1', broken, stateful]);
+    expect(run.exitCode, 1, reason: run.combined);
+    expect(run.tests, {
+      '(setUpAll)': failed,
+      'one': skipped,
+      'two': skipped,
+      'change state': passed,
+      'fresh state': passed,
+    }, reason: run.combined);
+  });
 }

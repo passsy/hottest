@@ -387,10 +387,12 @@ Each hook has its own duration and uses the group's timeout (30 seconds by defau
 A slow setup no longer adds to the first test's time.
 With `Timeout.none`, file isolation still has a safety limit for stalled workers.
 
-- If `setUpAll` throws, the group's tests cannot run.
-  hottest does not try a failed setup again, also not in the other parts of a parallel file.
+- With the default `--isolation=file`, a failed `setUpAll` blocks the group's remaining tests.
+  Parts of a parallel file that start later skip that setup.
+  Parts already running may have tried it too.
+  With `--isolation=test`, each test runs its own setup, so a thrown error blocks only that test.
+  A setup that crashes its worker or hangs blocks the rest of the group in either mode.
   The report lists the blocked tests as skipped and names the failed hook.
-  With `--isolation=test`, each test runs its own setup, so only the test whose setup failed is blocked.
 - If `tearDownAll` fails, the run fails and completed test results stand.
 - If a hook times out, hottest stops the worker.
   A timed-out setup blocks the rest of its group without another attempt.

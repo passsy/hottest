@@ -691,7 +691,7 @@ class WorkerPool {
       ];
     }
     final readySlots = <int>{};
-    final lastUnits = <int, String>{};
+    final lastUnits = <int, String?>{};
 
     // A file stays on its owning slot, even when a crash returns a batch.
     // Once the last file is claimed, no other slot can help with the tail.
@@ -896,16 +896,20 @@ class WorkerPool {
             scheduler.giveBack(batch);
             break;
           }
-          var worker = _workers[slot];
+          Worker worker = _workers[slot];
           final decision = pick;
           final batchFile = declarations[batch.first].file;
-          // A file's tests stay in one worker with --isolation=file.
+          // A fully blocked batch leaves the previous file's engine open.
+          final runnable = batch.where((index) => !blocked.containsKey(index));
           final unit = unitOf[batch.first];
-          final startsPart = worker.lastFile == batchFile && lastUnits[slot] != unit;
-          final startsUnit = isolation == Isolation.test || worker.lastFile != batchFile || startsPart;
+          final unitBefore = lastUnits[slot];
+          final startsPart = worker.lastFile == batchFile && unitBefore != unit;
+          final startsUnit =
+              (isolation == Isolation.test || worker.lastFile != batchFile || startsPart) && runnable.isNotEmpty;
           // The worker only starts a new engine for another file by itself.
           // With --isolate-fonts, its tearDownAll can load fonts too.
-          if ((startsPart || _isolateFonts && startsUnit) && worker.lastFile != null && !worker.hasExited) {
+          final needsClose = startsUnit && (startsPart || _isolateFonts);
+          if (needsClose && worker.lastFile != null && !worker.hasExited) {
             await closeFileEngine(slot);
           }
           if (startsUnit && (_hasOtherFonts(worker, batchFile) || isOversized(worker))) {
@@ -932,18 +936,25 @@ class WorkerPool {
             rampUps--;
             rampUp();
           }
-          worker.enginesSpawned += isolation == Isolation.test ? batch.length : (worker.lastFile == batchFile ? 0 : 1);
+          // Another worker may have failed a setUpAll while we waited above.
+          final sent = blocked.isEmpty ? batch : runnable.toList();
           final fileBefore = worker.lastFile;
-          worker.lastFile = batchFile;
-          if (unit != null) {
+          final List<Future<TestResult>> running;
+          if (sent.isEmpty) {
+            running = const [];
+          } else {
+            if (isolation == Isolation.test) {
+              worker.enginesSpawned += sent.length;
+            } else if (fileBefore != batchFile) {
+              worker.enginesSpawned++;
+            }
+            worker.lastFile = batchFile;
             lastUnits[slot] = unit;
+            worker.progress = progress;
+            worker.windows = windows;
+            running = worker.runBatch(sent.map(_address).toList());
           }
-          worker.progress = progress;
-          final running = worker.runBatch([
-            for (final index in batch)
-              if (!blocked.containsKey(index)) _address(index),
-          ]);
-          var nextResult = 0;
+          int nextResult = 0;
           final pending = [
             for (final index in batch)
               if (blocked.containsKey(index))
@@ -957,8 +968,8 @@ class WorkerPool {
           // Its engine ended without telling which fonts it loaded, so the rest
           // of its file gets a new process, see isReplaced in worker.dart.
           var engineEnded = false;
-          worker.windows = windows;
-          windows?.startFile(batchFile);
+          final batchWindows = sent.isEmpty ? null : windows;
+          batchWindows?.startFile(batchFile);
           try {
             for (int i = 0; i < batch.length; i++) {
               final index = batch[i];
@@ -1011,8 +1022,9 @@ class WorkerPool {
                 if (!worker.hasExited && !worker.isKilled) {
                   // Skipped by the worker, as are the ones after it.
                   await Future.wait(pending.sublist(i));
-                  if (i == 0) {
+                  if (index == sent.firstOrNull) {
                     worker.lastFile = fileBefore;
+                    lastUnits[slot] = unitBefore;
                   }
                 }
                 break;
@@ -1119,7 +1131,7 @@ class WorkerPool {
               }
             }
           } finally {
-            windows?.endFile(batchFile);
+            batchWindows?.endFile(batchFile);
           }
           final isGone = worker.hasExited || worker.isKilled;
           final needsReplacement = hung || engineEnded || isGone;
