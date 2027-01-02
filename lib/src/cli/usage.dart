@@ -170,7 +170,7 @@ Write build/hottest/timeline.html with test spans, worker CPU and memory. Refres
     ],
   ),
   (
-    'Comments in a test file, on a line of their own',
+    'Comments in a test file, above its imports',
     [
       (
         flags: '// hottest: parallel',

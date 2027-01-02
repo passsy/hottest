@@ -1380,7 +1380,7 @@ void main() {
     expect(run.tests, hasLength(3));
     expect(run.stdout, contains('⚠ test/slow_straggler_test.dart (2 tests) took'));
     expect(run.stdout, contains('on 1 of 2 workers'));
-    expect(run.stdout, contains('add `${FileComment.parallel.text}` to the file'));
+    expect(run.stdout, contains('add `${FileComment.parallel.text}` above'));
   });
 
   // The first test must report before a helper can join its file.
@@ -1599,7 +1599,7 @@ void main() {
     expect(run.exitCode, 0, reason: run.combined);
     expect(run.stdout, contains('⚠ $file (2 tests) ran on one worker for'));
     expect(run.stdout, contains('because of its addTearDown in a setUpAll.'));
-    expect(run.stdout, contains('add `${FileComment.parallel.text}` to the file'));
+    expect(run.stdout, contains('add `${FileComment.parallel.text}` above'));
   });
 
   test('`${FileComment.parallel.text}` splits a file into parts with their own setup and order', () async {

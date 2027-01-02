@@ -3,7 +3,7 @@
 ## Unreleased
 
 - With `--isolation=test`, a file with a `tearDownAll`, or an `addTearDown` inside a `setUpAll`, runs on one worker again. Two workers could start its server or database at the same time. A file with other `setUpAll`s runs in parallel once each of them ran.
-- Add `// hottest: parallel` to a test file whose tests and setup can run on several workers at once.
+- Add `// hottest: parallel` above the imports of a test file whose tests and setup can run on several workers at once.
   The default `--isolation=file` then splits it into up to 32 parts, each with its own `setUpAll` and `tearDownAll`.
   `--isolation=test` shares it between workers even with a `tearDownAll`.
   hottest suggests the comment when a file holds up the run ([#60](https://github.com/passsy/hottest/issues/60)).

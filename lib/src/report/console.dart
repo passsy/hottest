@@ -27,7 +27,7 @@ String flakyStatement(List<String> names, TestResult result, {bool flutter = tru
         'It may be flaky.';
   }
   if (result.ranAlone) {
-    return 'It failed as the first test of its file, and passed on a rerun in a fresh $unit.\n'
+    return 'It failed as the first test in its $unit, and passed on a rerun in a fresh $unit.\n'
         'It may be flaky.';
   }
   return 'It failed in file order, and passed on an in-order rerun in a fresh $unit.\n'
@@ -227,7 +227,7 @@ String? slowFileWarning({
     final b = bottlenecks.single;
     final fileLabel = formatDuration(Duration(milliseconds: min(b.ms, testsPhaseMs)));
     return '⚠ ${b.file} (${b.tests} tests) took $fileLabel of the $phaseLabel test run on 1 of $workers workers.\n'
-        '  If its tests are independent, add `${FileComment.parallel.text}` to the file to run them across workers, '
+        '  If its tests are independent, add `${FileComment.parallel.text}` above its imports to run them across workers, '
         'or split it into smaller test files.';
   }
   final shown = bottlenecks.take(3).toList();
@@ -237,7 +237,7 @@ String? slowFileWarning({
     for (final b in shown)
       '  ${b.file} (${b.tests} tests, ${formatDuration(Duration(milliseconds: min(b.ms, testsPhaseMs)))})',
     if (more > 0) '  and $more more',
-    '  If their tests are independent, add `${FileComment.parallel.text}` to the files to run them across workers, or split them into smaller test files.',
+    '  If their tests are independent, add `${FileComment.parallel.text}` above their imports to run them across workers, or split them into smaller test files.',
   ].join('\n');
 }
 
@@ -267,7 +267,7 @@ String? pinnedFileHint({
   return [
     for (final it in slow)
       '⚠ ${it.file} (${it.tests} tests) ran on one worker for ${took(it.ms)} because of its ${pinned[it.file]}.',
-    '  If its tests and setup can run on several workers at once, add `${FileComment.parallel.text}` to the file.',
+    '  If its tests and setup can run on several workers at once, add `${FileComment.parallel.text}` above the imports.',
   ].join('\n');
 }
 
