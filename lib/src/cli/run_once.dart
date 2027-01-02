@@ -234,12 +234,13 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
   status.show('starting workers');
   final resourceDir = resourceProfileDirectory;
   final recordTimeline = resourceDir != null || options.timelinePath != null;
+  final parallelFiles = parallel.where(isStillParallel).toSet();
   final pool = WorkerPool(
     sdk,
     dill,
     options,
     testFiles,
-    isParallel: parallel.where(isStillParallel).toSet().contains,
+    isParallel: parallelFiles.contains,
     timelineClock: recordTimeline ? total : null,
   );
   // Also with --workers, whose workers are recycled by the memory they use.
@@ -482,7 +483,7 @@ Future<int> _runOnce(Options options, StatusLine status, Session session) async 
       results: results,
       testsPhaseMs: phases['tests'] ?? 0,
       workers: pool.workersUsed,
-      parallel: parallel,
+      parallel: parallelFiles,
     );
     if (warning != null) {
       stdout.writeln('\n$warning');
