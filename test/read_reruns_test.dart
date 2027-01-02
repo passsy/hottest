@@ -128,6 +128,31 @@ void main() {
       });
     }
 
+    for (final wholeSeconds in [false, true]) {
+      test('reruns once for late events with new names (whole seconds: $wholeSeconds)', () async {
+        int run = 0;
+        final watch = _Watch({
+          'unique': (it) {
+            run++;
+            final path = 'out_$run';
+            it.read('input.txt');
+            it.read(path);
+            it.writeUnseen(path, '');
+            if (run > 1) {
+              final previous = it.pathOf('out_${run - 1}');
+              it.afterRun = () => it.reruns.add(previous, isStructural: true);
+            }
+          },
+        });
+        watch.wholeSeconds = wholeSeconds;
+        // Start a second run before the first output is reported.
+        watch.duringNextRun('unique', () => watch.change('input.txt', '2'));
+        // One rerun for the input change and one for out_1.
+        expect(await watch.start({'input.txt': '1'}), {'unique': 2});
+        expect(watch.skipped, {'unique': 'out_2'});
+      });
+    }
+
     test('also when another test writes it', () async {
       final watch = _Watch({
         'a': (it) => it
@@ -340,6 +365,22 @@ void main() {
     });
   });
 
+  test('ignores an identical save of a file first read after it changed between runs', () async {
+    final watch = _Watch({
+      'data': (it) {
+        it.read('input.txt');
+        if (it.contentOf('input.txt') == '2') {
+          it.read('data.txt');
+        }
+      },
+    });
+    await watch.start({'input.txt': '1'});
+    expect(await watch.save('data.txt', 'a'), isEmpty);
+    expect(await watch.save('input.txt', '2'), {'data': 1});
+    expect(await watch.save('data.txt', 'a'), isEmpty);
+    expect(await watch.save('data.txt', 'b'), {'data': 1});
+  });
+
   test('ignores a save without a change', () async {
     final watch = _Watch({'data': (it) => it.read('data.txt')});
     await watch.start({'data.txt': '1'});
@@ -413,11 +454,13 @@ class _Watch extends ReadFiles {
   /// Those that are watched only after the current run.
   final Set<String> newDirectories = {};
 
+  bool wholeSeconds = false;
   DateTime _time = DateTime(2026);
   late ReadReruns reruns;
   bool _isDeclaring = false;
   String _running = '';
   final Map<String, void Function()> _duringNextRun = {};
+  void Function()? afterRun;
   int _unique = 0;
 
   /// How often new workers declared the tests.
@@ -560,9 +603,9 @@ class _Watch extends ReadFiles {
   });
 
   /// The workers: run the tests of [files], one after the other.
-  Future<void> _run(Set<String> files) {
+  Future<void> _run(Set<String> files) async {
     passTime(const Duration(milliseconds: 100));
-    return reruns.run(
+    await reruns.run(
       () async {
         for (final test in files.map(_nameOf)) {
           _running = test;
@@ -585,12 +628,21 @@ class _Watch extends ReadFiles {
       },
       onChange: reruns.add,
     );
+    afterRun?.call();
+    afterRun = null;
   }
 
   @override
   FileTimes? timesOf(String path) {
     final file = _files[path];
-    return file == null ? null : (modified: file.at, changed: file.at);
+    if (file == null) {
+      return null;
+    }
+    DateTime at = file.at;
+    if (wholeSeconds) {
+      at = at.copyWith(millisecond: 0, microsecond: 0);
+    }
+    return (modified: at, changed: at);
   }
 
   @override
