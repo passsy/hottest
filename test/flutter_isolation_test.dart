@@ -55,6 +55,33 @@ void main() {
       }
     });
 
+    test('each part of a parallel file gets an engine with its own setup', () async {
+      const file = 'test/parallel_parts_test.dart';
+      fixture.write(file, '''
+// hottest: parallel
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+
+int testsInEngine = 0;
+void main() {
+  void log(String line) => File('parallel_log').writeAsStringSync('\$line\\n', mode: FileMode.append);
+  setUpAll(() => log('setUpAll'));
+  tearDownAll(() => log('tearDownAll \$testsInEngine'));
+  for (int i = 0; i < 40; i++) {
+    testWidgets('part \$i', (tester) async => testsInEngine++);
+  }
+}
+''');
+      final run = await fixture.run(['--workers=1', file]);
+      expect(run.exitCode, 0, reason: run.combined);
+      expect(run.tests, {for (int i = 0; i < 40; i++) 'part $i': passed});
+      final log = File('${fixture.root}/parallel_log').readAsLinesSync();
+      expect(log.where((it) => it == 'setUpAll'), hasLength(32));
+      // On one worker, each part is taken down before the next one starts.
+      expect([for (final (i, line) in log.indexed) line == 'setUpAll' == i.isEven], everyElement(isTrue));
+      expect(log.where((it) => it == 'tearDownAll 2'), hasLength(8));
+    });
+
     test('engine recycling starts exactly one replacement per retired worker', () async {
       const file = 'test/recycle_test.dart';
       const count = 202;
