@@ -1642,6 +1642,33 @@ void main() {
     );
   });
 
+  test('a worker runs the part that failed last time before the other parts and files', () async {
+    const file = 'test/parallel_failure_test.dart';
+    fixture.write(file, '''
+${FileComment.parallel.text}
+import 'package:test/test.dart';
+
+void main() {
+  test('first', () {});
+  test('second', () {});
+  test('third', () => fail('failed'));
+}
+''');
+    final args = ['--workers=1', file, 'test/fast_neighbor_test.dart', 'test/decl_a_test.dart'];
+    final first = await runHottest(args);
+    expect(first.tests, {
+      'first': passed,
+      'second': passed,
+      'third': failed,
+      'fast': passed,
+      'a': passed,
+    }, reason: first.combined);
+
+    final second = await runHottest(['--timeline', ...args]);
+    expect(second.tests, first.tests, reason: second.combined);
+    expect(timelineTests().first['name'], '$file third', reason: second.combined);
+  });
+
   test('a setUpAll that recovers in one part and keeps failing in another fails the run', () async {
     const file = 'test/parallel_setup_test.dart';
     fixture.write(file, '''

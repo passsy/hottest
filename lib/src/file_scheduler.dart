@@ -4,9 +4,9 @@ import 'package:hottest/src/test_scheduler.dart';
 
 /// Cuts the [tests] of a parallel file into parts that follow each other.
 ///
-/// Only the number of tests decides, not the workers or earlier timings. So a
-/// test that relies on an earlier one passes or fails the same way on each
-/// machine. 32 parts keep the workers busy until the end of the file, and
+/// Only the number of tests decides which tests share an isolate for a given
+/// order. Parts can still reach a shared file or database in any order.
+/// 32 parts keep the workers busy until the end of the file, and
 /// thousands of tiny tests don't pay for an engine each.
 List<List<int>> partsOf(List<int> tests) {
   final count = min(32, tests.length);

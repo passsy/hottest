@@ -623,11 +623,15 @@ class WorkerPool {
           tests.shuffle(random);
         }
       }
+      final extraUnits = <String, List<String>>{};
       for (final file in files) {
         final tests = byFile[file]!;
         final parts = parallel.contains(file) ? partsOf(tests) : [tests];
         for (final (part, tests) in parts.indexed) {
           final unit = part == 0 ? file : '$file part ${part + 1}';
+          if (part > 0) {
+            (extraUnits[file] ??= []).add(unit);
+          }
           units[unit] = tests;
           for (final index in tests) {
             unitOf[index] = unit;
@@ -651,7 +655,10 @@ class WorkerPool {
         expectedMs: expectedMs,
         onPick: clock == null ? null : recordPick,
         workers: slots,
-        declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
+        declared: {
+          for (final (slot, shard) in _shards.indexed)
+            slot: extraUnits.isEmpty ? shard : {...shard, for (final file in shard) ...?extraUnits[file]},
+        },
       );
     }
     Duration expected(int index) => Duration(milliseconds: _historyTimingMs(index) ?? 0);

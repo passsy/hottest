@@ -264,8 +264,10 @@ import 'package:test/test.dart';
 
 Several copies of the setup run at the same time, so a server has to pick a free port and a database needs a file of its own.
 hottest can't check that.
-The same tests always end up in the same parts, whatever the machine, but adding a test or using `--name` moves them.
-A test that relies on an earlier one can then start to fail.
+With a fixed test selection and order, the split is the same on every machine.
+Only tests in the same part share in-memory state.
+Adding a test or using `--name` can move a test to a different part.
+If parts share a file or database, the result can still depend on which part runs first.
 hottest suggests the comment when a file holds up the run.
 
 ### Finding order-dependent tests with `--isolation=test`

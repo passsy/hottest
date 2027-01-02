@@ -23,7 +23,8 @@ Neither tells us whether two copies of `setUpAll` can safely open the same datab
 With [file isolation](https://github.com/passsy/hottest/pull/42), one worker keeps the file.
 If it dominates the run, hottest names it so the author can decide.
 Only the author knows whether its tests are independent, so `// hottest: parallel` in the file brings splitting back for that file.
-Its parts depend on the number of tests alone, so a dependent test doesn't pass or fail by which worker was idle.
+The number of selected tests determines where to split, so an idle worker can't change which tests share in-memory state.
+If parts share a file or database, the result can still depend on which part runs first.
 
 ### Give every test a fresh engine or isolate by default
 
